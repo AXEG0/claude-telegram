@@ -420,6 +420,38 @@ describe.skipIf(process.platform !== 'linux')('after Telegram leaves the session
     await srv.close()
   }, 30000)
 
+  test('a write that began after the opener ended but before a later send in the record ended closes nothing, since the record closes only on a write begun after its last send', async () => {
+    const dir = state()
+    const srv = await server(dir, { rules: [
+      { method: 'sendMessage', has: 'fast', error: BAD_GATEWAY },
+      { method: 'sendMessage', has: 'held', holdMs: 5_000, error: BAD_GATEWAY },
+      { method: 'setMessageReaction', times: 1, holdMs: 8_000 },
+    ] })
+    const opened = text(await tool(srv, 'reply', { chat_id: '1', text: 'the fast one' }))
+    const since = sinceOf(opened)
+    const reply = tool(srv, 'reply', { chat_id: '1', text: 'the held one' }, 15_000)
+    await until(() => calls(dir).some(c => c.payload?.text === 'the held one'))
+    const held = calls(dir).find(c => c.payload?.text === 'the held one')!
+    const reaction = tool(srv, 'react', { chat_id: '1', message_id: '5', emoji: '👍' }, 15_000)
+    await until(() => calls(dir).some(c => c.method === 'setMessageReaction'))
+    // The reaction began after the opener ended, while the held reply still waited.
+    expect(calls(dir).find(c => c.method === 'setMessageReaction')!.at).toBeLessThan(held.at + 5_000)
+    expect(text(await reply)).toBe(`${STALLED(since)} ${ANSWERED_502}`)
+    // Answered after the held reply joined, but begun before it ended.
+    expect(ok(await reaction)).toBe('reacted')
+    expect(answers(dir).find(a => a.method === 'setMessageReaction')!.at).toBeGreaterThanOrEqual(held.at + 8_000)
+    await wait(1000)
+    expect(events(srv)).toEqual([])
+    ok(await tool(srv, 'reply', { chat_id: '1', text: 'closes it' }))
+    await until(() => events(srv).length === 1)
+    await until(() => stallLines(dir, srv, 'closed').length === 1)
+    const [close] = stallLines(dir, srv, 'closed')
+    expect(close).toMatchObject({ since, closed_by: 'sendMessage', probe: false })
+    expect(close.entries).toHaveLength(2)
+    expect(Date.parse(close.entries[1].ended)).toBeGreaterThanOrEqual(held.at + 5_000)
+    await srv.close()
+  }, 30000)
+
   test('a server that does not poll the bot keeps today\'s result, opens no record and runs no probe', async () => {
     const dir = state()
     const srv = await server(dir, { argv: ['claude', '-p', 'hello'], rules: [{ method: 'sendMessage', error: BAD_GATEWAY }] })

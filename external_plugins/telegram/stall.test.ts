@@ -227,6 +227,21 @@ describe('the probe', () => {
     stall.stop()
   })
 
+  test('a send that joins the open record starts no probe of its own: one goes a minute after the record opens and a minute after each probe settles', async () => {
+    jest.useFakeTimers({ now: T })
+    const { stall, probes } = harness()
+    stall.unknown(reply(T - 1000, T))
+    jest.advanceTimersByTime(30_000)
+    stall.unknown(reply(T + 29_000, T + 30_000, { words: 'joins' }))
+    jest.advanceTimersByTime(30_000)
+    expect(probes).toEqual([T + 60_000])
+    await settle()
+    jest.advanceTimersByTime(60_000)
+    await settle()
+    expect(probes).toEqual([T + 60_000, T + 120_000])
+    stall.stop()
+  })
+
   test('runs while the subagents message waits, stops once nothing waits, and setMyCommands from elsewhere is not the probe', async () => {
     jest.useFakeTimers({ now: T })
     const { stall, probes, lines } = harness()
