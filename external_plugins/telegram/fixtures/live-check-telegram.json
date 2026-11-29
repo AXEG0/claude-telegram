@@ -154,5 +154,11 @@
   "caption-edit-only-u2060": {"caption":"\u2060"},
   "caption-edit-only-ue0080": {"caption":"\udb40\udc80"},
   "caption-edit-only-u0085-u009f": {"caption":"\u0085\u009f"},
-  "caption-edit-only-u200b-tab-u200b": {"caption":null}
+  "caption-edit-only-u200b-tab-u200b": {"caption":null},
+  "photo-control": {"photo":true},
+  "photo-at-bound": {"photo":true},
+  "photo-over-bound": {"refused":"Bad Request: file of size {upload} bytes is too big for a photo; the maximum size is {max} bytes","code":400},
+  "photo-webp": {"photo":true},
+  "photo-webp-png": {"photo":true},
+  "document-empty": {"refused":"Bad Request: file must be non-empty","code":400}
 }
