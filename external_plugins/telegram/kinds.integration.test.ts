@@ -376,6 +376,32 @@ describe.skipIf(process.platform !== 'linux')('every message the gate admits rea
     await channel.close()
   }, 20000)
 
+  test('an edit of a notice\'s caption reaches Claude as an edit, and an edit with the caption Claude last got sends nothing', async () => {
+    const dir = state(PEOPLE)
+    const channel = server(dir)
+    await channel.ready()
+    const PAID = { star_count: 1, paid_media: [{ type: 'preview' }] }
+    const edit = (update_id: number, caption: string) =>
+      ({ update_id, edited_message: { message_id: 101, date: seconds(), edit_date: seconds() + 5, from: OWNER, chat: DM, paid_media: PAID, caption } })
+    deliver(dir, [
+      message(1, OWNER, { paid_media: PAID, caption: 'see this' }),
+      // A change that leaves the caption as the message gave it.
+      edit(2, 'see this'),
+      edit(3, 'see that'),
+      sentinel(4),
+    ])
+    await until_sentinel(channel)
+    await wait(500)
+    expect(channel.inbound().map(n => [n.content, n.meta.edited])).toEqual([
+      [`see this\n${notice('paid_media')}`, undefined],
+      ['see that', 'true'],
+      ['sentinel', undefined],
+    ])
+    expect(doneLine(dir, 3)).toMatchObject({ kind: 'edit', outcome: 'delivered' })
+    expect(linesOf(dir, 2)).toEqual([])
+    await channel.close()
+  }, 20000)
+
   test('a rich message and each kind the server cannot show, whose server stopped between their start and done lines, reach the next server once each, and the poll\'s repeat of them hands in nothing', async () => {
     const dir = state(PEOPLE)
     // Ids the record holds, and a fresh one it does not.
