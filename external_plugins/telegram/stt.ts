@@ -170,6 +170,15 @@ type FileOpts = {
   fetchImpl?: typeof fetch
 }
 
+// The part of a saved file's name, <time>-<id>.<ext>, that its id takes: the
+// file's file_unique_id, which Telegram keeps the same for one file, with
+// every character outside [a-zA-Z0-9_-] taken out, or `file` when none is
+// left. fetchFile builds the name with it, and the replay reads with it
+// whether a path the record holds is a message's own file.
+export function inboxId(fileUniqueId: string | undefined): string {
+  return (fileUniqueId ?? '').replace(/[^a-zA-Z0-9_-]/g, '') || 'file'
+}
+
 // getFile, then the download into the inbox, the inbox write included, each
 // timed: the one fetch of photos and speech alike. name gives the saved file's extension from
 // Telegram's file_path, or throws when the file cannot be used.
@@ -178,8 +187,7 @@ async function fetchFile(job: Job, opts: FileOpts, ext: (filePath: string) => st
   const file = await timed(job, 'getFile', () => opts.api.getFile(opts.fileId, job.signal))
   if (!file.file_path) throw new Error('getFile gave no file_path')
   const suffix = ext(file.file_path)
-  const uniqueId = (file.file_unique_id ?? '').replace(/[^a-zA-Z0-9_-]/g, '') || 'file'
-  const path = join(opts.inboxDir, `${Date.now()}-${uniqueId}.${suffix}`)
+  const path = join(opts.inboxDir, `${Date.now()}-${inboxId(file.file_unique_id)}.${suffix}`)
   const bytes = await timed(job, 'download', async () => {
     const res = await fetchImpl(`https://api.telegram.org/file/bot${opts.token}/${file.file_path}`, { signal: job.signal })
     if (!res.ok) throw new Error(`download HTTP ${res.status}`)
