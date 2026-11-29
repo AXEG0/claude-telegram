@@ -371,6 +371,45 @@ describe.skipIf(process.platform !== 'linux')('a long or blank reply to a person
     await srv.close()
   }, 20000)
 
+  test('a reply with a document, a photo and buttons and neither text nor text_files sends the two files alone, the buttons on the photo, with no format and in text, markdownv2 and rich with rich messages on', async () => {
+    const dir = state()
+    const srv = await server(dir, { env: { TELEGRAM_RICH_MESSAGES: 'true' } })
+    mkdirSync(join(dir, 'inbox'), { recursive: true })
+    const files = ['report.pdf', 'chart.png'].map(f => { writeFileSync(join(dir, 'inbox', f), f); return join(dir, 'inbox', f) })
+    for (const format of [undefined, 'text', 'markdownv2', 'rich']) {
+      const from = sends(dir).length
+      const answer = ok(await tool(srv, 'reply', { chat_id: '1', files, buttons: [['Yes', 'No']], ...(format ? { format } : {}) }))
+      const sent = sends(dir).slice(from)
+      expect({ format, sent: sent.map(c => [c.method, c.payload.caption]) }).toEqual({ format, sent: [['sendDocument', undefined], ['sendPhoto', undefined]] })
+      expect(sent.map(c => markupOf(c)?.inline_keyboard.flat().map((b: any) => b.text))).toEqual([undefined, ['Yes', 'No']])
+      const [a, b] = sent.map(c => c.message_id)
+      expect(answer).toBe(`sent 2 parts (ids: ${a}, ${b}); buttons on message ${b}; what each holds: ${a} file, ${b} file`)
+    }
+    await srv.close()
+  }, 20000)
+
+  test('a reply with none of text, text_files and files, an empty files list or an empty string, or files as one path, is refused with no call and no reservation, while an empty string beside a text sends the text', async () => {
+    const dir = state()
+    const srv = await server(dir)
+    const [file] = withFile(dir)
+    const buttons = [['Yes', 'No']]
+    const nothing = 'reply failed: pass text, text_files or files, so nothing was sent'
+    const cases: [object, string][] = [
+      [{ chat_id: '1', buttons }, nothing],
+      [{ chat_id: '1', files: [], buttons }, nothing],
+      [{ chat_id: '1', files: '', buttons }, nothing],
+      [{ chat_id: '1', files: file, buttons }, 'reply failed: files must be a list of absolute paths, such as ["/tmp/chart.png"], so nothing was sent'],
+    ]
+    for (const [args, says] of cases) expect(failed(await tool(srv, 'reply', args))).toBe(says)
+    expect(sends(dir)).toEqual([])
+    expect(existsSync(join(dir, 'buttons.json')) ? record(dir).entries : []).toEqual([])
+    const answer = ok(await tool(srv, 'reply', { chat_id: '1', text: 'hello', files: '' }))
+    const sent = sends(dir)
+    expect(sent.map(c => [c.method, c.payload.text])).toEqual([['sendMessage', 'hello']])
+    expect(answer).toBe(`sent (id: ${sent[0]!.message_id})`)
+    await srv.close()
+  }, 20000)
+
   test('an empty or blank text with no files goes as one plain message Telegram refuses in its own words, in text, markdownv2 and rich, and with buttons leaves no reservation', async () => {
     const dir = state()
     const srv = await server(dir, { env: { TELEGRAM_RICH_MESSAGES: 'true' } })

@@ -36,14 +36,14 @@ import { heartbeatTransformer } from './heartbeat.ts'
 import { deadlineTransformer, pollFetch } from './deadline.ts'
 import { createHolds, floodTransformer } from './flood.ts'
 import { inStall, outcomeOf, outcomeText, photoRefused, SendOutcome, stopped, UNKNOWN_EDIT } from './outcome.ts'
-import { asPhoto, PHOTO_EXTS, PHOTO_MAX_BYTES } from './photo.ts'
 import { createStall, type Entry as StallEntry } from './stall.ts'
 import { batchGap, createBatcher } from './batch.ts'
 import { createTextMemory, editEvent } from './edit.ts'
 import { opening, reactionEvent } from './reaction.ts'
 import { channelMode, UPDATE_KINDS } from './polling.ts'
 import { alertConfig, createIdleAlarm, idleText, NO_OWNER, RECOVERED_TEXT, stuckText } from './alerts.ts'
-import { channelState, filesLine, readTextFiles, stateRefusal, textArgument, TEXT_FILES_MAX, type FileText } from './textfiles.ts'
+import { channelState, filesArgument, filesLine, readTextFiles, stateRefusal, textArgument, TEXT_FILES_MAX, type FileText } from './textfiles.ts'
+import { asPhoto, fileWords, PHOTO_EXTS, PHOTO_MAX_BYTES } from './photo.ts'
 import { BOT_CAPTION_MAX, botReply, captionLength, CHAT_ID, chunk, createBotLookup, createConfirm, createPeers, listed, noticeChat, plainObject, sendStyle, telegramTrim } from './bots.ts'
 import { cleanFiles, createFailureWatch, failureFiles, HOLD_MS } from './failures.ts'
 import { askOwner, NO_ASKS, ownerAnswers } from './asks.ts'
@@ -814,15 +814,33 @@ const mcp = new Server(
 
 const BUTTONS_HELP =
   'Answer buttons under the last message sent, a text part or a file: 1 to 4 rows of 1 to 4 labels, each 1 to 40 characters, distinct, ' +
-  'with single spaces between words and none of " < > [ ] ;. A press arrives once, as an event with button="<label>", and the buttons then show the choice. ' +
+  'with single spaces between words and none of " < > [ ] ;, control characters, broken characters, or the invisible and combining characters Telegram would change. ' +
+  'A press arrives once, as an event with button="<label>", and the buttons then show the choice. ' +
   'Not in a bot\'s chat, and only in the session that receives Telegram messages.'
 
-// The text_files argument of reply and edit_message. See textfiles.ts.
-const TEXT_FILES_SCHEMA = {
+// What a reply needs, which reply's description and its text argument both
+// say whole. The server applies it: see textArgument in textfiles.ts.
+const TEXT_RULE = 'Pass text or text_files, never both, or leave both out when you pass files, which then go alone, with no text message.'
+
+// The rule files and text_files share (channelState in textfiles.ts), in the
+// words the tools show: the state folder as the server was given it and, when
+// it differs, its real path, which the check compares a file's real path
+// with. It is read when the tools are listed, as the check reads it at each
+// call; a folder that does not resolve shows the given path alone.
+function stateWords(): string {
+  let real: string | undefined
+  try { real = realpathSync(STATE_DIR) } catch {}
+  const also = real !== undefined && real !== STATE_DIR ? ` (its real path ${real})` : ''
+  return `A file in the channel's state directory, ${STATE_DIR}${also}, outside its inbox is refused, a link into it included.`
+}
+
+// The text_files argument of reply and edit_message, given stateWords' words.
+// See textfiles.ts.
+const textFilesSchema = (state: string) => ({
   type: 'array',
   items: { type: 'string' },
-  description: `Absolute paths of UTF-8 text files, such as Markdown you wrote, whose text is the message, in place of text: joined in order with a blank line between files, and sent as typed text is, never as a document. Up to ${TEXT_FILES_MAX / 1024} KiB in all. The answer names a saved copy of the words sent.`,
-}
+  description: `A list of one or more absolute paths of UTF-8 text files, such as Markdown you wrote, whose text is the message, in place of text: joined in order with a blank line between files, and sent as typed text is, never as a document. Up to ${TEXT_FILES_MAX / 1024} KiB in all, and each file must hold more than characters Telegram finds blank. ${state} The answer names a saved copy of the words sent.`,
+})
 
 // Stores full permission details for "See more" expansion keyed by request_id.
 const pendingPermissions = new Map<string, { tool_name: string; description: string; input_preview: string }>()
@@ -859,18 +877,19 @@ mcp.setNotificationHandler(
   },
 )
 
-mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
+// The tools, given stateWords' words, which each listing reads anew.
+const toolList = (state: string) => ({
   tools: [
     {
       name: 'reply',
       description:
-        'Reply on Telegram. A message already in a file goes by text_files instead of text, never typed again: a copy already in one file is a list of that one file; for copies that differ and are not files yet, write each section once as its own file and list, for each chat, the sections it gets. Pass chat_id from the inbound message, or the numeric id of an allowlisted chat that has written to this bot, or of a bot the owner added with its username; chat ids are numeric, and only the owner adds another bot, in the terminal, with /telegram:access bot <id> @username. A message to a bot goes to its @username as plain text, whatever the format, and the reply stops at a message Telegram says went to another chat. Optionally pass reply_to (message_id) for threading, files (absolute paths) to attach images or documents, and buttons for fixed answers the user taps. With files, the answer also says what each message holds: text, a file, or a file with a text caption.',
+        `Reply on Telegram. ${TEXT_RULE} ` + 'A message already in a file goes by text_files instead of text, never typed again: a copy already in one file is a list of that one file; for copies that differ and are not files yet, write each section once as its own file and list, for each chat, the sections it gets. Pass chat_id from the inbound message, or the numeric id of an allowlisted chat that has written to this bot, or of a bot the owner added with its username; chat ids are numeric, and only the owner adds another bot, in the terminal, with /telegram:access bot <id> @username. A message to a bot goes to its @username as plain text, whatever the format, and the reply stops at a message Telegram says went to another chat. Optionally pass reply_to (message_id) for threading, files (absolute paths) to attach images or documents, and buttons for fixed answers the user taps. With files, the answer also says what each message holds: text, a file, or a file with a text caption.',
       inputSchema: {
         type: 'object',
         properties: {
           chat_id: { type: 'string' },
-          text: { type: 'string', description: 'The message text. Pass text or text_files, not both.' },
-          text_files: TEXT_FILES_SCHEMA,
+          text: { type: 'string', description: `The message text. ${TEXT_RULE}` },
+          text_files: textFilesSchema(state),
           reply_to: {
             type: 'string',
             description: 'Message ID to thread under. Use message_id from the inbound <channel> block.',
@@ -878,7 +897,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
           files: {
             type: 'array',
             items: { type: 'string' },
-            description: 'Absolute file paths to attach. Images (.jpg, .jpeg, .png, .gif, .webp) send as photos (inline preview); one over 10 MB, or one Telegram refuses as a photo, such as one whose width and height pass 10000 in total or whose width and height ratio passes 20, goes as a document in its place, and the answer names it. Other types go as documents. To a bot, every file goes as a document, before the text. Max 50MB each.',
+            description: `Absolute file paths to attach, after the text, or alone when the reply leaves out both text and text_files, the buttons then on the last file. Images (.jpg, .jpeg, .png, .gif, .webp) send as photos (inline preview); one over 10 MB, or one Telegram refuses as a photo, such as one whose width and height pass 10000 in total or whose width and height ratio passes 20, goes as a document in its place, and the answer names it. Other types go as documents. To a bot, every file goes as a document, before the text. Max 50MB each. ${state}`,
           },
           format: formatSchema(RICH),
           buttons: {
@@ -923,7 +942,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
           chat_id: { type: 'string' },
           message_id: { type: 'string' },
           text: { type: 'string', description: 'The new text. Pass text or text_files, not both.' },
-          text_files: TEXT_FILES_SCHEMA,
+          text_files: textFilesSchema(state),
           format: formatSchema(RICH),
           buttons: {
             type: 'array',
@@ -948,7 +967,8 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
       },
     },
   ],
-}))
+})
+mcp.setRequestHandler(ListToolsRequestSchema, async () => toolList(stateWords()))
 
 // Answer buttons. The record every server on the state folder shares, and
 // the lock it is changed under. See buttons.ts.
@@ -1268,12 +1288,14 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // A format outside the list is refused before anything is looked
         // up, reserved or sent. See rich.ts.
         const format = formatOf(args.format, RICH, 'nothing was sent')
-        // Exactly one of text and text_files, each in its shape, refused as a
-        // format outside the list is. See textfiles.ts.
-        const from = textArgument(args, 'nothing was sent', true)
+        // The files in their shape, then at most one of text and text_files,
+        // each in its shape, and neither only with files, which then go
+        // alone; each refused as a format outside the list is. See
+        // textfiles.ts.
+        const files = filesArgument(args, 'nothing was sent')
+        const from = textArgument(args, 'nothing was sent', files.length > 0 ? undefined : 'pass text, text_files or files')
         const chat_id = args.chat_id as string
         const reply_to = args.reply_to != null ? Number(args.reply_to) : undefined
-        const files = (args.files as string[] | undefined) ?? []
         const rows = args.buttons !== undefined ? parseButtons(args.buttons, false) : undefined
         if (rows) assertPressesReachHere()
 
@@ -1295,17 +1317,40 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // The text read from files, before anything is looked up, reserved or
         // sent. See textfiles.ts.
         const read = from === 'text_files' ? await readTextFiles(args.text_files as string[], STATE_DIR, 'nothing was sent') : undefined
-        const text = read ? read.text : args.text as string
+        // A reply of files alone has the empty text, which takes the path a
+        // blank text with files takes: no text message, the files alone.
+        const text = read ? read.text : from === 'text' ? args.text as string : ''
 
         // Another bot gets a message by its @username, as plain text, the
         // format Claude asked for aside. See bots.ts.
         const to = await peers.target(chat_id)
         const toBot = await peers.botChat(chat_id)
         if (rows && toBot) throw new Error(BOT_BUTTONS)
+        // Each file's choice, a photo or a document, made once before any
+        // send, with the name its message takes: the send, the memory of sent
+        // words and the stall's record all read this list. To another bot
+        // every file goes as a document, and to a person so does an image
+        // over PHOTO_MAX_BYTES, by the size read above; a photo Telegram
+        // refuses has its entry turned into a document's before that
+        // document goes (below). See photo.ts.
+        const fileEntries = files.map((path, i) => {
+          const photo = !toBot && asPhoto(path, sizes[i]!)
+          return { path, photo, words: fileWords(path, photo) }
+        })
         if (read) copy = keepCopy('reply', chat_id, began, read)
         // The @username the last message to a bot went to.
         let lastAt = to
-        sending = { tool: 'reply', chat: chat_id, words: opening(text), get bot() { return toBot ? lastAt : undefined } }
+        // A reply whose text Telegram finds blank and that has files sends its
+        // files alone, so the stall's record names it by its files, each as
+        // its entry in the list names it when the record takes the reply.
+        // See stall.ts.
+        const filesAlone = telegramTrim(text) === '' && files.length > 0
+        sending = {
+          tool: 'reply',
+          chat: chat_id,
+          get words() { return opening(filesAlone ? fileEntries.map(e => e.words).join(', ') : text) },
+          get bot() { return toBot ? lastAt : undefined },
+        }
         const style = sendStyle(format, toBot)
         const parseMode = style === 'markdownv2' ? 'MarkdownV2' as const : undefined
 
@@ -1380,7 +1425,11 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
               throw outcome ? stopped({ outcome, part, total: parts, sent: sentIds, what }) : failed(err)
             }
           }
+          // The list's entries of each group's files, in order.
+          let next = 0
           for (const [g, group] of toBotPlan.groups.entries()) {
+            const entries = fileEntries.slice(next, next + group.length)
+            next += group.length
             const caption = g === 0 ? toBotPlan.caption : undefined
             const captioned = (i: number) => i === 0 && caption !== undefined ? { caption } : {}
             // Only a call carrying the caption carries words for the copy.
@@ -1392,7 +1441,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
             // One call sent every message of an album, so all of them count
             // as sent before any is checked.
             for (const m of sent) sentIds.push(m.message_id)
-            sent.forEach((m, i) => wentTo(m, i === 0 && caption !== undefined ? caption : `(document: ${basename(group[i]!)})`, fileHolds(m)))
+            sent.forEach((m, i) => wentTo(m, i === 0 && caption !== undefined ? caption : entries[i]!.words, fileHolds(m)))
           }
           for (const [i, piece] of toBotPlan.pieces.entries()) {
             const threaded = reply_to != null && replyMode !== 'off' && (replyMode === 'all' || i === 0)
@@ -1503,9 +1552,10 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           // again.
           for (let k = 0; k < files.length; k++) {
             const f = files[k]!
-            const size = sizes[k]!
-            const photo = asPhoto(f, size)
-            const overBound = !photo && PHOTO_EXTS.has(extname(f).toLowerCase())
+            const entry = fileEntries[k]!
+            // An image over PHOTO_MAX_BYTES: a file with a photo's extension
+            // whose entry sends it as a document from the start.
+            const overBound = !entry.photo && PHOTO_EXTS.has(extname(f).toLowerCase())
             const withKeyboard = markup && k === files.length - 1
             const opts = reply_to != null && replyMode !== 'off' || withKeyboard
               ? {
@@ -1513,6 +1563,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
                   ...(withKeyboard ? { reply_markup: markup as never } : {}),
                 }
               : undefined
+            const photo = entry.photo
             const fileFailed = (err: unknown) => new Error(`reply failed after ${sentIds.length} of ${sentIds.length + files.length - k} message(s) sent${ids()}: ${reason(err)}`)
             let sent: { message_id: number; chat: { id: number }; caption?: string }
             let at: string
@@ -1531,16 +1582,21 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
                 } catch (err) {
                   refused = photoRefused(err)
                   if (refused === undefined) throw err
+                  // The file now goes as a document, and its entry says so
+                  // before the send: the memory of sent words reads it, and
+                  // so does the stall's record, which reads the entries when
+                  // it takes a send of unknown fate.
+                  entry.photo = false
+                  entry.words = fileWords(f, false)
                   sent = await asDocument()
                 }
               } else sent = overBound ? await asDocument() : await bot.api.sendDocument(at, new InputFile(f), opts)
             } catch (err) {
               throw stop(err, parts() - files.length + k + 1, !!withKeyboard, () => fileFailed(err), refused)
             }
-            const asPhotoSent = photo && refused === undefined
-            sentTo(sent, asPhotoSent ? `(photo: ${basename(f)})` : `(document: ${basename(f)})`, fileHolds(sent))
+            sentTo(sent, entry.words, fileHolds(sent))
             if (refused !== undefined) asDocuments.push(`${sent.message_id} ${basename(f)} (as a photo, Telegram answered 400: ${refused})`)
-            else if (overBound) asDocuments.push(`${sent.message_id} ${basename(f)} (${size} bytes, over the ${PHOTO_MAX_BYTES} Telegram takes as a photo)`)
+            else if (overBound) asDocuments.push(`${sent.message_id} ${basename(f)} (${sizes[k]} bytes, over the ${PHOTO_MAX_BYTES} Telegram takes as a photo)`)
             if (withKeyboard) carrier = sent.message_id
           }
         } catch (err) {
@@ -1586,7 +1642,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // Refused like reply's, a buttons-only edit's included.
         const format = formatOf(args.format, RICH, 'nothing was edited')
         // At most one of text and text_files, each in its shape. See textfiles.ts.
-        const from = textArgument(args, 'nothing was edited', false)
+        const from = textArgument(args, 'nothing was edited')
         const chat_id = args.chat_id as string
         const message_id = Number(args.message_id)
         if (from === undefined && args.buttons === undefined) throw new Error('pass text or text_files, buttons, or both')
