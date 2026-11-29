@@ -132,7 +132,7 @@ describe('the window', () => {
 })
 
 describe("a bot's two names", () => {
-  test('T3: tied by its own message, the opened chat line, a stall opened or closed line and one message seen under both, by a call or an arrival; a name nothing ties said so; refused, unanswered and group calls tie nothing; the name a stall line gives read in lower case; --chat naming the chat by both in the window line and the calls heading; a bot renamed joined by both names; a name given to --chat that nothing ties said so; the opened chat line marked in its row', () => {
+  test('T3: tied by its own message, the opened chat line, a stall opened or closed line and one message seen under both, by a call or an arrival; a name nothing ties said so; refused, unanswered and group calls, and an arrival in a basic group, tie nothing; a write left unanswered listed under both names; the name a stall line gives read in lower case; --chat naming the chat by both in the window line and the calls heading; a bot renamed joined by both names; a name given to --chat that nothing ties said so; the opened chat line marked in its row', () => {
     const dir = folder()
     const [A, B, C, E, F, G, U] = ['peer_one', 'peer_two', 'peer_three', 'peer_four', 'peer_five', 'peer_six', 'peer_seven'].map(bot)
     // A reaction in private chat 7010 naming message 600, from a sender that
@@ -141,6 +141,9 @@ describe("a bot's two names", () => {
     put(dir, 'arrivals.jsonl', [
       start(1, D + M, D + M, message(7002, 50, D + M, { id: 7002, is_bot: true, first_name: 'Peer', username: 'Peer_One' })), done(1, D + M + 10),
       start(2, D + 17 * M, D + 17 * M, reaction), done(2, D + 17 * M + 10, { kind: 'reaction' }),
+      // A reaction in a basic group naming 900, the id a send to peer_nine
+      // got: it ties nothing, as no arrival in a group does.
+      start(3, D + 26 * M, D + 26 * M, { message_reaction: { chat: { id: Number(BASIC), type: 'group' }, message_id: 900, user: { id: 7050, is_bot: false, first_name: 'Someone' }, date: (D + 26 * M) / 1000, old_reaction: [], new_reaction: [] } }), done(3, D + 26 * M + 10, { kind: 'reaction' }),
     ])
     put(dir, 'server-1.jsonl', [
       log(1, D + 2 * M, openedChatLine('7003', 'peer_two')),
@@ -173,6 +176,9 @@ describe("a bot's two names", () => {
       call(1, D + 21 * M, { call: 'sendMessage', chat: bot('peer_new'), ok: true, message_id: 801 }),
       call(1, D + 22 * M, { call: 'editMessageText', chat: '7030', ok: true, message_id: 800 }),
       call(1, D + 23 * M, { call: 'editMessageText', chat: '7030', ok: true, message_id: 801 }),
+      // A send to A that Telegram left unanswered, listed under both names.
+      call(1, D + 24 * M, { call: 'sendMessage', chat: A, ok: null, error: 'HttpError/AbortError' }),
+      call(1, D + 25 * M, { call: 'sendMessage', chat: bot('peer_nine'), ok: true, message_id: 900 }),
     ])
     const out = run(dir)
     expect(out).toContain(`  ${A} is 7002, by its own message, update 1\n`)
@@ -183,6 +189,8 @@ describe("a bot's two names", () => {
     expect(out).toContain(`  ${F} is tied to 7008 and 7009, so joined to neither\n`)
     expect(out).toContain(`  ${G} is 7010, by message 600, seen under both\n`)
     expect(out).toContain(`  ${U}: no record ties it to a number, read as a chat of its own\n`)
+    expect(out).toContain(`  ${bot('peer_nine')}: no record ties it to a number, read as a chat of its own\n`)
+    expect(out).toContain(`\n  ${at(D + 24 * M - 100)} sendMessage chat 7002 ${A}: no answer HttpError/AbortError, 100 ms\n`)
     expect(rowsOf(out)).toContain(`${at(D + 2 * M)} log  1 [opened chat] telegram channel: ${openedChatLine('7003', 'peer_two')}`)
     const in7002 = run(dir, { chats: ['7002'] })
     expect(in7002).toContain(`\nwindow: ${tg(D)} to ${tg(D + H)}, chat 7002 ${A}\n`)
@@ -429,6 +437,8 @@ describe('message ids', () => {
       call(1, D + 13 * M, { call: 'sendMessage', chat: BASIC, ok: true, message_id: 509 }),
       call(1, D + H + 3 * M, { call: 'sendMessage', chat: '1', ok: true, message_id: 511, ms: 3 * M + S }),
     ])
+    // PEER's chat by its number, so a run's sends name it by both.
+    put(dir, 'server-1.jsonl', [log(1, D - H, openedChatLine('7050', 'peer_one'))])
     const reaction = { message_reaction: { chat: { id: 1, type: 'private' }, message_id: 300, user: { id: 1, is_bot: false, first_name: 'Someone' }, date: (D + 4 * M) / 1000, old_reaction: [], new_reaction: [] } }
     put(dir, 'arrivals.jsonl', [
       start(1, D - 24 * H + H, D - 24 * H + H, message(1, 400, D - 23 * H)), start(1, D - 23 * H, D + 2 * M, message(1, 400, D - 23 * H)), done(1, D + 2 * M + 10),
@@ -445,7 +455,7 @@ describe('message ids', () => {
   }
   const idsPart = (out: string) => summaryOf(out).split('\n').filter(l => /^message ids|^  (sent|arrived|held only|accounted)/.test(l))
 
-  test('T7: ids by sequence, each run of ids no record accounts for with its neighbours and the sends left unanswered to its sequence before the later one, typing and edits left unanswered not among them; an edited message makes no id', () => {
+  test('T7: ids by sequence, each run of ids no record accounts for with its neighbours and the sends left unanswered to its sequence before the later one, typing and edits left unanswered not among them; an edited message makes no id; a send beside a run named by both names of its chat', () => {
     const out = run(planted())
     const send = (t: number, chat: string) => `${at(t - 100)} sendMessage chat ${chat}`
     expect(idsPart(out)).toEqual([
@@ -453,7 +463,7 @@ describe('message ids', () => {
       '  sent: 501, 503, 504, 508, 509, 511',
       '  arrived: 502, 507',
       `  held only by a record outside the window: 510 (came in, Telegram's time ${tg(D + H + M)})`,
-      `  accounted for by no record: 505-506 (after 504 sent, settled ${at(D + 3 * M)}, before 507 came in, Telegram's time ${tg(D + 10 * M)}; sends left unanswered that left before it: 6, the earliest left ${at(D - 5 * M - 100)}; the latest three: ${send(D + 8 * M, PEER)}; ${send(D + 9 * M, '2')}; ${send(D + 10 * M + 600, '2')})`,
+      `  accounted for by no record: 505-506 (after 504 sent, settled ${at(D + 3 * M)}, before 507 came in, Telegram's time ${tg(D + 10 * M)}; sends left unanswered that left before it: 6, the earliest left ${at(D - 5 * M - 100)}; the latest three: ${send(D + 8 * M, `7050 ${PEER}`)}; ${send(D + 9 * M, '2')}; ${send(D + 10 * M + 600, '2')})`,
       `message ids, chat ${SUPER}, its own sequence: 50 to 52`,
       '  sent: 50, 52',
       '  arrived: none',
