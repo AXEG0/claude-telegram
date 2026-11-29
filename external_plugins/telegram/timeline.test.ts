@@ -63,6 +63,23 @@ describe('the window', () => {
     expect(rows.join('\n')).not.toContain('message 9,')
   })
 
+  test('T1: a call row gives a refusal with its wait or not modified, silent and lost; a log text of several lines is printed whole, each line after the first indented', () => {
+    const dir = folder()
+    put(dir, 'calls-1.jsonl', [
+      call(1, D + M, { call: 'sendMessage', chat: '1', ok: true, message_id: 12, silent: true, lost: 3 }),
+      call(1, D + 2 * M, { call: 'sendMessage', chat: '1', ok: false, error_code: 429, retry_after: 7 }),
+      call(1, D + 3 * M, { call: 'editMessageText', chat: '1', ok: false, error_code: 400, not_modified: true, message_id: 11 }),
+    ])
+    put(dir, 'server-1.jsonl', [log(1, D + 4 * M, 'line one\nline two')])
+    const rows = rowsOf(run(dir))
+    expect(rows).toContain(`${at(D + M - 100)} call 1 sendMessage chat 1: ok, message 12, 100 ms, silent, lost 3`)
+    expect(rows).toContain(`${at(D + 2 * M - 100)} call 1 sendMessage chat 1: refused 429, wait 7 s, 100 ms`)
+    expect(rows).toContain(`${at(D + 3 * M - 100)} call 1 editMessageText (other) chat 1: refused 400 not modified, 100 ms`)
+    // The rows are split on line breaks, so the log row's two lines stand one
+    // after the other, whole.
+    expect(`\n${rows.join('\n')}\n`).toContain(`\n${at(D + 4 * M)} log  1 telegram channel: line one\n    line two\n`)
+  })
+
   test('T2: arrivals by any of their times or their span, at their first arrival, with delays and closing lines', () => {
     const dir = folder()
     const press = { callback_query: { id: 'q', data: 'press-data', from: { id: 1, is_bot: false, first_name: 'Someone' }, message: { message_id: 300, chat: { id: 1, type: 'private' }, date: 1 } } }
