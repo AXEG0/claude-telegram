@@ -520,7 +520,7 @@ describe('the head', () => {
     expect(early.split('\n').filter(l => l.includes('record of arrivals'))).toEqual([`  warning: the record of arrivals is whole only from ${at(D + 10 * M)}, after the window's start`])
   })
 
-  test('T8: the head lists each file it cannot read and a logs folder it cannot list, each listed file with its own lines not parsed, a server .1 starting after the window beside its warning, and with no copy the record of arrivals whole from its first line', () => {
+  test('T8: the head lists each file it cannot read and a logs folder it cannot list, each listed file with its own lines not parsed, a server .1 starting after the window beside its warning, and with no copy the record of arrivals whole from its first line, and with no call record or server log the warning of the sweep for each', () => {
     const dir = folder()
     // A folder at a file's name opens, and fails as it is read.
     mkdirSync(join(dir, 'logs', 'calls-5.jsonl'))
@@ -545,6 +545,8 @@ describe('the head', () => {
     const whole = run(noCopy)
     expect(whole).toContain('\n  arrivals.jsonl.1: none\n')
     expect(whole).toContain(`\n  arrivals.jsonl: 2 lines, 0 not parsed, ${at(D + 2 * M)} to ${at(D + 3 * M)}, whole from ${at(D + 2 * M)}\n`)
+    // No call record and no server log: the sweep's warning for each.
+    for (const words of ['call record', 'server log']) expect(whole).toContain(`\n  warning: the window starts before the ${words}'s oldest line, which holds none; the turn-end hook deletes log files untouched for a week\n`)
     // A plain file at the logs folder's name.
     const flat = folder()
     rmSync(join(flat, 'logs'), { recursive: true })
