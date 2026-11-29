@@ -141,6 +141,38 @@ describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in
     await s.channel.close()
   }, 60000)
 
+  test('his caption, his edit of it, his reaction and his press, each folded mid-turn, each come back by its own key, the press and the reaction by label and emoji alone', async () => {
+    const s = await failing({ TELEGRAM_TEST_CHATS: JSON.stringify({ ids: 100 }) }, state({ dmPolicy: 'allowlist', allowFrom: ['1'] }))
+    await until(() => s.channel.stderr().includes('polling as '))
+    const r = await s.channel.request('tools/call', { name: 'reply', arguments: { chat_id: '1', text: 'Merge now?', buttons: [['Yes', 'No']] } })
+    const asked = Number(/; buttons on message (\d+)$/.exec(r.result.content[0].text)![1])
+    const sent = calls(s.dir).find(c => c.method === 'sendMessage' && c.message_id === asked)!
+    const markup = typeof sent.payload.reply_markup === 'string' ? JSON.parse(sent.payload.reply_markup) : sent.payload.reply_markup
+    const yes = markup.inline_keyboard.flat().find((b: { text: string }) => b.text === 'Yes').callback_data
+    const start = Date.now() - 2000
+    s.write(prompt('p0', Date.now(), '5', 1))
+    const chat = { id: 1, type: 'private' }
+    const document = { file_id: 'd1', file_unique_id: 'u1', file_name: 'plan.txt' }
+    deliver(s.dir, [{ message: { message_id: 80, date: now(), from: OWNER, chat, document, caption: 'ship this plan' } }])
+    await until(() => s.channel.inbound().length === 1, 6000)
+    deliver(s.dir, [
+      { edited_message: { message_id: 80, date: now(), edit_date: now() + 1, from: OWNER, chat, document, caption: 'ship this plan today' } },
+      { message_reaction: { chat, message_id: asked, user: OWNER, date: now(), old_reaction: [], new_reaction: [{ type: 'emoji', emoji: '👍' }] } },
+      { callback_query: { id: 'cb1', chat_instance: 'c', data: yes, from: OWNER, message: { message_id: asked, date: now(), chat, text: 'Merge now?', reply_markup: markup } } },
+    ])
+    await until(() => s.channel.inbound().length === 4, 6000)
+    for (const n of s.channel.inbound()) s.write(...fold(n, Date.now()))
+    expect(s.stop('done')).toEqual([0])
+    const a = await due(s, start)
+    expect(a.due.map(d => [d.key.message_id, d.key.edited ?? d.key.reaction ?? d.key.button ?? '', d.words])).toEqual([
+      ['80', '', 'ship this plan'],
+      ['80', 'true', 'ship this plan today'],
+      [String(asked), '👍', '👍'],
+      [String(asked), 'Yes', 'Yes'],
+    ])
+    await s.channel.close()
+  }, 60000)
+
   test('a server that polls nothing answers nothing', async () => {
     const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'] })
     const srv = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_ALERT_CHAT: '1' })
