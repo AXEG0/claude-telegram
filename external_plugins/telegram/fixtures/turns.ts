@@ -39,6 +39,22 @@
 // - typed-and-task-turns: typed prompts, one turn ending clean and one
 //   failing; a typed turn that starts a background agent; then that agent's
 //   task notification starts a turn of its own.
+//
+// Three more are spliced, not recorded, from start-absorbed-own-turns' second
+// turn, from its start through its turn_duration line, for the owner's
+// own-words copy (owner-words.ts):
+// its queue record keeps the folded message's channel tag as `content`, which
+// the 2.1.311 recordings drop, beside the queued_command attachment's
+// `prompt` and `origin`. A copy's own prompt has the origin Claude Code's mods
+// types give a plugin's prompt sent as the user's own words, `{ kind:
+// 'plugin', name, asUser: true }`, read from those types and not yet from a
+// recording.
+// - copy-after-fold: chat 1's turn takes in chat 2's message at a tool call
+//   and fails; then the copy of chat 2's message starts a turn, which fails.
+// - copy-joined: the same, with a scheduled task's prompt joined to the
+//   copy's turn under one turn index.
+// - fold-attachment-reshaped: copy-after-fold's first turn with the
+//   queued_command attachment taken out, its queue record kept.
 import { appendFileSync, readFileSync } from 'fs'
 import { join } from 'path'
 

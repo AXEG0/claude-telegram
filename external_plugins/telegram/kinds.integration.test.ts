@@ -103,7 +103,8 @@ describe.skipIf(process.platform !== 'linux')('every message the gate admits rea
     const sent = (forward.message as { date: number }).date
     expect(channel.inbound()).toEqual([{
       content: REPORT_MD,
-      meta: { chat_id: '1', message_id: '101', user: 'owner', user_id: '1', ts: new Date(sent * 1000).toISOString(), rich: 'true' },
+      // A forward carries its origin's mark beside rich="true" (see owner-words.ts).
+      meta: { chat_id: '1', message_id: '101', user: 'owner', user_id: '1', ts: new Date(sent * 1000).toISOString(), rich: 'true', forwarded_from: `${OTHER_BOT.username} (user)` },
     }])
     expect(record(dir).find(l => l.line === 'start' && l.update_id === 1)).toMatchObject({ sent: sent * 1000 })
     expect(doneLine(dir, 1)).toMatchObject({ chat_id: '1', message_id: '101', kind: 'rich_message', outcome: 'delivered' })

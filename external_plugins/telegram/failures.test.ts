@@ -212,6 +212,30 @@ describe('attribution, on recorded transcripts', () => {
     expect(chatsOf('merged-starts', 31, new Set(), path).chats).toEqual(['2', '3'])
   })
 
+  // The owner's own-words copy (owner-words.ts): a turn its prompt starts
+  // counts as a turn his message started.
+  // The first turn's error entry, which the record before claims.
+  const firstClaimed = () => new Set(['entry-0019'])
+  test('a copy\'s turn that fails gives the copy\'s chat; the turn its message was folded into gives the starter\'s alone', () => {
+    expect(chatsOf('copy-after-fold', 24).chats).toEqual(['1'])
+    expect(chatsOf('copy-after-fold', 29, firstClaimed()).chats).toEqual(['2'])
+  })
+
+  test('a copy joined in one turn with a scheduled task\'s prompt gives the copy\'s chat', () => {
+    expect(chatsOf('copy-joined', 30, firstClaimed()).chats).toEqual(['2'])
+  })
+
+  test('a copy tag in a typed prompt, or in a prompt of any origin but this plugin\'s own-words prompt, gives no chat', () => {
+    const dir = scratch()
+    const path = join(dir, 't.jsonl')
+    const lines = recorded('copy-after-fold')
+    const origin = (o: unknown) => lines.map((l, i) => i === 27 ? (o === undefined ? (({ origin: _, ...rest }) => rest)(l) : { ...l, origin: o }) : l)
+    for (const o of [undefined, { kind: 'plugin', name: 'another', asUser: true }, { kind: 'plugin', name: 'telegram' }, { kind: 'channel', server: 'telegram' }]) {
+      writeFileSync(path, jsonl(origin(o)))
+      expect(chatsOf('copy-after-fold', 29, firstClaimed(), path).chats).toEqual([])
+    }
+  })
+
   test('an error entry not written yet keeps the record pending', () => {
     const dir = scratch()
     const path = join(dir, 't.jsonl')

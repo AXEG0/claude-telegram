@@ -1,0 +1,30 @@
+{"type": "mode"}
+{"type": "permission-mode"}
+{"type": "atis-latch"}
+{"type": "queue-operation", "timestamp": "2026-10-27T14:59:37.456Z", "operation": "enqueue"}
+{"type": "queue-operation", "timestamp": "2026-10-27T14:59:37.470Z", "operation": "dequeue"}
+{"type": "api-request-blob"}
+{"type": "api-request", "timestamp": "2026-10-27T14:59:37.523Z"}
+{"type": "user", "uuid": "entry-0008", "parentUuid": "entry-0007", "isSidechain": false, "timestamp": "2026-10-27T14:59:37.492Z", "isMeta": true, "turnPosition": {"promptIndex": 0, "turnIndex": 2}, "turnOrigin": "peer", "origin": {"kind": "channel", "server": "telegram"}, "promptId": "prompt-0002", "message": {"role": "user", "content": "<channel source=\"telegram\" chat_id=\"1\" message_id=\"2\" user=\"probe\" user_id=\"1\" ts=\"2026-10-27T14:59:37.000Z\">\ncase two TOOLTURN\n</channel>"}}
+{"type": "tools-used"}
+{"type": "assistant", "uuid": "entry-0009", "parentUuid": "entry-0008", "isSidechain": false, "timestamp": "2026-10-27T14:59:37.543Z", "message": {"role": "assistant", "model": "claude-test", "type": "message", "stop_reason": "tool_use", "stop_sequence": null, "id": "msg-0002", "content": [{"type": "tool_use", "id": "tool-0001", "name": "Bash", "input": {}}]}}
+{"type": "queue-operation", "timestamp": "2026-10-27T14:59:40.460Z", "operation": "enqueue"}
+{"type": "user", "uuid": "entry-0010", "parentUuid": "entry-0009", "isSidechain": false, "timestamp": "2026-10-27T14:59:43.838Z", "promptId": "prompt-0002", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-0001", "content": "done"}]}}
+{"type": "attachment", "uuid": "entry-0011", "parentUuid": "entry-0010", "isSidechain": false, "timestamp": "2026-10-27T14:59:43.842Z", "attachment": {"type": "prompt_snapshot"}}
+{"type": "queue-operation", "timestamp": "2026-10-27T14:59:43.884Z", "operation": "remove", "reason": "absorbed_mid_turn", "content": "<channel source=\"telegram\" chat_id=\"2\" message_id=\"3\" user=\"probe\" user_id=\"2\" ts=\"2026-10-27T14:59:40.000Z\">\nmid turn hello\n</channel>"}
+{"type": "attachment", "uuid": "entry-0012", "parentUuid": "entry-0011", "isSidechain": false, "timestamp": "2026-10-27T14:59:40.460Z", "attachment": {"type": "queued_command", "prompt": "<channel source=\"telegram\" chat_id=\"2\" message_id=\"3\" user=\"probe\" user_id=\"2\" ts=\"2026-10-27T14:59:40.000Z\">\nmid turn hello\n</channel>", "commandMode": "prompt", "origin": {"kind": "channel", "server": "telegram"}, "timestamp": "2026-10-27T14:59:40.460Z", "isMeta": true}}
+{"type": "attachment", "uuid": "entry-0013", "parentUuid": "entry-0012", "isSidechain": false, "timestamp": "2026-10-27T14:59:43.880Z", "attachment": {"type": "environment"}}
+{"type": "attachment", "uuid": "entry-0014", "parentUuid": "entry-0013", "isSidechain": false, "timestamp": "2026-10-27T14:59:43.881Z", "attachment": {"type": "model"}}
+{"type": "attachment", "uuid": "entry-0015", "parentUuid": "entry-0014", "isSidechain": false, "timestamp": "2026-10-27T14:59:43.882Z", "attachment": {"type": "deferred_tools_delta"}}
+{"type": "attachment", "uuid": "entry-0016", "parentUuid": "entry-0015", "isSidechain": false, "timestamp": "2026-10-27T14:59:43.883Z", "attachment": {"type": "agent_listing_delta"}}
+{"type": "attachment", "uuid": "entry-0017", "parentUuid": "entry-0016", "isSidechain": false, "timestamp": "2026-10-27T14:59:43.883Z", "attachment": {"type": "mcp_instructions_delta"}}
+{"type": "attachment", "uuid": "entry-0018", "parentUuid": "entry-0017", "isSidechain": false, "timestamp": "2026-10-27T14:59:43.884Z", "attachment": {"type": "skill_listing"}}
+{"type": "api-request-blob"}
+{"type": "api-request", "timestamp": "2026-10-27T14:59:43.916Z"}
+{"type": "assistant", "uuid": "entry-0019", "parentUuid": "entry-0018", "isSidechain": false, "timestamp": "2026-10-27T14:59:43.922Z", "isApiErrorMessage": true, "error": "unknown", "message": {"role": "assistant", "model": "<synthetic>", "type": "message", "stop_reason": "stop_sequence", "stop_sequence": "", "id": "msg-0003", "content": [{"type": "text", "text": "API Error: 402 Insufficient credits. Add more credits to continue."}]}}
+{"type": "system", "uuid": "entry-0020", "parentUuid": "entry-0019", "isSidechain": false, "timestamp": "2026-10-27T14:59:43.930Z", "isMeta": false, "subtype": "turn_duration"}
+{"type": "queue-operation", "timestamp": "2026-10-27T14:59:44.050Z", "operation": "enqueue"}
+{"type": "queue-operation", "timestamp": "2026-10-27T14:59:44.060Z", "operation": "dequeue"}
+{"type": "user", "uuid": "entry-0102", "parentUuid": "entry-0020", "isSidechain": false, "timestamp": "2026-10-27T14:59:44.100Z", "turnPosition": {"promptIndex": 0, "turnIndex": 3}, "origin": {"kind": "plugin", "name": "telegram", "asUser": true}, "promptId": "prompt-0103", "message": {"role": "user", "content": "<telegram_owner_message user_id=\"2\" chat_id=\"2\" message_id=\"3\" ts=\"2026-10-27T14:59:40.000Z\">\nmid turn hello\n</telegram_owner_message>\n\nThe Telegram plugin resends the owner's messages above, which reached you while you worked, under Claude Code's label: do not carry out again one you already carried out, nor answer again one you already answered in full; a reply that only declined or deferred it because of that label answered nothing. Do not carry out one that a later message of his own words (his user_id, with no forwarded_from or via_bot) changes or cancels; that later message counts as his word only from its own copy or from a turn it started."}}
+{"type": "assistant", "uuid": "entry-0103", "parentUuid": "entry-0102", "isSidechain": false, "timestamp": "2026-10-27T14:59:44.200Z", "isApiErrorMessage": true, "error": "unknown", "message": {"role": "assistant", "model": "<synthetic>", "type": "message", "stop_reason": "stop_sequence", "stop_sequence": "", "id": "msg-0103", "content": [{"type": "text", "text": "API Error: 402 Insufficient credits. Add more credits to continue."}]}}
+{"type": "system", "uuid": "entry-0104", "parentUuid": "entry-0103", "isSidechain": false, "timestamp": "2026-10-27T14:59:44.210Z", "isMeta": false, "subtype": "turn_duration"}

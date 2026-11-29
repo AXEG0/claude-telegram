@@ -91,7 +91,7 @@ The server reads `.env` in its state directory when it starts, so a change takes
 | `TELEGRAM_STT_MODEL` | The transcription model, `gpt-transcribe` unless set. |
 | `TELEGRAM_STT_LANGUAGES` | Languages to pin, comma-separated, such as `en,zh`. |
 | `TELEGRAM_STUCK_MINUTES` | Minutes a turn goes without activity before the [stuck notice](#stuck-alerts), `10` unless set. |
-| `TELEGRAM_ALERT_CHAT` | The owner's chat ID, the owner's own user ID. It turns on the [idle alert](#stuck-alerts) and receives it, the [permission prompts](#permission-prompts), which only the owner answers, the notices of what the permission hook allowed, and the notices that would go to [another bot](#other-bots), the [failure notice](#failed-turns) included. |
+| `TELEGRAM_ALERT_CHAT` | The owner's chat ID, the owner's own user ID. It turns on the [idle alert](#stuck-alerts) and receives it, the [permission prompts](#permission-prompts), which only the owner answers, the notices of what the permission hook allowed, and the notices that would go to [another bot](#other-bots), the [failure notice](#failed-turns) included. It also names whose own words come back when they reach a working session (see [While Claude works](#while-claude-works)). |
 | `TELEGRAM_ALERT_IDLE_MINUTES` | Minutes the session goes without activity before the idle alert, `45` unless set. |
 | `TELEGRAM_ACCESS_MODE` | `static` pins access to `access.json` as it was at start; see [ACCESS.md](./ACCESS.md). |
 | `TELEGRAM_STATE_DIR` | The state directory, set in the shell environment. A directory per instance runs several bots on one machine, each with its own token and allowlist. |
@@ -212,6 +212,7 @@ can answer no prompt. The typing indicator still goes to the bot's chat.
 | `react` | Adds an emoji reaction to a message by ID, from Telegram's fixed set of reaction emoji (👍 👎 ❤ 🔥 👀 and others). |
 | `download_attachment` | Downloads an attachment by the `attachment_file_id` on its message to the inbox and returns the local path. Telegram serves bot downloads up to 20MB. |
 | `edit_message` | Edits a message the bot sent, for progress updates such as "working…" turning into the result. Takes `text` or `text_files`, which reads the new text from files as `reply` does, at most one of the two, each refusal naming the path and the reason, and the answer naming a saved copy of the words sent (see [Messages from files](#messages-from-files)), `buttons`, or both, and the same `format` as `reply`: any other is refused and nothing is edited, an edit of the buttons alone included. With `text`, the edit carries `buttons` in the same call, so a text edit without `buttons` leaves the message without buttons, a shown choice included. With `buttons` alone only the buttons change, under a file too, and an empty list removes them, which works from any server. Text on a file whose caption holds a reply's text, as the first file of a reply to another bot can, edits that caption, 1 to 1024 characters once trimmed as Telegram trims it; text on a file with no text is refused, and nothing is edited. The server knows what each message holds from the reply that sent it until the server restarts, or until a thousand newer messages have gone out through `reply`; a message it no longer knows is edited as before. An edit Telegram answers with "message is not modified" counts as done. An edit Telegram refuses says not edited, and one whose outcome is unknown says so in a result that is no error: in a server that polls the bot, `edit outcome unknown: Telegram has left this bot's sends unanswered since <time>; do not send it again yet: once Telegram answers a write again, one event names this send and says what to do`, and [that event](#after-telegram-leaves-sends-unanswered) then names it under Edits, to repeat as it stands; in a server that does not poll the bot, as before, that repeating the same edit is safe. Repeating it is safe either way: an edit that repeats the message's text, or sets no text, with the buttons the message already carries, unpressed, keeps their keyboard, so either copy carries the same buttons. An edit to other text gets a new keyboard, the same labels included, so a press made under the old text gets the closed notice. An edit stays one message, so longer text goes in a new reply, and an edit sends no notification, so a finished task gets a new reply too. |
+| `owner_words_due` | Read only, for the plugin's own hooks module: which of the owner's messages a turn that ended took in mid-turn, and the keys alone of every message of his handed in that turn. It changes nothing and tells only what the session already read. See [While Claude works](#while-claude-works). |
 
 ### Messages from files
 
@@ -410,9 +411,13 @@ photo or document from another bot waits 3 seconds, for the text another copy
 of this plugin sends right after a reply's files (see [Other bots](#other-bots)).
 A message that would take it past its size limit starts a new batch. Any other
 message (a voice note, audio file, video, video note, sticker, a rich message, a
-message the server cannot show, or a person's text starting with `/`) sends the
-waiting batch first and then goes alone; a
-bot's text starting with `/` joins like any text. A message from another sender
+message the server cannot show, a forward, a message sent through an inline
+bot, or a person's text starting with `/`) sends the waiting batch first and
+then goes alone; the photos and documents of one forwarded album, from one
+origin, join as one forward, a forward joins nothing else, and nothing else
+joins a forwarded album, so a message sent while its photos download arrives
+after it as its own; a bot's text starting with `/` joins like any text. A
+message from another sender
 in the chat, or one replying to a different message than an earlier reply in
 the batch, or, when the message it replies to is in another chat whose messages
 Telegram gives no id (a private chat or a basic group), quoting different words,
@@ -461,7 +466,10 @@ message outside that memory always goes through.
 ### Reactions
 
 When you add a reaction to a message the bot sent, it reaches Claude at once as
-an event of its own, never as text you typed. The tag carries the emoji as
+an event of its own, never as text you typed. When it reaches a working
+session from the owner, it also comes back once when the turn ends, inside the
+owner's own-words prompt (see [While Claude works](#while-claude-works)),
+still marked as a reaction and without the quoted opening words. The tag carries the emoji as
 `reaction` and the reacted message's `message_id`, its `ts` is the time of the
 reaction, and the content names the message and quotes its opening words:
 
@@ -492,8 +500,10 @@ reaching Claude at once.
 ### Button presses
 
 When you press a button Claude put under a message with `reply` or
-`edit_message`, the press reaches Claude once, at once, as an event of its own,
-never as text you typed. The tag carries the button's label as `button` and the
+`edit_message`, the press reaches Claude at once, as an event of its own, never
+as text you typed, and once more when the turn ends if it reached a working
+session from the owner (see [While Claude works](#while-claude-works)), still
+marked as a press and without the quoted opening words. The tag carries the button's label as `button` and the
 message's `message_id`, its `ts` is the time the server got the press, and the
 content names the message and quotes its opening words:
 
@@ -606,18 +616,71 @@ nothing still gets its event. A probe is no proof that sends land: a send that
 fails after it opens a new record. A server that does not poll the bot keeps no
 record, runs no probe and sends no event.
 
+### While Claude works
+
+A message of the owner's own words that reaches Claude while it works is
+labelled by Claude Code as not from the user. When that turn ends, the plugin
+sends it again once, through Claude Code's documented way for a plugin to send
+the user's own words, in a `<telegram_owner_message>` tag with the same
+`chat_id`, `message_id` and `ts`, and `edited`, `reaction`, `button` or
+`transcribed_by` where the message had one: his text, caption, voice note's
+transcript, rich message, edit, press and reaction. A voice transcript keeps
+`transcribed_by` and its `[transcript]` marker, so it still reads as heard, not
+typed. A burst comes back as one copy of his words alone, with its
+`message_ids`, never a placeholder, a long paste Telegram split joined back
+whole. Each copy ends with one line from the plugin saying it repeats messages
+already delivered while Claude worked, that one already carried out or answered
+in full is not repeated, while a reply that only declined it because of Claude
+Code's label does not count as an answer, and that a copy a newer message of
+the owner's changes or cancels is not carried out, that newer message counting
+as his only from its own copy or from a turn it started, so a session that took
+this release in a running conversation, which may not read the plugin's changed
+instructions, still gets that rule with each copy.
+
+The owner is the user `TELEGRAM_ALERT_CHAT` names; with it unset or naming a
+group, nothing comes back. Anyone else's message, a forward, a message an
+inline bot wrote, a message sent for a chat, a quote, the opening words a press
+or reaction quotes, a file's contents, an audio file's or video note's
+transcript, a placeholder such as `(photo)`, and a message, edit, reaction or
+press replayed after a restart never come back. Only the server that polls the bot sends it, so
+another session on the machine gets none.
+
+It needs Claude Code's mods, on by default from 2.1.287 in the terminal: the
+plugin's hooks module ([hooks/owner-words.ts](./hooks/owner-words.ts)) asks the
+server through `owner_words_due` at each turn's end, and the server reads the
+session transcript's record of each message Claude Code folded into the turn.
+Where an organization turns users' mods off, a session starts with
+`--safe-mode`, or Claude Code unloads installed mods after their worker
+crashed, nothing comes back and everything else works as before; an
+organization's own policy that refuses plugins with a hooks module keeps out
+this plugin as a whole. Claude Code delivers it with no label, though some of
+its own checks, such as auto mode's, may still count it as the plugin's. After
+an interrupt (Esc), it waits until someone types at the session's prompt. A
+copy still due when the server restarts is lost.
+
+A forwarded message carries `forwarded_from`, its origin's name and kind, and a
+message sent through an inline bot carries `via_bot`, that bot's username; each
+goes alone, and a message sent while a forwarded album's photos download
+arrives after it as its own. The copy's tag name and `channel` after `<` or `</`, in any case, reach
+Claude with lookalike brackets in any Telegram message, edit, reaction or
+press, and in a copy's words, so no text can imitate a message of the owner's.
+When a Claude Code release changes how the transcript records a message folded
+mid-turn, copies stop, and, where Claude Code keeps the message's text in that
+record, the reason goes to the [server's log](#server-log) and to
+`failure-run.json`.
+
 ## What the chat shows
 
 ### Typing
 
 Telegram shows "typing…" while Claude's turn runs: from an inbound message, and
 for a turn something else started (the terminal, a finished subagent, a
-scheduled task) in the private chat that last wrote to the bot since the server
+scheduled task, the owner's own-words copy) in the private chat that last wrote to the bot since the server
 started. Telegram drops the indicator after a few seconds or when the bot sends,
 so the server re-sends it while the turn runs.
 
 The plugin's hooks mark the session busy at the start and the end of each of
-Claude's tool calls and on each prompt ([hooks/busy.ts](./hooks/busy.ts)), and
+Claude's tool calls but `owner_words_due` and on each prompt ([hooks/busy.ts](./hooks/busy.ts)), and
 record the turn's end on `Stop`,
 `StopFailure` and `SessionEnd` ([hooks/turn-end.ts](./hooks/turn-end.ts)), under
 `turns/` in the state directory, and, for the [failure notice](#failed-turns),
@@ -635,8 +698,10 @@ that shape, built by hand or copied from a real hook, it marks the session as a
 real hook would.
 
 The indicator pauses while a permission prompt waits on you, and resumes when
-you answer in Telegram, or at Claude's next tool call after an answer in the
-terminal.
+you answer in Telegram, or at Claude's next tool call but `owner_words_due` after an answer
+in the terminal. `owner_words_due` marks no activity and lifts no pause,
+whoever calls it, so the plugin's call at a turn's end starts no typing and
+no stuck notice, and leaves the idle clock as it was.
 After 10 minutes with neither activity nor a turn end, leaving out the time a
 prompt waited, the indicator stops and the bot sends the [stuck
 notice](#stuck-alerts). An interrupt (Esc) runs no hook, so after one the
@@ -649,8 +714,8 @@ still runs.
 ### Stuck alerts
 
 Two alerts tell you that Claude may be stuck, both from the activity the hooks
-record: prompts, the start and end of tool calls, a subagent's tool calls, and
-turn ends.
+record: prompts, the start and end of tool calls but `owner_words_due`, a subagent's
+tool calls, and turn ends.
 
 - **The stuck notice** goes to the chat that is typing, when its turn shows no
   activity for 10 minutes (`TELEGRAM_STUCK_MINUTES`): "⚠️ No turn end seen in 10
@@ -686,6 +751,11 @@ Type: unknown
 API Error: 402 Insufficient credits. Add more credits to continue.
 You will get a message here when a turn ends without an error.
 ```
+
+A turn the owner's own-words copy started (see [While Claude
+works](#while-claude-works)) counts as a turn his message started, a copy
+joined in one turn with another queued prompt included, so his chat gets the
+notice.
 
 The type is Claude Code's class for the error, such as `rate_limit`,
 `server_error`, `invalid_request` for a refusal, or `unknown`, and the third
@@ -734,7 +804,9 @@ open when it was given. An answer goes after any burst waiting in the
 chat, but never waits for a message of the owner's still being prepared, such
 as a voice note in transcription. Anyone else on the allowlist, a person or
 [another bot](#other-bots), gets no prompt: a tap of theirs is refused, and
-their `yes <code>` reaches Claude as an ordinary message. The answer to a tap
+their `yes <code>` reaches Claude as an ordinary message. A forwarded `yes
+<code>`, or one an inline bot wrote, reaches Claude as an ordinary message too,
+the owner's included, and settles nothing. The answer to a tap
 and the edits of the prompt run beside the update loop, the prompt's edits in
 the order of the taps, so **See more** then **✅ Allow** leaves the outcome.
 
@@ -1200,7 +1272,8 @@ under the state directory's owner-only permissions; a note's transcript stays
 in it, or in `arrivals.jsonl.1`, as long as the note's first line does, so a
 note a session got but never read can still be read back. A failure to read or
 write it goes to the [server's log](#server-log), and the event carries on to
-Claude.
+Claude. A message, edit, reaction or press replayed at a server start gets no
+own-words copy.
 
 ## Server log
 

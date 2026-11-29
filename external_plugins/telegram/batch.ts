@@ -6,8 +6,10 @@
 //
 // A batch goes out a gap after its last message, as soon as it is full, and
 // at the latest MAX_WAIT_MS after its first. Anything else from the sender (a
-// voice note, audio, a video, a sticker, or a person's command) sends the
-// batch first, then goes alone. A message from someone else in the chat, or
+// voice note, audio, a video, a sticker, a forward, a message sent through an
+// inline bot, or a person's command) sends the batch first, then goes alone;
+// the photos and documents of one forwarded album from one origin join as one
+// forward, and nothing else joins them. A message from someone else in the chat, or
 // one replying to another message than the batch's, also sends it first, so
 // the chat keeps its order and each message its reply.
 
@@ -26,8 +28,13 @@ export const MAX_MESSAGES = 12
 export const MAX_CHARS = 50_000
 
 // A message on its way to Claude. done carries what each update's done line
-// in the record says (see arrivals.ts); it never reaches Claude.
-export type Inbound = { content: string; meta: Record<string, string>; done?: DoneSeed[] }
+// in the record says (see arrivals.ts); it never reaches Claude. join is the
+// batch it may join: a forwarded album's media_group_id and origin, or none
+// for every other message, so a message of another key sends the waiting
+// batch first. ownWords is the owner's own words the message holds, set by
+// the handler that polled it only when it is his own words (see
+// owner-words.ts), never a placeholder; it never reaches Claude either.
+export type Inbound = { content: string; meta: Record<string, string>; done?: DoneSeed[]; join?: string; ownWords?: string }
 
 const REPLY_KEYS = ['reply_to_message_id', 'reply_to_user', 'reply_to_text', 'reply_to_kind', 'reply_quote']
 const ATTACHMENT_KEYS = ['attachment_kind', 'attachment_file_id', 'attachment_size', 'attachment_mime', 'attachment_name']
@@ -60,7 +67,26 @@ export function mergeInbound(items: Inbound[]): Inbound {
   if (files.length > 0) for (const k of ATTACHMENT_KEYS) if (files[0]!.meta[k] !== undefined) meta[k] = files[0]!.meta[k]
   if (files.length > 1) Object.assign(meta, fileListMeta(files.map(item => ({ file_id: item.meta.attachment_file_id!, name: item.meta.attachment_name }))))
   const done = items.flatMap(item => item.done ?? [])
-  return done.length > 0 ? { content, meta, done } : { content, meta }
+  const merged: Inbound = done.length > 0 ? { content, meta, done } : { content, meta }
+  const own = joinOwnWords(items)
+  if (own !== undefined) merged.ownWords = own
+  if (items[0]!.join !== undefined) merged.join = items[0]!.join
+  return merged
+}
+
+// The owner's own words of a batch: each item's own words in order, an item
+// without them, such as a captionless photo, left out, each piece joined to
+// the one before it by a line break, or by nothing after a piece of a split
+// paste, as the content is joined. Undefined when no item holds any.
+export function joinOwnWords(items: Inbound[]): string | undefined {
+  let out: string | undefined
+  let last = ''
+  for (const item of items) {
+    if (item.ownWords === undefined || item.ownWords === '') continue
+    out = out === undefined ? item.ownWords : out + (last.length >= FRAGMENT_CHARS ? '' : '\n') + item.ownWords
+    last = item.ownWords
+  }
+  return out
 }
 
 // Every file's id and every file's name, empty where there is none, in order:
@@ -143,7 +169,9 @@ export function createBatcher(opts: {
     flushOthers(key, chat)
     let p = pending.get(key)
     const reply = replyOf(item)
-    if (p && (p.chars + item.content.length > MAX_CHARS || (reply && p.items.some(i => replyOf(i) && replyOf(i) !== reply)))) {
+    // A message whose join key differs from the batch's, as a forward's album
+    // after the owner's text or his text after a forwarded album, sends it first.
+    if (p && (p.chars + item.content.length > MAX_CHARS || (reply && p.items.some(i => replyOf(i) && replyOf(i) !== reply)) || p.items[0]!.join !== item.join)) {
       flush(key)
       p = undefined
     }

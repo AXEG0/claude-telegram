@@ -6,6 +6,7 @@ import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { gfm } from 'micromark-extension-gfm'
 import { editRich, paragraphsText, plainFallback, RICH_INSTRUCTIONS, richEditParse, richEnabled, richMarkdown, richParts, richPartsAsync, richTextPlain, sendRich, type RawApi } from './rich.ts'
 import { STALL_EVENT } from './stall.ts'
+import { OWNER_WORDS_INSTRUCTIONS } from './owner-words.ts'
 import { telegramTrim } from './bots.ts'
 
 describe('richEnabled', () => {
@@ -26,7 +27,20 @@ describe('richEnabled', () => {
 describe('server instructions', () => {
   const src = readFileSync(join(import.meta.dir, 'server.ts'), 'utf8')
   const body = /instructions: \[([\s\S]*?)\]\.join\('\\n'\)/.exec(src)![1]!
-  const build = (RICH: boolean) => (Function('RICH', 'RICH_INSTRUCTIONS', `return [${body}]`)(RICH, RICH_INSTRUCTIONS) as string[]).join('\n')
+  const parts = (RICH: boolean) => Function('RICH', 'RICH_INSTRUCTIONS', 'OWNER_WORDS_INSTRUCTIONS', `return [${body}]`)(RICH, RICH_INSTRUCTIONS, OWNER_WORDS_INSTRUCTIONS) as string[]
+  const build = (RICH: boolean) => parts(RICH).join('\n')
+
+  // On a failure the case names each part's length, so the part that outgrew
+  // the budget reads at once.
+  test('fit in 4096 characters, rich on and off, with the own-words paragraph whole and the rich rules last and whole', () => {
+    for (const rich of [true, false]) {
+      const text = build(rich)
+      const lengths = parts(rich).filter(Boolean).map(p => `${p.length}: ${p.slice(0, 40)}`)
+      expect({ rich, length: text.length, fits: text.length <= 4096, lengths }).toEqual({ rich, length: text.length, fits: true, lengths })
+      expect(text).toContain(OWNER_WORDS_INSTRUCTIONS)
+      if (rich) expect(text.endsWith(RICH_INSTRUCTIONS)).toBe(true)
+    }
+  })
 
   test('fit in 4096 characters with rich on, the access warning, the edit line, the reaction line, the press line and the stall event\'s paragraph whole', () => {
     const on = build(true)

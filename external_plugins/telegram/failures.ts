@@ -194,8 +194,9 @@ export function createRecordReader(files: string[]) {
 // by the cap is left out, and `capped` tells the caller the file goes on. The
 // path comes from Claude Code's hook input, so anything but a regular file is
 // refused: opened without blocking, since a pipe's open waits for a writer and
-// would stop the whole server.
-function backwardLines(path: string) {
+// would stop the whole server. The own-words copy reads the fold record the
+// same way (see owner-words.ts).
+export function backwardLines(path: string) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK)
   const st = fstatSync(fd)
   if (!st.isFile()) {
@@ -286,6 +287,26 @@ function channelChat(content: unknown): string | undefined {
   return chat && /^-?\d+$/.test(chat) ? chat : undefined
 }
 
+// A prompt this plugin's hooks module submitted as the owner's own words (see
+// hooks/owner-words.ts): Claude Code marks its origin as the plugin's, sent as
+// the user's own words. Only such a row's copy tag names a chat; a copy tag in
+// a row of any other origin, a prompt typed at the terminal included, names
+// none.
+export const isOwnWordsPrompt = (origin: unknown): boolean => {
+  const o = origin as { kind?: unknown; name?: unknown; asUser?: unknown } | null | undefined
+  return o?.kind === 'plugin' && o.asUser === true && typeof o.name === 'string' && /(^|:)telegram(@[\w.-]+)?$/.test(o.name)
+}
+
+// The chat of the first own-words copy at the top of such a prompt.
+function copyChat(content: unknown): string | undefined {
+  const text = typeof content === 'string' ? content
+    : Array.isArray(content) ? content.filter(b => b && b.type === 'text').map(b => b.text).join('\n') : ''
+  const tag = /^\s*<telegram_owner_message\s([^>]*)>/.exec(text)
+  if (!tag) return undefined
+  const chat = /(?:^|\s)chat_id="(-?\d+)"/.exec(tag[1]!)?.[1]
+  return chat
+}
+
 function entryOf(line: string): Entry | undefined {
   let e: Record<string, any>
   try { e = JSON.parse(line) } catch { return undefined }
@@ -303,6 +324,7 @@ function entryOf(line: string): Entry | undefined {
     turn: e.turnPosition?.turnIndex,
   }
   if (e.type === 'user' && e.origin?.kind === 'channel') out.chat = channelChat(e.message?.content)
+  if (e.type === 'user' && isOwnWordsPrompt(e.origin)) out.chat = copyChat(e.message?.content)
   if (e.type === 'assistant') {
     out.text = textOf(e.message?.content)
     if (typeof e.message?.id === 'string') out.message = e.message.id
@@ -726,6 +748,13 @@ export function createFailureWatch(opts: {
     // Whether a failure record is read and not finished, or written and not read.
     unfinished(): boolean {
       return queue.length > 0 || reader.waiting()
+    },
+    // A reason from outside the run, such as the own-words copy's layout line
+    // (see owner-words.ts): to the log and failure-run.json's reasons, through
+    // the one writer of that file.
+    note(reason: string): void {
+      note(reason)
+      save()
     },
     // The chats told of a failure since the last call.
     told(): string[] {

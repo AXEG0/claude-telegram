@@ -3,9 +3,10 @@
 // text, an empty array, an empty object, an input for an event no hook runs
 // on, or closed stdin, writes nothing and answers nothing.
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { loadModule } from './fixtures/mods.ts'
 
 // Each test's folders go when it ends.
 const made: string[] = []
@@ -55,4 +56,47 @@ describe('a hook script run without hook input', () => {
       expect(readdirSync(dir)).toEqual([])
     })
   }
+})
+
+// The plugin's own call at a turn's end marks no activity, whatever server
+// prefix its tool name carries (see owner-words.ts); any other tool still does.
+describe('busy.ts and the hooks module\'s call', () => {
+  const run = (event: string, tool: string) => {
+    const dir = scratch()
+    const r = Bun.spawnSync(['bun', join(ROOT, 'hooks', 'busy.ts')], {
+      stdin: new TextEncoder().encode(JSON.stringify({ session_id: 'sess-1', hook_event_name: event, tool_name: tool, tool_input: {} })),
+      env: { PATH: process.env.PATH!, HOME: process.env.HOME!, CLAUDE_PLUGIN_ROOT: ROOT, TELEGRAM_STATE_DIR: dir, CLAUDE_PID: '4242' },
+    })
+    expect(r.exitCode).toBe(0)
+    return readdirSync(dir)
+  }
+
+  for (const event of ['PreToolUse', 'PostToolUse', 'PostToolUseFailure']) {
+    test(`${event} naming owner_words_due writes nothing; naming another tool it marks`, () => {
+      expect(run(event, 'mcp__plugin_telegram_telegram__owner_words_due')).toEqual([])
+      expect(run(event, 'owner_words_due')).toEqual([])
+      expect(run(event, 'mcp__plugin_telegram_telegram__reply')).not.toEqual([])
+    })
+  }
+})
+
+// Claude Code loads the hooks module only by its entry under "modules" in
+// hooks.json, and the module reaches its own server by the name .mcp.json
+// gives that server (see hooks/owner-words.ts).
+describe('the hooks module declaration', () => {
+  test('hooks.json declares owner-words.ts beside its hooks, that file exports register, and the server the module calls is the one .mcp.json starts', async () => {
+    const config = JSON.parse(readFileSync(join(ROOT, 'hooks', 'hooks.json'), 'utf8'))
+    expect(config.modules).toEqual(['./owner-words.ts'])
+    expect(Object.keys(config.hooks)).toEqual(expect.arrayContaining(['Stop', 'PreToolUse', 'PermissionRequest']))
+    for (const name of config.modules) {
+      const file = join(ROOT, 'hooks', name)
+      expect(existsSync(file)).toBe(true)
+      expect(typeof (await import(file)).register).toBe('function')
+    }
+    const m = await loadModule()
+    await m.turnComplete({ durationMs: 1000 })
+    await m.settle()
+    expect(m.calls.map(c => c.server.split(':').at(-1))).toEqual(['telegram'])
+    expect(Object.keys(JSON.parse(readFileSync(join(ROOT, '.mcp.json'), 'utf8')).mcpServers)).toContain('telegram')
+  })
 })
