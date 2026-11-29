@@ -364,6 +364,10 @@ describe('message ids', () => {
       call(1, D + 3 * M + 10 * S, { call: 'sendMessage', chat: '1', ok: true, message_id: 0 }),
       call(1, D + 4 * M, { call: 'editMessageText', chat: '1', ok: true, message_id: 400 }),
       call(1, D + 5 * M, { call: 'sendMessage', chat: SUPER, ok: null, error: 'HttpError/AbortError' }),
+      // Typing and an edit Telegram left unanswered: neither makes a message,
+      // so neither is offered beside a run.
+      call(1, D + 5 * M + 10 * S, { call: 'sendChatAction', chat: '1', ok: null, error: 'HttpError/AbortError' }),
+      call(1, D + 6 * M + 10 * S, { call: 'editMessageText', chat: '1', ok: null, error: 'HttpError/AbortError', message_id: 400 }),
       call(1, D + 6 * M, { call: 'sendMessage', chat: '1', ok: null, error: 'HttpError/ECONNREFUSED' }),
       call(1, D + 7 * M, { call: 'sendMessage', chat: BASIC, ok: null, error: 'HttpError/AbortError' }),
       call(1, D + 8 * M, { call: 'sendMessage', chat: PEER, ok: null, error: 'HttpError/AbortError' }),
@@ -392,7 +396,7 @@ describe('message ids', () => {
   }
   const idsPart = (out: string) => summaryOf(out).split('\n').filter(l => /^message ids|^  (sent|arrived|held only|accounted)/.test(l))
 
-  test('T7: ids by sequence, each run of ids no record accounts for with its neighbours and the sends left unanswered to its sequence before the later one', () => {
+  test('T7: ids by sequence, each run of ids no record accounts for with its neighbours and the sends left unanswered to its sequence before the later one, typing and edits left unanswered not among them', () => {
     const out = run(planted())
     const send = (t: number, chat: string) => `${at(t - 100)} sendMessage chat ${chat}`
     expect(idsPart(out)).toEqual([
