@@ -671,7 +671,7 @@ describe.skipIf(process.platform !== 'linux')('text_files: a message read from f
     expect(reply.description.length).toBeLessThan(4096)
     // edit_message keeps its own rules, in its own words.
     expect(edit.inputSchema.properties.text.description).toBe('The new text. Pass text or text_files, not both.')
-    expect(edit.description).not.toContain('leave both out')
+    expect(edit.description).toBe('Edit a message the bot previously sent. New text already in a file goes by text_files instead of text, never typed again. Useful for interim progress updates. Edits don\'t trigger push notifications \u2014 send a new reply when a long task completes so the user\'s device pings. Pass text or text_files, buttons, or both: with text and no buttons the message loses its buttons; buttons alone change only the buttons, under a file too, and an empty list removes them. Text on a file whose caption holds a reply\'s text edits that caption, 1 to 1024 characters; text on a file with no text is refused, and nothing is edited.')
     expect(reply.inputSchema.properties.text_files.type).toBe('array')
     expect(edit.inputSchema.properties.text_files).toEqual(reply.inputSchema.properties.text_files)
     expect(reply.description).toContain('text_files')
