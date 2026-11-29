@@ -951,6 +951,9 @@ describe('a reply to a bot, with files or none', () => {
     expect(long(x(4096) + '\u200b'.repeat(7000) + 'y').map(p => p.length)).toEqual([4095, 4096, 2906])
     expect(long(x(8050) + ' '.repeat(200) + 'y'.repeat(1000)).map(p => p.length)).toEqual([4049, 4000, 1201])
     expect(long(x(8050) + '\n'.repeat(150) + 'y'.repeat(1000)).map(p => p.length)).toEqual([4049, 4000, 1151])
+    // A tag character, which the rule finds blank, is a surrogate pair: no
+    // piece may hold tags alone, so the first piece leaves an x for the second.
+    expect(long(x(4096) + '\u{e0041}'.repeat(3000) + 'y').map(p => p.length)).toEqual([4095, 4095, 1907])
   })
 
   test('carries whole a text only a short piece can carry, ending it before a lone line break the receiver puts back, with as few short pieces as any whole cutting needs', () => {
@@ -989,6 +992,9 @@ describe('a reply to a bot, with files or none', () => {
     expect(received(pieces('x' + ' '.repeat(5000) + 'y'))).toBe('x\ny')
     expect(pieces('a '.repeat(2500)).map(p => p.length)).toEqual([4095, 903])
     expect(pieces('x' + '\u00a0'.repeat(8200) + 'y').map(p => p.length)).toEqual([4096, 10])
+    // Each tag character is blank and a surrogate pair: the 4,096 tags no
+    // piece can carry go as no message, and no piece holds tags alone.
+    expect(pieces('x' + '\u{e0041}'.repeat(8000) + 'y').map(p => p.length)).toEqual([4095, 3715])
   })
 
   test('comes back whole for 500 texts built of long pieces and 500 with short pieces among them, from a fixed seed', () => {
