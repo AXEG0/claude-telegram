@@ -267,11 +267,14 @@ describe('the summary', () => {
     expect(rowsOf(one).filter(r => r.includes(' chat 1'))).toHaveLength(2)
   })
 
-  test('T6: failed polls, conflicts and polling errors apart; stalls paired per server, closed, not handed, ended with their server or still open; a 429 line marked', () => {
+  test('T6: failed polls, conflicts and polling errors apart; stalls paired per server, closed, not handed, ended with their server or still open; a 429 line marked; a log line outside the window neither counted nor listed', () => {
     const dir = folder()
     const entry = { tool: 'reply', chat: '1', began: at(D), ended: at(D), words: 'odd ): { words' }
     const closeObj = (since: number, until: number, by: string) => ({ since: at(since), until: at(until), closed_by: by, probe: by === 'setMyCommands', entries: [entry, entry] })
     put(dir, 'server-1.jsonl', [
+      // A failed poll a minute before the window and a polling error at its
+      // end: neither is counted nor listed.
+      log(1, D - M, `${POLL_FAILED}45.0 s: no answer within 45 s`),
       log(1, D + M, `${POLL_FAILED}45.0 s: no answer within 45 s`),
       log(1, D + 2 * M, `${POLL_FAILED}45.0 s: no answer within 45 s`),
       log(1, D + 3 * M, `${CONFLICT}, retrying in 1s`),
@@ -279,6 +282,7 @@ describe('the summary', () => {
       log(1, D + 5 * M, `${FLOOD_LINE}sendMessage to chat 1: 429, retry after 5 s, held until 09:05:05 UTC (Telegram: Too Many Requests)`),
       log(1, D + 10 * M, stallLine('opened', { since: at(D + 9 * M), by: entry })),
       log(1, D + 20 * M, stallLine('closed', closeObj(D + 9 * M, D + 20 * M, 'setMyCommands'))),
+      log(1, D + H, `${POLLING_ERROR}GrammyError: 401, retrying in 1s`),
     ])
     put(dir, 'server-2.jsonl', [
       log(2, D + 30 * M, stallLine('opened', { since: at(D + 29 * M), by: entry })),
@@ -298,6 +302,7 @@ describe('the summary', () => {
     expect(out).toContain(`  server 4: since ${at(D + 14 * M)}, opened ${at(D + 15 * M)}; ended with its server: its last line is at ${at(D + H - 10 * S)}; a restart loses the record\n`)
     expect(out).toContain(`  server 5: since ${at(D + 44 * M)}, opened ${at(D + 45 * M)}; still open; its server's last line is at ${at(D + H - 30 * S)}\n`)
     expect(rowsOf(out)).toContain(`${at(D + 5 * M)} log  1 [flood] telegram channel: ${FLOOD_LINE}sendMessage to chat 1: 429, retry after 5 s, held until 09:05:05 UTC (Telegram: Too Many Requests)`)
+    expect(rowsOf(out).filter(r => r.startsWith(`${at(D - M)} `) || r.startsWith(`${at(D + H)} `))).toEqual([])
     // A window after a stopped server's last line holds none of its stall.
     const later = run(dir, { from: D + 55 * M })
     expect(later).not.toContain('  server 3: ')
