@@ -408,7 +408,7 @@ const uploadRefused = (method: string, payload: Record<string, unknown>) => {
   if (size <= PHOTO_MAX_BYTES) return undefined
   return { error_code: 400, description: `Bad Request: file of size ${size} bytes is too big for a photo; the maximum size is ${PHOTO_MAX_BYTES} bytes` }
 }
-const LONG_CAPTION ={ error_code: 400, description: 'Bad Request: message caption is too long' }
+const LONG_CAPTION = { error_code: 400, description: 'Bad Request: message caption is too long' }
 const LONG_EDIT_CAPTION = { error_code: 400, description: 'Bad Request: MEDIA_CAPTION_TOO_LONG' }
 const longCaption = (method: string, payload: Record<string, unknown>) => {
   const captions = method === 'sendMediaGroup' ? (payload.media as Record<string, unknown>[]).map(m => m.caption)

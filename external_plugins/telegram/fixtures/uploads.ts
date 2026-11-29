@@ -26,7 +26,7 @@ export async function requestFields(options?: RequestInit): Promise<{ fields: Re
 // break in the name), so a name holding a `;` or opening with a quote is read
 // whole. A field's text is its UTF-8 bytes as they are, as Telegram reads
 // them, so a U+FEFF at a field's start stays: a live read kept the caption
-// '﻿x' whole (the live check's caption-ufeff-start, 2026-11-26), which
+// '\ufeffx' whole (the live check's caption-ufeff-start, 2026-11-26), which
 // Response.formData() read as 'x'.
 const FIELD_TEXT = new TextDecoder('utf-8', { ignoreBOM: true })
 function multipartFields(body: Buffer, type: string): { fields: Record<string, unknown>; sizes: Record<string, number> } {
