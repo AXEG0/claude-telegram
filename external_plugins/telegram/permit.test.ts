@@ -78,6 +78,28 @@ describe('the notice', () => {
     expect(long.length).toBe(PERMIT_MESSAGE_LIMIT)
     expect(long.endsWith('x…')).toBe(true)
   })
+
+  test('cuts the command between whole characters, so an emoji, a flag or a family emoji at the cut leaves no part of any', () => {
+    const head = permitDetail({ ...ev, command: '' })
+    const room = PERMIT_MESSAGE_LIMIT - head.length
+    for (const glyph of ['\u{1F600}', '\u{1F468}\u200d\u{1F469}\u200d\u{1F467}']) {
+      // The glyph starts one place before the cut at room - 1, so the cut
+      // would fall inside it.
+      const notice = permitDetail({ ...ev, command: 'x'.repeat(room - 2) + glyph + 'y'.repeat(100) })
+      expect(notice).toBe(head + 'x'.repeat(room - 2) + '…')
+      expect(notice.length).toBeLessThanOrEqual(PERMIT_MESSAGE_LIMIT)
+      expect(notice.isWellFormed()).toBe(true)
+    }
+    for (const glyph of ['\u{1F1E9}\u{1F1EA}', '\u{1F468}\u200d\u{1F469}\u200d\u{1F467}']) {
+      // The glyph starts two places before the cut at room - 1, so the cut
+      // would fall between two of its code points, splitting no surrogate
+      // pair: only a cut between whole characters leaves all of it out.
+      const notice = permitDetail({ ...ev, command: 'x'.repeat(room - 3) + glyph + 'y'.repeat(100) })
+      expect(notice).toBe(head + 'x'.repeat(room - 3) + '…')
+      expect(notice.length).toBeLessThanOrEqual(PERMIT_MESSAGE_LIMIT)
+      expect(notice.isWellFormed()).toBe(true)
+    }
+  })
 })
 
 describe('createPermitReader', () => {

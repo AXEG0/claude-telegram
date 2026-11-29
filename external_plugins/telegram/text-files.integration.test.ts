@@ -513,6 +513,15 @@ describe.skipIf(process.platform !== 'linux')('text_files: a message read from f
     const empty = write(dir, 'empty.md', '')
     const bomOnly = write(dir, 'bom-only.md', Buffer.from([0xef, 0xbb, 0xbf]))
     const blank = write(dir, 'blank.md', ' \n\t\r\n ')
+    // Files with nothing Telegram keeps as text, though not only spaces, tabs
+    // and line breaks (see telegramTrim in bots.ts).
+    const invisible = [
+      write(dir, 'nbsp.md', '\u00a0\u00a0'),
+      write(dir, 'u200b.md', '\u200b'),
+      write(dir, 'nbsp-u200b.md', '\u00a0\u200b\n\u00a0'),
+      write(dir, 'x01.md', '\x01'),
+      write(dir, 'u2028.md', '\u2028'),
+    ]
     const buttons = [['Yes', 'No']]
     const sent = 'nothing was sent'
     // Each case: the tool, its arguments, and what its refusal must say.
@@ -545,8 +554,12 @@ describe.skipIf(process.platform !== 'linux')('text_files: a message read from f
       ['edit_message', { chat_id: '1', message_id: '7' }, ['pass text or text_files, buttons, or both']],
       ['edit_message', { chat_id: '1', message_id: '7', text: 'x', text_files: [good] }, ['pass text or text_files, not both, so nothing was edited']],
       ['edit_message', { chat_id: '1', message_id: '7', text_files: [blank], buttons }, [`${blank} holds no text`, 'nothing was edited']],
+      ...invisible.flatMap((path): [string, object, string[]][] => [
+        ['reply', { chat_id: '1', text_files: [path], buttons }, [`${path} holds no text`, sent]],
+        ['edit_message', { chat_id: '1', message_id: '7', text_files: [path], buttons }, [`${path} holds no text`, 'nothing was edited']],
+      ]),
     ]
-    const paths = [dir, good, pipe, big, big2, over, badUtf8, utf16, empty, bomOnly, blank, '/proc/kallsyms', '/dev/zero', join(stateDir, 'access.json')]
+    const paths = [dir, good, pipe, big, big2, over, badUtf8, utf16, empty, bomOnly, blank, ...invisible, '/proc/kallsyms', '/dev/zero', join(stateDir, 'access.json')]
     const before = calls(stateDir).length
     for (const [name, args, says] of cases) {
       const r = await tool(srv, name, args)
@@ -563,6 +576,18 @@ describe.skipIf(process.platform !== 'linux')('text_files: a message read from f
     expect(copies(stateDir)).toEqual([])
     await srv.close()
   }, 60000)
+
+  test('a file of U+2060 alone, a character Telegram keeps, is sent and edited in', async () => {
+    const dir = folder()
+    const joiner = write(dir, 'u2060.md', '\u2060')
+    const { dir: stateDir, srv } = await sender()
+    expect(split((await tool(srv, 'reply', { chat_id: '1', text_files: [joiner] })).content[0].text).answer).toBe('sent (id: 100)')
+    expect((await tool(srv, 'edit_message', { chat_id: '1', message_id: '100', text_files: [joiner] })).isError).not.toBe(true)
+    expect(calls(stateDir).filter(c => c.method === 'sendMessage' || c.method === 'editMessageText').map(c => [c.method, c.payload.text])).toEqual([
+      ['sendMessage', '\u2060'], ['editMessageText', '\u2060'],
+    ])
+    await srv.close()
+  }, 30000)
 
   test('an inbox file and a file reached through a link that resolves outside the state folder are sent; files keeps its rule', async () => {
     const dir = folder()

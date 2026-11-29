@@ -6,6 +6,7 @@ import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { gfm } from 'micromark-extension-gfm'
 import { editRich, paragraphsText, plainFallback, RICH_INSTRUCTIONS, richEditParse, richEnabled, richMarkdown, richParts, richPartsAsync, richTextPlain, sendRich, type RawApi } from './rich.ts'
 import { STALL_EVENT } from './stall.ts'
+import { telegramTrim } from './bots.ts'
 
 describe('richEnabled', () => {
   test('on only when asked', () => {
@@ -224,6 +225,22 @@ describe('richParts', () => {
     }
   })
 
+  test('a code line too long alone is cut between whole characters, so a flag and a family emoji at the byte cuts each land whole in one part', () => {
+    const flag = '\u{1F1E9}\u{1F1EA}'
+    const family = '\u{1F468}\u200d\u{1F469}\u200d\u{1F467}'
+    // Each part holds 92 bytes of the line: the flag's second half falls past
+    // the first cut, and the family emoji's first joiner past the second.
+    const line = 'x'.repeat(88) + flag + 'y'.repeat(80) + family + 'z'.repeat(50)
+    const parts = richParts('```\n' + line + '\n```', small)
+    const inner = parts.map(p => p.plain.slice('```\n'.length, -'\n```'.length))
+    expect(inner.join('')).toBe(line)
+    expect(inner.slice(0, 3)).toEqual(['x'.repeat(88), flag + 'y'.repeat(80), family + 'z'.repeat(50)])
+    for (const p of parts) {
+      expect(Buffer.byteLength(p.rich!)).toBeLessThanOrEqual(100)
+      expect(p.rich!.isWellFormed()).toBe(true)
+    }
+  })
+
   test('a lone surrogate is counted as the 3 bytes it goes out as', () => {
     for (const p of richParts('```\n' + '\udc00'.repeat(60) + '\n```', small)) expect(Buffer.byteLength(p.rich!)).toBeLessThanOrEqual(100)
   })
@@ -366,6 +383,55 @@ describe('sendRich', () => {
     await expect(sendRich({ raw: f.raw, chatId: '42', text, replyTo: () => undefined, plainChunks: t => [t], progress: p })).rejects.toBe(tooMany)
     expect(p).toEqual({ ids: [101], done: 1, total: 2 })
     expect(f.calls.map(c => c.method)).toEqual(['sendRichMessage', 'sendRichMessage'])
+  })
+
+  describe('a part Telegram would find blank goes as no message and is not counted', () => {
+    const markup = { inline_keyboard: [[{ text: 'ok', callback_data: 'k' }]] }
+    // What each call sends: a rich message's Markdown or a plain text.
+    const sent = (calls: { params: Record<string, unknown> }[]) =>
+      calls.map(c => (c.params.rich_message as { markdown?: string } | undefined)?.markdown ?? c.params.text as string)
+    // A paragraph over a rich part's 30,000 bytes goes plain, so the blank one
+    // between the two words would go as a plain message Telegram refuses.
+    for (const [name, blank] of [['15,001 no-break spaces', '\u00a0'.repeat(15_001)], ['10,001 U+200B', '\u200b'.repeat(10_001)]] as const) {
+      test(`a paragraph of ${name} between two words sends the two words alone, the markup on the second`, async () => {
+        const text = `a\n\n${blank}\n\nb`
+        const f = fakeRaw()
+        const p = progress()
+        await sendRich({ raw: f.raw, chatId: '7', text, replyTo: () => undefined, plainChunks: t => [t], progress: p, markup })
+        expect(p).toEqual({ ids: [101, 102], done: 2, total: 2, carrying: true })
+        expect(sent(f.calls)).toEqual(['a', 'b'])
+        expect(f.calls.map(c => c.params.reply_markup)).toEqual([undefined, markup])
+        for (const words of sent(f.calls)) expect(telegramTrim(words)).not.toBe('')
+
+        // With b refused as a rich message and plain, it stops at 1 of 2.
+        const refused = { error_code: 400, description: 'Bad Request: message text is empty' }
+        const g = fakeRaw((m, n) => (m === 'sendRichMessage' && n === 2 ? rejected : m === 'sendMessage' ? refused : undefined))
+        const q = progress()
+        // Caught by hand: under bun 1.4.4, awaiting expect(...).rejects here
+        // left the rich worker's answer to this call undelivered until the
+        // parse's own bound sent the text plain.
+        let thrown: unknown
+        try {
+          await sendRich({ raw: g.raw, chatId: '7', text, replyTo: () => undefined, plainChunks: t => [t], progress: q })
+        } catch (err) {
+          thrown = err
+        }
+        expect(thrown).toBe(refused)
+        expect(q).toEqual({ ids: [101], done: 1, total: 2 })
+        expect(sent(g.calls)).toEqual(['a', 'b', 'b'])
+      })
+    }
+
+    test('400 one-word paragraphs and then a paragraph of two no-break spaces send the first part alone, the markup on it', async () => {
+      const text = Array.from({ length: 400 }, (_, i) => `w${i}`).join('\n\n') + '\n\n\u00a0\u00a0'
+      const f = fakeRaw()
+      const p = progress()
+      await sendRich({ raw: f.raw, chatId: '7', text, replyTo: () => undefined, plainChunks: t => [t], progress: p, markup })
+      expect(p).toEqual({ ids: [101], done: 1, total: 1, carrying: true })
+      expect(f.calls).toHaveLength(1)
+      expect(f.calls[0]!.params.reply_markup).toEqual(markup)
+      for (const words of sent(f.calls)) expect(telegramTrim(words)).not.toBe('')
+    })
   })
 
   test('each message sent is reported with the text Claude wrote for it: the part as written, or each plain chunk', async () => {

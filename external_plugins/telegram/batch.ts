@@ -102,8 +102,8 @@ export function createBatcher(opts: {
   const setTimer = opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms))
   const clearTimer = opts.clearTimer ?? (t => clearTimeout(t as ReturnType<typeof setTimeout>))
   const pending = new Map<string, Pending>()
-  // Set once the server stops: from then on a message goes out at once, and a
-  // lane hands nothing on.
+  // Set once the server stops: from then on `handOn` hands nothing on and
+  // returns false.
   let closing = false
   const onError = opts.onError ?? (err => process.stderr.write(`telegram channel: a message's step failed: ${err}\n`))
   // Each sender's lane: the tail of the chain of its messages' steps.
@@ -137,12 +137,9 @@ export function createBatcher(opts: {
     p.timer = setTimer(() => flush(key), Math.max(0, Math.min(gapMs, p.first + MAX_WAIT_MS - now())))
   }
 
+  // Adds an item to the sender's batch, which goes out gapMs after it: the
+  // step handOn takes with a gap, once it has found the batcher open.
   const add = (key: string, chat: string, item: Inbound, gapMs: number) => {
-    if (closing) {
-      flush(key)
-      opts.deliver(item)
-      return
-    }
     flushOthers(key, chat)
     let p = pending.get(key)
     const reply = replyOf(item)
@@ -161,8 +158,6 @@ export function createBatcher(opts: {
   }
 
   return {
-    // Adds an item to the sender's batch, which goes out gapMs after it.
-    add,
     // Runs a step once every step the sender's earlier messages started has
     // handed its message on, so a sender's messages reach the batcher in the
     // order they came. A sender with no step waiting has an idle lane, and the
@@ -204,18 +199,13 @@ export function createBatcher(opts: {
       const p = pending.get(key)
       if (p) arm(key, p, MAX_WAIT_MS)
     },
-    // Sends the sender's batch now, and then item, if any, on its own.
-    flush(key: string, item?: Inbound) {
-      flush(key)
-      if (item) opts.deliver(item)
-    },
     // Every batch of the chat, now: a permission answer must not overtake
     // text sent before it.
     flushChat(chat: string) {
       for (const [k, p] of [...pending]) if (p.chat === chat) flush(k)
     },
-    // Every waiting batch, now, and every later message at once: the server
-    // is stopping, and Telegram counts the updates as delivered.
+    // Every waiting batch, now: the server is stopping, and Telegram counts
+    // the updates as delivered.
     flushAll(): Promise<unknown> {
       closing = true
       return Promise.allSettled([...pending.keys()].map(k => flush(k)))

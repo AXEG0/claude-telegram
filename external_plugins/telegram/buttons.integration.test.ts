@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import fixture from './fixtures/channel-argv.json'
-import { calls, cleanup, deliver, driveClock, start, state, until, wait, type Call, type Server } from './fixtures/harness.ts'
+import { calls, cleanup, deliver, driveClock, EXIT_MS, start, state, until, wait, type Call, type Server } from './fixtures/harness.ts'
 import { PASSING_LABELS, REFUSED_LABELS } from './fixtures/labels.ts'
 import { CLOSED, lock, NOT_ON_MESSAGE, PRESS_AGAIN, RECORD_MAX, textSha } from './buttons.ts'
 import { appendPermit, permitFile, permitText } from './permit.ts'
@@ -107,6 +107,11 @@ const entryOf = (dir: string, message: number, chat = '1') => record(dir).entrie
 const swaps = (dir: string, message: number) =>
   calls(dir).filter(c => c.method === 'editMessageReplyMarkup' && c.payload.message_id === message && JSON.stringify(c.payload.reply_markup ?? {}).includes('disabled'))
 const serverPid = (dir: string) => Number(readFileSync(join(dir, 'bot.pid'), 'utf8'))
+// The record of arrivals (arrivals.ts), each line parsed, and one update's lines.
+const arrivalLines = (dir: string): any[] => existsSync(join(dir, 'arrivals.jsonl'))
+  ? readFileSync(join(dir, 'arrivals.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
+  : []
+const linesOf = (dir: string, id: number) => arrivalLines(dir).filter(l => l.update_id === id)
 
 describe.skipIf(process.platform !== 'linux')('answer buttons in the running server', () => {
   // Criterion 1: reply.
@@ -605,8 +610,10 @@ describe.skipIf(process.platform !== 'linux')('answer buttons in the running ser
     // A message the restarted server never sent goes by its number alone.
     const again = await channel(dir, { ids: 200 })
     ok(await tool(again, 'edit_message', { chat_id: '1', message_id: String(m), buttons: [['Yes', 'No']] }))
+    // Under an update id the record does not hold, as Telegram never reuses
+    // one: the first server's press is in the record under id 1.
     const q = press(dir, m, 'Yes')
-    deliver(dir, [q.update])
+    deliver(dir, [{ update_id: 2, ...q.update }])
     await until(() => pressed(again).length === 1)
     expect(pressed(again)[0].content).toBe(`Pressed "Yes" on message ${m}`)
     await again.close()
@@ -639,6 +646,10 @@ describe.skipIf(process.platform !== 'linux')('answer buttons in the running ser
     await wait(300)
     expect(pressed(srv).map(n => n.meta.button)).toEqual(['Yes'])
     expect(shown(dir, m)).toEqual(chosen('Yes'))
+    // The first press has its two lines in the record of arrivals; the second none.
+    await until(() => linesOf(dir, 1).length === 2)
+    expect(linesOf(dir, 1).map(l => l.line)).toEqual(['start', 'done'])
+    expect(linesOf(dir, 2)).toEqual([])
     await srv.close()
   }, 15000)
 
@@ -653,6 +664,7 @@ describe.skipIf(process.platform !== 'linux')('answer buttons in the running ser
     expect(await answerTo(dir, replaced.id)).toBe(CLOSED)
     await wait(300)
     expect(pressed(srv)).toEqual([])
+    expect(arrivalLines(dir)).toEqual([])
     expect(swaps(dir, m)).toEqual([])
     expect(shown(dir, m).inline_keyboard[0].map((b: any) => b.text)).toEqual(['Ship', 'Wait'])
     const ship = press(dir, m, 'Ship')
@@ -796,6 +808,63 @@ describe.skipIf(process.platform !== 'linux')('answer buttons in the running ser
     await second.close()
   }, 20000)
 
+  test('a press writes its start line, with the time the server got it, before the poll that confirms it, and a done line of kind press naming the keyboard’s message once its event is written', async () => {
+    const dir = state()
+    const srv = await channel(dir)
+    const m = await ask(srv)
+    const p = press(dir, m, 'Yes')
+    deliver(dir, [p.update])
+    await until(() => pressed(srv).length === 1)
+    await until(() => linesOf(dir, 1).length === 2)
+    await until(() => calls(dir).some(c => c.method === 'getUpdates' && (c.payload.offset ?? 0) > 1))
+    const [start, done] = linesOf(dir, 1)
+    expect(start).toMatchObject({ line: 'start', update_id: 1, update: { update_id: 1, ...p.update } })
+    // A press carries no time of its own: its sent is the time the server got it.
+    expect(start.sent).toBe(start.arrived)
+    expect(Date.parse(pressed(srv)[0].meta.ts)).toBe(start.sent)
+    const confirming = calls(dir).find(c => c.method === 'getUpdates' && (c.payload.offset ?? 0) > 1)!
+    expect(start.at).toBeLessThanOrEqual(confirming.at)
+    expect(done).toMatchObject({ line: 'done', update_id: 1, chat_id: '1', message_id: String(m), kind: 'press', outcome: 'delivered' })
+    await srv.close()
+  }, 15000)
+
+  test('a press whose take cannot be written gets the press-again notice and a not delivered line, and the next server delivers nothing for it', async () => {
+    const dir = state()
+    // The record exists, so its lines go in while the folder is read-only.
+    writeFileSync(join(dir, 'arrivals.jsonl'), '')
+    const first = await channel(dir)
+    const m = await ask(first)
+    const p = press(dir, m, 'Yes')
+    // The press waits for the lock this test holds while the folder turns
+    // read-only, where the take's temporary file cannot be made.
+    const release = await lock(join(dir, 'buttons.lock'))
+    deliver(dir, [p.update])
+    await until(() => !existsSync(join(dir, 'inbound.json')))
+    chmodSync(dir, 0o500)
+    try {
+      release()
+      expect(await answerTo(dir, p.id)).toBe(PRESS_AGAIN)
+      await until(() => linesOf(dir, 1).length === 2)
+    } finally {
+      chmodSync(dir, 0o700)
+    }
+    const [start, done] = linesOf(dir, 1)
+    expect(start.line).toBe('start')
+    expect(done).toEqual({ line: 'done', update_id: 1, at: expect.any(Number), outcome: 'not delivered', reason: expect.stringMatching(/^its take in buttons\.json was not written: /) })
+    expect(first.inbound()).toEqual([])
+    expect(entryOf(dir, m).taken).toBeUndefined()
+    await first.close()
+    const second = await channel(dir, { ids: 200 })
+    await wait(1000)
+    expect(pressed(second)).toEqual([])
+    // Its buttons stay live: a later press on them delivers, under an update
+    // id the record does not hold, as Telegram never reuses one.
+    deliver(dir, [{ update_id: 2, ...press(dir, m, 'No').update }])
+    await until(() => pressed(second).length === 1)
+    expect(pressed(second)[0].meta.button).toBe('No')
+    await second.close()
+  }, 20000)
+
   test('a press whose answer to Telegram fails still reaches Claude', async () => {
     const dir = state()
     const srv = await channel(dir, { rules: [{ method: 'answerCallbackQuery', error: { error_code: 400, description: 'Bad Request: query is too old and response timeout expired or query ID is invalid' } }] })
@@ -826,6 +895,8 @@ describe.skipIf(process.platform !== 'linux')('answer buttons in the running ser
     expect(answers(dir)[p.id]).toBe(PRESS_AGAIN)
     expect(readFileSync(join(dir, 'buttons.json'), 'utf8')).toBe(before)
     expect(first.inbound()).toEqual([])
+    // It wrote no line in the record of arrivals.
+    expect(arrivalLines(dir)).toEqual([])
     const second = await channel(dir, { ids: 200 })
     const again = press(dir, m, 'Yes')
     deliver(dir, [again.update])
@@ -1428,4 +1499,84 @@ describe.skipIf(process.platform !== 'linux')('answer buttons in the running ser
     expect(permissionAnswers(srv)).toEqual([{ request_id: 'abcde', behavior: 'deny' }])
     await srv.close()
   }, 15000)
+
+  // A tap on a pending prompt's own keyboard, as Telegram returns it.
+  const promptTap = (prompt: Call, id: string, from: object, data: string) => ({ callback_query: { id, chat_instance: 'c', data, from,
+    message: { message_id: prompt.message_id, date: now(), chat: DM, text: '🔐 Permission: Write', reply_markup: prompt.payload.reply_markup } } })
+  const promptOf = (dir: string, request_id: string) => calls(dir).find(c => c.method === 'sendMessage'
+    && c.payload.text === '🔐 Permission: Write' && JSON.stringify(c.payload.reply_markup).includes(`perm:allow:${request_id}`))
+
+  test('an Allow tap and a typed yes <code> each write a start line and a done line of kind permission once the verdict is written, while See more and a refused tap write none', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1', '5'] })
+    const srv = await channel(dir, { env: { TELEGRAM_ALERT_CHAT: '1' } })
+    srv.notify('notifications/claude/channel/permission_request', ASK)
+    srv.notify('notifications/claude/channel/permission_request', { ...ASK, request_id: 'fghij' })
+    await until(() => promptOf(dir, 'abcde') !== undefined && promptOf(dir, 'fghij') !== undefined)
+    const prompt = promptOf(dir, 'abcde')!
+    const PERSON = { id: 5, is_bot: false, first_name: 'Person' }
+    const round = [
+      promptTap(prompt, 'cb-more', OWNER, 'perm:more:abcde'),
+      promptTap(prompt, 'cb-person', PERSON, 'perm:allow:abcde'),
+      promptTap(prompt, 'cb-allow', OWNER, 'perm:allow:abcde'),
+      { message: { message_id: 20, date: now(), from: OWNER, chat: DM, text: 'yes fghij' } },
+    ]
+    deliver(dir, round)
+    await until(() => permissionAnswers(srv).length === 2)
+    await until(() => linesOf(dir, 3).length === 2 && linesOf(dir, 4).length === 2)
+    expect(permissionAnswers(srv)).toEqual([{ request_id: 'abcde', behavior: 'allow' }, { request_id: 'fghij', behavior: 'allow' }])
+    expect(answers(dir)).toMatchObject({ 'cb-more': null, 'cb-person': 'Not authorized.', 'cb-allow': '✅ Allowed' })
+    expect(linesOf(dir, 1)).toEqual([])
+    expect(linesOf(dir, 2)).toEqual([])
+    const [tapStart, tapDone] = linesOf(dir, 3)
+    expect(tapStart).toMatchObject({ line: 'start', update_id: 3, update: { update_id: 3, ...round[2] } })
+    // A tap carries no time of its own: its sent is the time the server got it.
+    expect(tapStart.sent).toBe(tapStart.arrived)
+    expect(tapDone).toMatchObject({ line: 'done', update_id: 3, chat_id: '1', message_id: String(prompt.message_id), kind: 'permission', outcome: 'delivered' })
+    const [typedStart, typedDone] = linesOf(dir, 4)
+    expect(typedStart).toMatchObject({ line: 'start', update_id: 4, sent: (round[3] as any).message.date * 1000 })
+    expect(typedDone).toMatchObject({ line: 'done', update_id: 4, chat_id: '1', message_id: '20', kind: 'permission', outcome: 'delivered' })
+    await srv.close()
+  }, 15000)
+
+  test('an Allow tap handled after shutdown began goes out at once with its start line and its done line, and the next server, brought the round again, neither replays it nor sends its verdict, answer or edit again', async () => {
+    const dir = state()
+    const first = await channel(dir, { env: { TELEGRAM_ALERT_CHAT: '1' } })
+    const firstPid = serverPid(dir)
+    const m = await ask(first)
+    first.notify('notifications/claude/channel/permission_request', ASK)
+    await until(() => promptOf(dir, 'abcde') !== undefined)
+    const p = press(dir, m, 'Yes')
+    const round = [{ update_id: 1, ...p.update }, { update_id: 2, ...promptTap(promptOf(dir, 'abcde')!, 'cb-allow', OWNER, 'perm:allow:abcde') }]
+    // The loop waits on the press, which waits for the lock this test holds,
+    // so the tap behind it is handled once the close has begun.
+    const release = await lock(join(dir, 'buttons.lock'))
+    deliver(dir, round)
+    await until(() => !existsSync(join(dir, 'inbound.json')))
+    await wait(200)
+    expect(linesOf(dir, 2)).toEqual([])
+    first.child.stdin.end()
+    await until(() => first.stderr().includes('telegram channel: shutting down'))
+    release()
+    await until(() => first.child.exitCode !== null, EXIT_MS)
+    expect(answers(dir)[p.id]).toBe(PRESS_AGAIN)
+    expect(permissionAnswers(first)).toEqual([{ request_id: 'abcde', behavior: 'allow' }])
+    expect(answers(dir)['cb-allow']).toBe('✅ Allowed')
+    expect(linesOf(dir, 1)).toEqual([])
+    expect(linesOf(dir, 2).map(l => [l.line, l.kind])).toEqual([['start', undefined], ['done', 'permission']])
+    // Telegram still holds every update at or above the stopping server's
+    // last polled offset, the tap among them.
+    const offset = Math.max(...calls(dir).filter(c => c.method === 'getUpdates' && c.pid === firstPid).map(c => c.payload.offset ?? 0))
+    expect(offset).toBeLessThanOrEqual(2)
+    const from = calls(dir).length
+    deliver(dir, round.filter(u => u.update_id >= offset))
+    const second = await channel(dir, { ids: 200, env: { TELEGRAM_ALERT_CHAT: '1' } })
+    await until(() => !existsSync(join(dir, 'inbound.json')))
+    await wait(1000)
+    const later = calls(dir).slice(from)
+    expect(permissionAnswers(second)).toEqual([])
+    expect(later.filter(c => c.method === 'answerCallbackQuery' && c.payload.callback_query_id === 'cb-allow')).toEqual([])
+    expect(later.filter(c => c.method === 'editMessageText')).toEqual([])
+    expect(linesOf(dir, 2).map(l => l.line)).toEqual(['start', 'done'])
+    await second.close()
+  }, 30000)
 })

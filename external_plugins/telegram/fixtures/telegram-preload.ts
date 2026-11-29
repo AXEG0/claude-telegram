@@ -380,23 +380,32 @@ const SENDS = ['sendMessage', 'sendPhoto', 'sendDocument', 'sendRichMessage', 's
 // and refused ' \n \n ', ' \t\r ', a no-break space alone and U+200B alone
 // with "text must be non-empty", as an edit refused ' \n ' and ' \t\r '. Code
 // for the rest of the rule's characters in a text, which TDLib cleans and
-// trims as it does a caption (fix_formatted_text). The three differences
-// from Telegram named at the end of telegramTrim's comment hold for a text
-// too.
+// trims as it does a caption (fix_formatted_text). The two differences from
+// Telegram named at the end of telegramTrim's comment hold for a text too.
+// A text that is not well-formed UTF-16, such as one a cut left with half of
+// a surrogate pair, is refused, so any cut that splits a pair fails the
+// suite: grammY sends the lone half as a JSON escape, the Bot API server
+// decodes it into bytes UTF-8 forbids, and TDLib refuses the text
+// (MessageEntity.cpp:4566-4568 at f10611ee). Read: a text ending in U+D83D
+// and one starting with U+DE00, each refused in these words (the live check,
+// 2026-11-29).
 const EMPTY_TEXT = { error_code: 400, description: 'Bad Request: message text is empty' }
 const BLANK_TEXT = { error_code: 400, description: 'Bad Request: text must be non-empty' }
+const NOT_UTF8_TEXT = { error_code: 400, description: 'Bad Request: strings must be encoded in UTF-8' }
+const LONE_HALF = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/
 const textKept = telegramTrim
 const textRefused = (method: string, payload: Record<string, unknown>) => {
   if ((method !== 'sendMessage' && method !== 'editMessageText') || typeof payload.text !== 'string') return undefined
   if (payload.text === '') return EMPTY_TEXT
+  if (LONE_HALF.test(payload.text)) return NOT_UTF8_TEXT
   return textKept(payload.text) === '' ? BLANK_TEXT : undefined
 }
 
 // A caption as api.telegram.org keeps and counts it is the plugin's own rule,
 // telegramTrim, telegramClean and captionLength in bots.ts, where each part
 // names its evidence, so the fake cannot keep a rule the plugin has dropped.
-// The differences from Telegram named at the end of telegramTrim's comment hold
-// for the fake too. A send or a caption edit whose caption is over 1024
+// The two differences from Telegram named at the end of telegramTrim's comment
+// hold for the fake too. A send or a caption edit whose caption is over 1024
 // characters once cleaned and trimmed is refused, before the empty check, as
 // TDLib counts it: a send with "message caption is too long", and an edit with
 // "MEDIA_CAPTION_TOO_LONG", the words of Telegram's own server, as TDLib makes
