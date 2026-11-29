@@ -61,4 +61,68 @@ describe('replyMeta', () => {
     const m = msg({ reply_to_message: { message_id: 2, date: 0, chat, forum_topic_created: { name: 't', icon_color: 1 } } })
     expect(replyMeta(m)).toEqual({})
   })
+
+  // A quote a person chose from a rich message: Telegram leaves its text
+  // empty and sends the quoted texts in rich_texts, one element each.
+  const richReply = { message_id: 40, date: 0, chat, from: bot, rich_message: { blocks: [{ type: 'paragraph', text: 'Deploy is done. the sentence the user highlighted' }] } }
+  const richQuote = (rich_texts: unknown[], extra: Record<string, unknown> = {}) => ({ quote: { text: '', rich_texts, position: 0, is_manual: true }, ...extra })
+
+  test('a quote from a rich message carries the words highlighted, beside the reply fields', () => {
+    const m = msg({ reply_to_message: richReply, quote: { text: '', rich_texts: [' the sentence the user highlighted'], position: 199, is_manual: true } })
+    expect(replyMeta(m, 'helper_bot')).toEqual({
+      reply_to_message_id: '40', reply_to_user: 'this bot',
+      reply_to_text: 'Deploy is done. the sentence the user highlighted',
+      reply_quote: 'the sentence the user highlighted',
+    })
+  })
+
+  test('a quote across two paragraphs gives both, with one space between', () => {
+    const m = msg(richQuote(['end of the first paragraph.', 'Start of the second'], { reply_to_message: richReply }))
+    expect(replyMeta(m, 'helper_bot').reply_quote).toBe('end of the first paragraph. Start of the second')
+  })
+
+  test('a quoted text of several pieces reads them with nothing between: a bold word, a custom emoji as its emoji, a formula as its source', () => {
+    const pieces = ['costs ', { type: 'bold', text: 'about' }, ' ', { type: 'custom_emoji', custom_emoji_id: 'e1', alternative_text: '💰' }, ' or ', { type: 'mathematical_expression', expression: 'x^2' }]
+    expect(replyMeta(msg(richQuote([pieces], { reply_to_message: richReply })), 'helper_bot').reply_quote).toBe('costs about 💰 or x^2')
+  })
+
+  test('a quoted spoiler gives its words, and a piece of a kind not known yet the text it holds', () => {
+    expect(replyMeta(msg(richQuote([{ type: 'spoiler', text: 'hidden words' }], { reply_to_message: richReply }))).reply_quote).toBe('hidden words')
+    expect(replyMeta(msg(richQuote([{ type: 'some_later_kind', text: 'kept words' }], { reply_to_message: richReply }))).reply_quote).toBe('kept words')
+  })
+
+  test('a quote from a rich message in another chat keeps its words and sender', () => {
+    const m = msg(richQuote(['that line'], { external_reply: { origin: { type: 'user', date: 0, sender_user: user(3, 'far') } } }))
+    expect(replyMeta(m)).toEqual({ reply_to_user: 'far', reply_quote: 'that line' })
+  })
+
+  test('a rich quote with neither a reply nor an external reply still gives its words', () => {
+    expect(replyMeta(msg(richQuote(['alone'])))).toEqual({ reply_quote: 'alone' })
+  })
+
+  test('a long rich quote is cut at 500 code points and its tag breakers become lookalikes, as a plain quote\'s', () => {
+    const meta = replyMeta(msg(richQuote(['a "b" <c> [d]; e' + 'ж'.repeat(600)], { reply_to_message: richReply })))
+    expect(meta.reply_quote!.startsWith("a 'b' ‹c› (d), e")).toBe(true)
+    expect([...meta.reply_quote!].length).toBe(500)
+    expect(meta.reply_quote!.endsWith('…')).toBe(true)
+  })
+
+  test('a rich quote of nothing but spaces gives no quote', () => {
+    expect(replyMeta(msg(richQuote(['  ', ' \n '], { reply_to_message: richReply })), 'helper_bot')).toEqual({
+      reply_to_message_id: '40', reply_to_user: 'this bot', reply_to_text: 'Deploy is done. the sentence the user highlighted',
+    })
+    expect(replyMeta(msg(richQuote(['  ', ' \n '])))).toEqual({})
+  })
+
+  test('a quote whose text Telegram fills keeps that text', () => {
+    const m = msg({ reply_to_message: richReply, quote: { text: 'Deploy is done.', rich_texts: ['other words'], position: 0 } })
+    expect(replyMeta(m).reply_quote).toBe('Deploy is done.')
+  })
+
+  test('a reply to a rich message reads a custom emoji as its emoji and a button piece as its whole label', () => {
+    const label = ['Merge ', { type: 'custom_emoji', custom_emoji_id: 'e2', alternative_text: '✅' }]
+    const rich = { blocks: [{ type: 'paragraph', text: ['Ready ', { type: 'custom_emoji', custom_emoji_id: 'e1', alternative_text: '🚀' }, ' ', { type: 'button', button: { text: label, callback_data: 'merge' } }] }] }
+    const m = msg({ reply_to_message: { message_id: 40, date: 0, chat, from: bot, rich_message: rich } })
+    expect(replyMeta(m, 'helper_bot').reply_to_text).toBe('Ready 🚀 Merge ✅')
+  })
 })

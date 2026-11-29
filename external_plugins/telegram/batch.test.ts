@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test'
+import type { Message } from 'grammy/types'
 import { batchGap, BOT_FILE_GAP_MS, createBatcher, FRAGMENT_GAP_MS, MAX_MESSAGES, MAX_WAIT_MS, mergeInbound, PHOTO_GAP_MS, TEXT_GAP_MS, type Inbound } from './batch.ts'
+import { replyMeta } from './reply.ts'
 
 function harness() {
   let t = 0
@@ -151,6 +153,40 @@ describe('createBatcher', () => {
     h.b.add('k', 'c', msg(3, 'b', { reply_to_message_id: '20' }), TEXT_GAP_MS)
     h.advance(TEXT_GAP_MS)
     expect(h.out.map(o => [o.meta.message_ids ?? o.meta.message_id, o.meta.reply_to_message_id])).toEqual([['1,2', '10'], ['3', '20']])
+  })
+
+  // Each text built from a raw message through replyMeta, as the server
+  // builds it, quoting part of a rich message: Telegram leaves the quote's
+  // text empty and sends the quoted words in rich_texts.
+  const quoting = (id: number, content: string, words: string, replied: Record<string, unknown>): Inbound => {
+    const raw = { message_id: id, date: 0, chat: { id: 1, type: 'private' }, from: { id: 1, is_bot: false, first_name: 'Owner', username: 'owner' }, text: content, quote: { text: '', rich_texts: [words], position: 0, is_manual: true }, ...replied }
+    return msg(id, content, replyMeta(raw as unknown as Message, 'helper_bot'))
+  }
+  const richReply = { reply_to_message: { message_id: 40, date: 0, chat: { id: 1, type: 'private' }, from: { id: 7, is_bot: true, first_name: 'Helper', username: 'helper_bot' }, rich_message: { blocks: [{ type: 'paragraph', text: 'first part, second part' }] } } }
+  // A message in another chat Telegram gives no id, as in a private chat.
+  const farReply = { external_reply: { origin: { type: 'user', date: 0, sender_user: { id: 3, is_bot: false, first_name: 'Far', username: 'far' } } } }
+
+  test('a burst whose first text quotes part of a rich reply goes as one message carrying that quote', () => {
+    const h = harness()
+    h.b.add('k', 'c', quoting(1, 'why this?', 'second part', richReply), TEXT_GAP_MS)
+    h.b.add('k', 'c', msg(2, 'and how long?'), TEXT_GAP_MS)
+    h.advance(TEXT_GAP_MS)
+    expect(h.out).toHaveLength(1)
+    expect(h.out[0]!.content).toBe('why this?\nand how long?')
+    expect(h.out[0]!.meta).toMatchObject({ message_ids: '1,2', reply_to_message_id: '40', reply_to_user: 'this bot', reply_quote: 'second part' })
+  })
+
+  test('two quotes of different words from a rich message in another chat with no id go as two messages, each with its quote, and two of the same words join', () => {
+    const h = harness()
+    h.b.add('k', 'c', quoting(1, 'this one?', 'first part', farReply), TEXT_GAP_MS)
+    h.b.add('k', 'c', quoting(2, 'or this?', 'second part', farReply), TEXT_GAP_MS)
+    h.b.add('k', 'c', quoting(3, 'yes, this', 'second part', farReply), TEXT_GAP_MS)
+    h.advance(TEXT_GAP_MS)
+    expect(h.out.map(o => [o.meta.message_ids ?? o.meta.message_id, o.meta.reply_quote, o.meta.reply_to_user])).toEqual([
+      ['1', 'first part', 'far'],
+      ['2,3', 'second part', 'far'],
+    ])
+    expect(h.out.every(o => o.meta.reply_to_message_id === undefined)).toBe(true)
   })
 
   test('flushChat sends every batch of the chat, and only that chat\'s', () => {
