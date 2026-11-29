@@ -1,5 +1,5 @@
 {
-  "source": "Claude Code 2.1.311: the inputs of the events hooks/busy.ts and hooks/turn-end.ts run on and the two subagent events beside them, recorded from one session that ran a Bash call, a failing Bash call and a subagent with one Bash call, and the main session StopFailure from a session started on a model that does not exist. Paths, ids, the prompt and the first command are neutral; each tool call keeps one id from its start to its end. The main_stop_failure_402 and stop_after_402 inputs come from a channel session whose model server answered a turn's call with 402, and the next turn's clean end. The helper's StopFailure is the subagent's recorded input in failure-hooks.json without agent_type, as a forked helper's comes.",
+  "source": "Claude Code 2.1.311: the inputs of the events hooks/busy.ts and hooks/turn-end.ts run on and the two subagent events beside them, recorded from one session that ran a Bash call, a failing Bash call and a subagent with one Bash call, and the main session StopFailure from a session started on a model that does not exist. Paths, ids, the prompt and the first command are neutral; each tool call keeps one id from its start to its end. The main_stop_failure_402 and stop_after_402 inputs come from a channel session whose model server answered a turn's call with 402, and the next turn's clean end. The helper's StopFailure is the subagent's recorded input in failure-hooks.json without agent_type, as a forked helper's comes. The post_tool_batch and subagent_post_tool_batch inputs, for hooks/answer.ts, are not recorded: each is built from Claude Code 2.1.332's input schema for PostToolBatch, from the common fields of the recorded PreToolUse and the tool_calls entry of the recorded PostToolUse of the same call, the main session's and the subagent's, and a recording replaces them.",
   "user_prompt_submit": {
     "session_id": "sess0005-test-4000-8000-000000000a05",
     "transcript_path": "/Users/someone/.claude/projects/-srv-probe-hook-probe-work/sess0005-test-4000-8000-000000000a05.jsonl",
@@ -207,5 +207,61 @@
     "hook_event_name": "StopFailure",
     "error": "model_not_found",
     "last_assistant_message": "There's an issue with the selected model (claude-probe-nonexistent-model). It may not exist or you may not have access to it. Run --model to pick a different model."
+  },
+  "post_tool_batch": {
+    "session_id": "sess0005-test-4000-8000-000000000a05",
+    "transcript_path": "/Users/someone/.claude/projects/-srv-probe-hook-probe-work/sess0005-test-4000-8000-000000000a05.jsonl",
+    "cwd": "/srv/probe/hook-probe/work",
+    "prompt_id": "prompt05-test-4000-8000-000000000b05",
+    "permission_mode": "bypassPermissions",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "PostToolBatch",
+    "tool_calls": [
+      {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "true"
+        },
+        "tool_use_id": "toolu_test00000000000001",
+        "tool_response": {
+          "stdout": "",
+          "stderr": "",
+          "interrupted": false,
+          "isImage": false,
+          "noOutputExpected": false
+        }
+      }
+    ]
+  },
+  "subagent_post_tool_batch": {
+    "session_id": "sess0005-test-4000-8000-000000000a05",
+    "transcript_path": "/Users/someone/.claude/projects/-srv-probe-hook-probe-work/sess0005-test-4000-8000-000000000a05.jsonl",
+    "cwd": "/srv/probe/hook-probe/work",
+    "prompt_id": "prompt05-test-4000-8000-000000000b05",
+    "permission_mode": "bypassPermissions",
+    "agent_id": "a5b7d9f1c3e4d6f80",
+    "agent_type": "general-purpose",
+    "effort": {
+      "level": "medium"
+    },
+    "hook_event_name": "PostToolBatch",
+    "tool_calls": [
+      {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "echo sub"
+        },
+        "tool_use_id": "toolu_test00000000000003",
+        "tool_response": {
+          "stdout": "sub",
+          "stderr": "",
+          "interrupted": false,
+          "isImage": false,
+          "noOutputExpected": false
+        }
+      }
+    ]
   }
 }

@@ -13,15 +13,13 @@
 
 import { readFileSync, writeFileSync, mkdirSync } from 'fs'
 import { join } from 'path'
-import { BUSY_EVENTS, busyFiles, hookClaudePid, hookInput, stateDir, subagentFiles } from '../typing.ts'
+import { BUSY_EVENTS, busyFiles, hookClaudePid, hookInput, ownToolCall, stateDir, subagentFiles } from '../typing.ts'
 
 try {
   const input = hookInput(readFileSync(0, 'utf8'), BUSY_EVENTS)
   if (!input) process.exit(0)
-  // The plugin's own call at a turn's end, owner_words_due under whatever
-  // server prefix Claude Code gives it, marks no activity. See owner-words.ts.
-  const tool = (input as { tool_name?: unknown }).tool_name
-  if (typeof tool === 'string' && /(^|__)owner_words_due$/.test(tool)) process.exit(0)
+  // The plugin's own call at a turn's end marks no activity. See ownToolCall.
+  if (ownToolCall(input)) process.exit(0)
   const pid = hookClaudePid()
   const [file] = (input.agent_id ? subagentFiles : busyFiles)(stateDir(), pid ? [pid] : [])
   if (file) {

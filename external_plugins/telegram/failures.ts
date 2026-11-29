@@ -538,7 +538,8 @@ export function createFailureWatch(opts: {
   // grow, and the last one's error.
   type Queued = { rec: FailureRecord; firstTry?: number; result?: Extract<Attribution, { state: 'done' }>; targets: Map<string, string | null>; lookups: Map<string, { tries: number; error: string }> }
   const queue: Queued[] = []
-  // Targets of the records finished since told() was last called.
+  // Targets of the records finished, and chats whose entry left `closing`,
+  // since carried() was last called.
   const told = new Set<string>()
   let running: Promise<void> | undefined
 
@@ -707,7 +708,10 @@ export function createFailureWatch(opts: {
       if (now() < (c.retryAt ?? 0)) { owed.add(c.chat); continue }
       if (c.notice !== true) c.notice = await deliver(c, 'notice', c.text)
       if (c.notice === true) c.restored = await deliver(c, 'back to normal', RESTORED_TEXT)
-      if (isFinal(c.notice) || c.restored === true || isFinal(c.restored)) state.closing.splice(state.closing.indexOf(c), 1)
+      if (isFinal(c.notice) || c.restored === true || isFinal(c.restored)) {
+        state.closing.splice(state.closing.indexOf(c), 1)
+        told.add(c.chat)
+      }
       else owed.add(c.chat)
       save()
     }
@@ -756,11 +760,15 @@ export function createFailureWatch(opts: {
       note(reason)
       save()
     },
-    // The chats told of a failure since the last call.
-    told(): string[] {
-      const out = [...told]
+    // The chats whose back to normal the run carries: each told of a failure
+    // or done with its back to normal since the last call, each the open run
+    // names, and each a closed run still owes.
+    carried(): string[] {
+      const out = new Set(told)
       told.clear()
-      return out
+      for (const n of state.run?.notified ?? []) out.add(n.chat)
+      for (const c of state.closing) out.add(c.chat)
+      return [...out]
     },
   }
 }
