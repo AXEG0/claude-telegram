@@ -248,6 +248,18 @@ describe.skipIf(process.platform !== 'linux')('each file goes by its kind: a pho
     await srv.close()
   }, 15000)
 
+  test('a reply that stops on a later file names the .gif that went as a photo before it, at the end of its stop text', async () => {
+    const dir = state()
+    const file = inbox(dir)
+    const srv = await server(dir, { rules: [refuse('sendAnimation', NO_ANIMATIONS), { method: 'sendDocument', error: GATEWAY }] })
+    expect(sinceless(ok(await tool(srv, 'reply', { chat_id: '1', text: 'the files', files: [file('demo.gif'), file('notes.txt')] })))).toBe(
+      `part 3 of 3: ${STALLED} ${ANSWERED_504}; sent so far: 2 message(s) (ids: 100, 101); never tried: none; went in another form: 101 demo.gif as a photo (as an animation, Telegram answered 400: ${NO_ANIMATIONS})`)
+    expect(sends(dir).map(c => [c.method, fileOf(c), !!c.refused])).toEqual([
+      ['sendMessage', undefined, false], ['sendAnimation', 'file:demo.gif', true], ['sendPhoto', 'file:demo.gif', false], ['sendDocument', 'file:notes.txt', true],
+    ])
+    await srv.close()
+  }, 15000)
+
   test('a .gif whose animation Telegram refuses with a 403 makes one call and says not sent', async () => {
     const dir = state()
     const file = inbox(dir)
