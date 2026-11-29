@@ -103,8 +103,11 @@ describe('once per key', () => {
 describe('a refused or dropped submit', () => {
   const REFUSED = { drop: 'the session was stopped and nobody has sent input since' }
   const DROPPED = { drop: 'the prompt was removed from the queue before it ran' }
+  // Claude Code's drop for a prompt queued in a batch whose processing threw
+  // before it reached that prompt, which never ran.
+  const BATCH_FAILED = { drop: 'an earlier prompt in the batch failed' }
 
-  for (const [name, outcome] of [['refused', REFUSED], ['dropped', DROPPED]] as const) {
+  for (const [name, outcome] of [['refused', REFUSED], ['dropped', DROPPED], ['batch-failed', BATCH_FAILED]] as const) {
     test(`a ${name} submit is sent again at the next main-session turn end, closing with the plugin's line, its newer-message line rebuilt`, async () => {
       const m = await loadModule()
       m.answers.push(answer([due(1, 'merge it')]), { user_id: '2', due: [], keys: [key(2)] })
@@ -137,10 +140,10 @@ describe('a refused or dropped submit', () => {
     expect(m.submits[3]!.text).toContain('message_id 2 at 2026-11-28T10:00:02.000Z; message_id 3 at 2026-11-28T10:00:03.000Z.')
   })
 
-  test('a submit dropped for another reason, or one that throws another error, is not sent again', async () => {
+  test('a submit dropped for another reason, such as a hook refusing it, or one that throws another error, is not sent again', async () => {
     const m = await loadModule()
     m.answers.push(answer([due(1, 'merge it')]), answer([due(2, 'push it')]))
-    m.outcomes.push({ drop: 'a policy mod refused it' }, new Error('something else'))
+    m.outcomes.push({ drop: 'a hook answered without passing the prompt on' }, new Error('something else'))
     for (let i = 0; i < 3; i++) { await m.turnComplete({ durationMs: 1000 }); await m.settle() }
     expect(m.submits.length).toBe(2)
     expect(m.submits[1]!.text).not.toContain('merge it')

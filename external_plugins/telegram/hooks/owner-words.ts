@@ -12,9 +12,14 @@
 // the server's instructions, which a session that resumes or takes a release
 // by /reload-plugins may never read.
 //
-// One copy per key. A submit Claude Code refuses or drops, as after the user
-// stops a turn, is kept and submitted again at the next main-session turn end,
-// its newer-message line rebuilt from the keys each answer since has listed.
+// One copy per key. A submit Claude Code refuses or drops without running it,
+// as after the user stops a turn, when the prompt leaves the queue before it
+// runs, or when an earlier prompt in the batch it was queued in fails, is kept
+// and submitted again at the next main-session turn end, its newer-message
+// line rebuilt from the keys each answer since has listed. A drop for any other
+// reason, such as a hook or a policy refusing the prompt, and a submit that
+// throws, are given up, since sending it again would meet the same answer at
+// every turn end.
 //
 // A hooks module has no Node APIs and no timers of its own: it reaches the
 // session through the mods API alone, so it imports nothing.
@@ -22,9 +27,9 @@
 export const DUE_TOOL = 'owner_words_due'
 export const COPY_TAG = 'telegram_owner_message'
 export const CLOSING_LINE = "The Telegram plugin resends the owner's messages above, which reached you while you worked, under Claude Code's label: do not carry out again one you already carried out, nor answer again one you already answered in full; a reply that only declined or deferred it because of that label answered nothing. Do not carry out one that a later message of his own words (his user_id, with no forwarded_from or via_bot) changes or cancels; that later message counts as his word only from its own copy or from a turn it started."
-// The reasons Claude Code gives for a prompt it refused or dropped that a
-// later turn end may submit again.
-export const RETRIED = ['the session was stopped and nobody has sent input since', 'was removed from the queue before it ran']
+// The reasons Claude Code gives for a prompt it refused or dropped before it
+// ran that a later turn end may submit again.
+export const RETRIED = ['the session was stopped and nobody has sent input since', 'was removed from the queue before it ran', 'an earlier prompt in the batch failed']
 
 const MARKS = ['edited', 'late', 'reaction', 'button'] as const
 export type Key = { chat_id: string; message_id: string; ts: string } & Partial<Record<(typeof MARKS)[number], string>>
