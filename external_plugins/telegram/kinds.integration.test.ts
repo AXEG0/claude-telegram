@@ -275,15 +275,24 @@ describe.skipIf(process.platform !== 'linux')('every message the gate admits rea
     await channel.close()
   }, 20000)
 
-  test('in a group that needs a mention, a rich message with no mention of the bot writes no line and sends nothing', async () => {
+  test('in a group that needs a mention, a rich message with no mention of the bot, or with a mention of anyone else, writes no line and sends nothing', async () => {
     const dir = state(MENTION_GROUP)
     const channel = server(dir)
     await channel.ready()
-    deliver(dir, [rich(1, MEMBER, [p('nobody named here')], group(-100)), sentinel(2)])
+    const g = group(-100)
+    deliver(dir, [
+      rich(1, MEMBER, [p('nobody named here')], g),
+      // A mention piece and text mention pieces that name someone other than
+      // the bot: a person by handle, another bot, and a person by user.
+      rich(2, MEMBER, [p([{ type: 'mention', text: `@${MEMBER.username}`, username: MEMBER.username }, ' check this'])], g),
+      rich(3, MEMBER, [p([{ type: 'text_mention', text: OTHER_BOT.first_name, user: OTHER_BOT }, ', are you there'])], g),
+      rich(4, MEMBER, [p([{ type: 'text_mention', text: MEMBER.first_name, user: MEMBER }, ', are you there'])], g),
+      sentinel(5),
+    ])
     await until_sentinel(channel)
     await wait(500)
     expect(contents(channel)).toEqual(['sentinel'])
-    expect(linesOf(dir, 1)).toEqual([])
+    for (const id of [1, 2, 3, 4]) expect(linesOf(dir, id)).toEqual([])
     expect(sends(dir)).toEqual([])
     await channel.close()
   }, 20000)
