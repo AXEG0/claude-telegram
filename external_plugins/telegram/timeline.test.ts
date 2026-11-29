@@ -275,6 +275,21 @@ describe('the summary', () => {
     const span = (off: number) => `4, first ${at(D + M + off)}, last ${at(D + 30 * M + off)}`
     expect(run(dir)).toContain(`\nfailed polls: ${span(0)}; conflicts: ${span(S)}; polling errors: ${span(2 * S)}\n`)
   })
+
+  test('T6: a stall opened before the window and closed in it says so, while one closed before the window and one opened at its end are left out', () => {
+    const dir = folder()
+    const entry = { tool: 'reply', chat: '1', began: at(D), ended: at(D), words: 'hi' }
+    const closeObj = (since: number, until: number) => ({ since: at(since), until: at(until), closed_by: 'sendMessage', probe: false, entries: [entry] })
+    put(dir, 'server-1.jsonl', [
+      log(1, D - 30 * M, stallLine('opened', { since: at(D - 31 * M), by: entry })),
+      log(1, D - 20 * M, stallLine('closed', closeObj(D - 31 * M, D - 20 * M))),
+      log(1, D - 10 * M, stallLine('opened', { since: at(D - 11 * M), by: entry })),
+      log(1, D + 10 * M, stallLine('closed', closeObj(D - 11 * M, D + 10 * M))),
+      log(1, D + H, stallLine('opened', { since: at(D + H), by: entry })),
+    ])
+    const stalls = run(dir).split('\nstalls:\n')[1]!.split('\narrivals: ')[0]!.split('\n')
+    expect(stalls).toEqual([`  server 1: since ${at(D - 11 * M)}, opened ${at(D - 10 * M)}, before the window; closed ${at(D + 10 * M)}, until ${at(D + 10 * M)}, by sendMessage, not the probe; 1 send`])
+  })
 })
 
 describe('message ids', () => {
