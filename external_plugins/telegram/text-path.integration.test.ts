@@ -24,7 +24,10 @@ const LOG_LINE = "telegram channel: a message's text was not saved as a file: "
 
 // The files Telegram holds, by file id; the fake transcription answers
 // "heard: " and the file's text.
-const FILES = { v1: { path: 'voice/file_1.oga', text: 'the plan for monday' } }
+const FILES = {
+  v1: { path: 'voice/file_1.oga', text: 'the plan for monday' },
+  v2: { path: 'voice/file_2.oga', text: 'the second note' },
+}
 
 async function channel(env: Record<string, string> = {}, before?: (dir: string) => void): Promise<{ dir: string; srv: Server }> {
   const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'] })
@@ -160,14 +163,18 @@ describe.skipIf(process.platform !== 'linux')('text_path', () => {
     await srv.close()
   }, 20000)
 
-  test('a transcribed voice note gets a file holding its caption and [transcript] words', async () => {
+  // Its transcript alone holds words too: a note with no caption gets a file.
+  test('a transcribed voice note gets a file holding its caption and [transcript] words, and one with no caption a file of its [transcript] words', async () => {
     const { dir, srv } = await channel({ TELEGRAM_STT_OPENAI_KEY: 'test-key', TELEGRAM_TEST_FILES: JSON.stringify(FILES) })
-    deliver(dir, [message(70, { voice: { file_id: 'v1', file_unique_id: 'u-v1', duration: 3, mime_type: 'audio/ogg', file_size: 19 }, caption: 'for the meeting' })])
-    await until(() => srv.inbound().length === 1, 10000)
-    const [m] = srv.inbound()
-    expect(m!.content).toBe('for the meeting\n\n[transcript] heard: the plan for monday')
-    expect(m!.meta.transcribed_by).toBeDefined()
-    holdsContent(dir, m!)
+    const voice = (file_id: string) => ({ file_id, file_unique_id: `u-${file_id}`, duration: 3, mime_type: 'audio/ogg', file_size: FILES[file_id as keyof typeof FILES].text.length })
+    deliver(dir, [message(70, { voice: voice('v1'), caption: 'for the meeting' }), message(71, { voice: voice('v2') })])
+    await until(() => srv.inbound().length === 2, 10000)
+    const [m, bare] = srv.inbound()
+    expect([m!.content, bare!.content]).toEqual(['for the meeting\n\n[transcript] heard: the plan for monday', '[transcript] heard: the second note'])
+    for (const n of [m!, bare!]) {
+      expect(n.meta.transcribed_by).toBeDefined()
+      holdsContent(dir, n)
+    }
     await srv.close()
   }, 20000)
 

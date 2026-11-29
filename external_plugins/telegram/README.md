@@ -1364,8 +1364,8 @@ week, as it does under `turns/` and `outcomes/`, the [saved copies of the words
 sent](#the-saved-copy-of-the-words-sent) through `text_files` included, which
 also sit in `logs/`, as `text-<time>-<pid>-<n>.jsonl`. It deletes the [texts of
 messages received](#text-as-a-file) under `inbox/texts/` by the same rule. A
-line that cannot be written
-to the file still goes to stderr, and the server carries on as before. Once
+line that cannot be written to the file still goes to stderr, and the server
+carries on as before. Once
 stderr's far end has gone, as when Claude Code exits first, lines still land in
 the file, `shutting down` among them. Before the state directory exists, as when
 no token was ever set, a line goes to stderr only; Claude Code keeps it, since the
