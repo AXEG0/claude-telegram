@@ -526,6 +526,10 @@ describe('the words of an access failure', () => {
     }
     expect(groupMoved('-4123', '-1009', { allowFrom: ['1', '-4123'], groups: {} }, false))
       .toBe(`Telegram moved group -4123 to chat -1009, where its messages now go: only the owner allowlists that chat, in the terminal, with /telegram:access allow -1009${KEEP('-4123')}`)
+    // An old id on allowFrom as a JSON number, which the gate lets through
+    // for a chat_id sent as that number, reaches here as text.
+    expect(groupMoved('-4123', '-1009', { allowFrom: [-4123], groups: {} }, false))
+      .toBe(`Telegram moved group -4123 to chat -1009, where its messages now go: only the owner allowlists that chat, in the terminal, with /telegram:access allow -1009${KEEP('-4123')}`)
     expect(moved({ requireMention: false, allowFrom: ['5', '6'] }, true)).toBe(`${lead} with /telegram:access group add -1009 --no-mention --allow 5,6, which keeps the settings of group -100${KEEP('-100')}${RESTART}`)
     expect(moved({ allowFrom: '5' }, true)).toBe(`${lead} by copying the entry of group -100 in access.json to -1009 by hand, since /telegram:access group add cannot write its settings${KEEP('-100')}${RESTART}`)
     expect(groupMoved('-4123', '-1009', { allowFrom: ['-4123'] }, true)).toContain(`allow -1009${KEEP('-4123')}${RESTART}`)

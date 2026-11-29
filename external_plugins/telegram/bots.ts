@@ -172,7 +172,9 @@ export function groupMoved(oldId: string, newId: string, access: { allowFrom?: u
     const flags = (entry.requireMention === false ? ' --no-mention' : '') + (entry.allowFrom?.length ? ` --allow ${entry.allowFrom.join(',')}` : '')
     return `${lead} with /telegram:access group add ${newId}${flags}, which keeps the settings of group ${oldId}${keep}${restart(pinned)}`
   }
-  if (listed(access.allowFrom, oldId)) return `${lead} with /telegram:access allow ${newId}${keep}${restart(pinned)}`
+  // On allowFrom alone, as text or as a number: the gate lets a number
+  // through by ===, and the old id comes here as text.
+  if (listed(access.allowFrom, oldId) || listed(access.allowFrom, Number(oldId))) return `${lead} with /telegram:access allow ${newId}${keep}${restart(pinned)}`
   // The old id left the allowlist since the gate let the call through.
   return `${lead} with /telegram:access group add ${newId}${restart(pinned)}`
 }
