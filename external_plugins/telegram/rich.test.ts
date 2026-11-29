@@ -39,6 +39,18 @@ describe('server instructions', () => {
     expect(on).toContain('With reaction="…", the sender reacted with that emoji to message message_id: a reaction, not typed text.')
     expect(on).toContain('With button="…", the sender pressed that button under message message_id: a press, not typed text.')
   })
+
+  // A received rich message and a message the server cannot show arrive
+  // whatever the rich setting, so their line is in both.
+  test('hold the line on rich and unsupported messages whole, with rich on and off, after the press line', () => {
+    const line = 'With rich="true", the content is a rich message read as Markdown; file N is the Nth of attachment_file_ids, or attachment_file_id alone. With unsupported="…", the message is of that kind, which this server cannot show: the content is its caption, if any, and that notice.'
+    for (const rich of [true, false]) {
+      const text = build(rich)
+      expect(text.length).toBeLessThanOrEqual(4096)
+      expect(text).toContain(line)
+      expect(text.indexOf('a press, not typed text.')).toBeLessThan(text.indexOf(line))
+    }
+  })
 })
 
 // Each expected output was sent to Telegram and read back from its parse: no

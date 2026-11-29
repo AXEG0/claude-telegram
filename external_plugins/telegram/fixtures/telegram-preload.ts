@@ -492,8 +492,9 @@ function editRefused(method: string, payload: Record<string, unknown>) {
   return undefined
 }
 
-// The test's own Telegram identity: what getMe answers, and the sender of
-// every update the bridge delivers.
+// The test's own Telegram identity: what getMe answers, unless the bridge
+// names the receiving bot's own (below), and the sender of every update the
+// bridge delivers.
 const ME = { id: 123, is_bot: true, first_name: 'Test', username: 'test_bot' }
 
 // TELEGRAM_TEST_BRIDGE = { dir, username } hands another server what this one
@@ -505,8 +506,10 @@ const ME = { id: 123, is_bot: true, first_name: 'Test', username: 'test_bot' }
 // media_group_id, and a reply target as reply_to_message. The bridge numbers
 // the messages from 1.
 // TELEGRAM_TEST_BRIDGE = { dir } without a username delivers those updates in
-// order to this server's getUpdates, each once.
-const bridge = process.env.TELEGRAM_TEST_BRIDGE ? JSON.parse(process.env.TELEGRAM_TEST_BRIDGE) as { dir: string; username?: string } : undefined
+// order to this server's getUpdates, each once. Its optional me is the
+// receiving bot's own identity, which this server's getMe then answers, as
+// Telegram names each bot itself and never the bot its updates come from.
+const bridge = process.env.TELEGRAM_TEST_BRIDGE ? JSON.parse(process.env.TELEGRAM_TEST_BRIDGE) as { dir: string; username?: string; me?: object } : undefined
 let bridged = 0
 function bridgeSend(method: string, payload: Record<string, unknown>): void {
   if (!bridge?.username || lower(String(payload.chat_id)) !== `@${lower(bridge.username)}`) return
@@ -588,7 +591,7 @@ const answerCall = (async (url: string | URL | Request, options: RequestInit | u
   if (rule?.lands && rule.error) return json({ ok: false, ...rule.error })
   if (rule?.drop) throw new TypeError('fetch failed: the connection was reset')
   let result: unknown = true
-  if (method === 'getMe') result = ME
+  if (method === 'getMe') result = bridge?.me ?? ME
   const listed = method === 'getFile' ? files[String(payload.file_id)] : undefined
   if (listed) result = { file_id: payload.file_id, file_unique_id: `u-${payload.file_id}`, file_path: listed.path, file_size: listed.text.length }
   if (n) {

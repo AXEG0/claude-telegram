@@ -58,13 +58,19 @@ export function mergeInbound(items: Inbound[]): Inbound {
   for (const k of ATTACHMENT_KEYS) delete meta[k]
   const files = items.filter(item => item.meta.attachment_file_id)
   if (files.length > 0) for (const k of ATTACHMENT_KEYS) if (files[0]!.meta[k] !== undefined) meta[k] = files[0]!.meta[k]
-  if (files.length > 1) {
-    meta.attachment_file_ids = files.map(item => item.meta.attachment_file_id).join(',')
-    // The lists are comma-separated, so a comma in a name becomes _.
-    meta.attachment_names = files.map(item => (item.meta.attachment_name ?? '').replace(/,/g, '_')).join(',')
-  }
+  if (files.length > 1) Object.assign(meta, fileListMeta(files.map(item => ({ file_id: item.meta.attachment_file_id!, name: item.meta.attachment_name }))))
   const done = items.flatMap(item => item.done ?? [])
   return done.length > 0 ? { content, meta, done } : { content, meta }
+}
+
+// Every file's id and every file's name, empty where there is none, in order:
+// a burst's files, or a rich message's (see received.ts). The lists are
+// comma-separated, so a comma in a name becomes _, and each id keeps one name.
+export function fileListMeta(files: { file_id: string; name?: string }[]): { attachment_file_ids: string; attachment_names: string } {
+  return {
+    attachment_file_ids: files.map(f => f.file_id).join(','),
+    attachment_names: files.map(f => (f.name ?? '').replace(/,/g, '_')).join(','),
+  }
 }
 
 // The gap a message joins its sender's batch with: a file's (a photo or a

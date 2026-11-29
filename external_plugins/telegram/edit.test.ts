@@ -43,6 +43,24 @@ describe('editEvent', () => {
     expect(editEvent(edited({ poll: { id: 'p', question: 'q', options: [] } }))).toBeUndefined()
   })
 
+  test('a rich edit carries its new Markdown form, marked rich, with its files', () => {
+    const rich_message = { blocks: [
+      { type: 'heading', text: 'Plan', size: 2 },
+      { type: 'document', document: { file_id: 'd', file_unique_id: 'v', file_name: 'a.pdf' } },
+    ] }
+    const e = editEvent(edited({ rich_message }))!
+    expect(e.text).toBe('## Plan\n\n(file 1: document a.pdf)')
+    expect(e.item).toEqual({
+      content: '## Plan\n\n(file 1: document a.pdf)',
+      meta: {
+        chat_id: '1', message_id: '50', edited: 'true', user: 'owner', user_id: '1', ts: new Date(EDITED * 1000).toISOString(),
+        rich: 'true', attachment_kind: 'document', attachment_file_id: 'd', attachment_name: 'a.pdf',
+      },
+    })
+    // A live location moving is still no event.
+    expect(editEvent(edited({ location: { latitude: 41.7, longitude: 44.8, live_period: 900 } }))).toBeUndefined()
+  })
+
   test('an edit with no sender is no event', () => {
     expect(editEvent(edited({ text: 'x', from: undefined }))).toBeUndefined()
   })
