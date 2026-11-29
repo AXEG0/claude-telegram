@@ -610,7 +610,7 @@ describe('the head', () => {
 })
 
 describe('no words', () => {
-  test("T9: no text, caption, markdown, press data, sender's name, transcript or path from the record of arrivals; a server log line printed whole", () => {
+  test("T9: no text, caption, markdown, press data, sender's name, transcript or path from the record of arrivals, and no words line of the call record, which is not counted as a line not parsed; a server log line printed whole", () => {
     const dir = folder()
     const MARK = 'MARKER-k3Vq'
     const from = { id: 1, is_bot: false, first_name: MARK, last_name: MARK, username: MARK }
@@ -623,8 +623,10 @@ describe('no words', () => {
       start(5, D + 5 * M, D + 5 * M, { message_reaction: { chat: { id: 1, type: 'private' }, message_id: 7, user: from, date: (D + 5 * M) / 1000, old_reaction: [], new_reaction: [{ type: 'emoji', emoji: MARK }] } }),
     ])
     put(dir, 'server-1.jsonl', [log(1, D + 6 * M, `a line holding ${MARK}`)])
+    put(dir, 'calls-1.jsonl', [JSON.stringify({ at: at(D + 7 * M), pid: 1, version: 'v1', chat: '1', message_id: 7, words: MARK, holds: 'text' })])
     const out = run(dir)
     expect(out.split(MARK)).toHaveLength(2)
+    expect(out).toContain('lines not parsed: 0;')
     expect(rowsOf(out)).toContain(`${at(D + 6 * M)} log  1 telegram channel: a line holding ${MARK}`)
     expect(rowsOf(out).filter(r => r.includes(' in   '))).toHaveLength(5)
   })

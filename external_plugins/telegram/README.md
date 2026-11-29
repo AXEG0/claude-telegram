@@ -1572,10 +1572,12 @@ a server was forced to exit.
 
 It prints no message's text, caption, transcript or file path from the record
 of arrivals: the update id it prints finds them there. It does not read the
-[saved copies of the words sent](#the-saved-copy-of-the-words-sent). It prints
-each log line as the server wrote it, so its output carries what the server log
-does. It reads only, writes nothing, calls nothing, and prints to stdout; a
-usage error prints its usage line with exit 1.
+[saved copies of the words sent](#the-saved-copy-of-the-words-sent). It reads
+past the call record's words lines, which hold the opening words of the bot's
+messages, and prints none of their words. It prints each log line as the
+server wrote it, so its output carries what the server log does. It reads
+only, writes nothing, calls nothing, and prints to stdout; a usage error
+prints its usage line with exit 1.
 
 An excerpt, chats shown as `<chat>`:
 
