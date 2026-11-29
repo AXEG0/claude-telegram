@@ -38,6 +38,8 @@ Under every policy, and in groups too, a message the bot itself sent, such as Te
 
 Telegram identifies users by **numeric IDs** like `412587349`. Usernames are optional and mutable; numeric IDs are permanent. The allowlist stores numeric IDs: `allow`, `bot`, `group add` and `--allow` take only a number without a leading zero, so `allow @somebot` writes nothing, and the outbound tools refuse a `chat_id` that is not numeric. `remove` takes any entry present, so an entry stored before this check can still be removed.
 
+A numeric ID the outbound tools refuse because it is not on the allowlist comes back with the command that adds it: `group add <id>` for a negative ID; for a positive one, `allow <id>` or `bot <id> @username`, whichever fits a chat the server has heard from or looked up since it started, and both for one it has not.
+
 Pairing captures the ID automatically. To find one manually, have the person message [@userinfobot](https://t.me/userinfobot), which replies with their ID. Forwarding any of their messages to @userinfobot also works.
 
 ```
@@ -56,6 +58,8 @@ Groups are off by default. Opt each one in individually.
 Supergroup IDs are negative numbers with a `-100` prefix, e.g. `-1001654782309`. They're not shown in the Telegram UI. To find one, either add [@RawDataBot](https://t.me/RawDataBot) to the group temporarily (it dumps a JSON blob including the chat ID), or add your bot and run `/telegram:access` to see recent dropped-from groups.
 
 With the default `requireMention: true`, the bot responds only when @mentioned or replied to. Pass `--no-mention` to process every message, or `--allow id1,id2` to restrict which members can trigger it.
+
+When Telegram moves a group to a new ID, as it does when a group becomes a supergroup, a send, edit or reaction to the old ID fails naming the new one and the command that allowlists it with the old group's settings, such as `group add <new id> --no-mention --allow <ids>`; an entry in a shape the command cannot write is named for copying in `access.json` by hand. Until then the group's new messages are dropped, since the new ID has no entry. Keep the old ID on the allowlist: while it stays and the new ID is allowlisted, a send to the old ID fails saying a new message to that group goes to the new ID, with no command; once the old ID is removed, such a send is refused as any group not on the list is, naming `group add` for the old ID.
 
 A press on [answer buttons](./README.md#button-presses) Claude put under a message in the group counts from any member the group admits, with no mention needed. The first press answers for everyone.
 

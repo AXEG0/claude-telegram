@@ -102,6 +102,8 @@ See **[ACCESS.md](./ACCESS.md)** for DM policies, groups, mention detection, del
 
 Quick reference: IDs are **numeric user IDs** (get yours from [@userinfobot](https://t.me/userinfobot)). The default policy is `pairing`. `ackReaction` accepts Telegram's fixed set of reaction emoji.
 
+A send, edit or reaction to a group Telegram moved to a new ID, as it does when a group becomes a supergroup, fails naming the new ID and the command that allowlists it with the old group's settings, and asks that the old ID stay on the allowlist, so a later send to it still names the new one; once the new ID is allowlisted, such a send says a new message goes there; see [ACCESS.md](./ACCESS.md#groups).
+
 ## Other bots
 
 Another bot reaches Claude through this one, and Claude writes back to it, when
@@ -121,7 +123,14 @@ username:
 The ID goes on the allowlist, and the username into `botUsernames` in
 `access.json` (see [ACCESS.md](./ACCESS.md#other-bots)). Chat IDs are numeric:
 the tools refuse a `chat_id` that is not, a username included, and Claude
-cannot add a bot itself.
+cannot add a bot itself. A numeric `chat_id` that is not on the allowlist is
+refused with the command that adds it, the ID filled in:
+`/telegram:access group add <id>` for a negative ID, which is a group's or a
+channel's. For a positive ID it names `/telegram:access allow <id>` for a
+person, who is reached once they have written to this bot in a private chat,
+or `/telegram:access bot <id> @username` for another bot: the one that fits a
+chat the server has heard from or looked up since it started, such as in a
+group, and both otherwise, since the ID alone cannot tell the two apart.
 
 Telegram delivers a message from one bot to another when it names the receiving
 bot by `@username`. Sent to the bot's numeric ID before a message by username
@@ -140,9 +149,21 @@ Telegram returns the allowlisted ID for that username, then describes the chat
 as a bot, and returns the same ID for the username it gives the bot, which the
 reply goes to. The [server's log](#server-log) shows `opened chat <id> by @<username>`. A check that
 fails sends nothing, and the reply fails with an error that names the IDs
-involved and no text Telegram returned. Without a stored username, such a bot
-is reached once it has written. With `TELEGRAM_ACCESS_MODE=static`, a bot added
-while the server runs is reached after a restart.
+involved and no text Telegram returned. A stored username that is not a bot's
+username, that leads to another chat, or that Telegram refuses to open with a
+400, fails naming the command that replaces it,
+`/telegram:access bot <id> @username`. Without a stored username, such a bot
+is reached once it has written. When Telegram refuses that lookup with a 400, such as "chat not
+found", for an allowlisted chat with no stored username, the reply or edit
+fails with Telegram's answer and what reaches that chat: a person, once they
+write to this bot in a private chat, and another bot, once the owner runs
+`/telegram:access bot <id> @username`. Flood control names no command. Without
+a stored username, a lookup that fails on any other code, a server error
+included, or gets no answer, names no command either, since no access change
+fixes it; with one, the server goes on to the stored username as above. With
+`TELEGRAM_ACCESS_MODE=static`, a bot added while the server runs is reached
+after a restart, and each refusal and failure that names a command, here and
+under [Access control](#access-control), says so.
 
 After each message of a reply to a bot, text or file, the server compares the
 chat Telegram says the message went to with the bot's ID. When the two differ,
