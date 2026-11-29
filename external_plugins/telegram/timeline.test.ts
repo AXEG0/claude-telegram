@@ -122,7 +122,7 @@ describe('the window', () => {
 })
 
 describe("a bot's two names", () => {
-  test('T3: tied by its own message, the opened chat line, a stall opened or closed line and one message seen under both, by a call or an arrival; a name nothing ties said so; refused, unanswered and group calls tie nothing; the name a stall line gives read in lower case; --chat naming the chat by both in the window line and the calls heading', () => {
+  test('T3: tied by its own message, the opened chat line, a stall opened or closed line and one message seen under both, by a call or an arrival; a name nothing ties said so; refused, unanswered and group calls tie nothing; the name a stall line gives read in lower case; --chat naming the chat by both in the window line and the calls heading; a bot renamed joined by both names; a name given to --chat that nothing ties said so', () => {
     const dir = folder()
     const [A, B, C, E, F, G, U] = ['peer_one', 'peer_two', 'peer_three', 'peer_four', 'peer_five', 'peer_six', 'peer_seven'].map(bot)
     // A reaction in private chat 7010 naming message 600, from a sender that
@@ -157,6 +157,12 @@ describe("a bot's two names", () => {
       call(1, D + 16 * M, { call: 'sendMessage', chat: G, ok: true, message_id: 600 }),
       // No other record names message 700, nor U.
       call(1, D + 18 * M, { call: 'sendMessage', chat: U, ok: true, message_id: 700 }),
+      // A bot renamed: a send to each name, each tied to 7030 by an edit
+      // there naming its message.
+      call(1, D + 20 * M, { call: 'sendMessage', chat: bot('peer_old'), ok: true, message_id: 800 }),
+      call(1, D + 21 * M, { call: 'sendMessage', chat: bot('peer_new'), ok: true, message_id: 801 }),
+      call(1, D + 22 * M, { call: 'editMessageText', chat: '7030', ok: true, message_id: 800 }),
+      call(1, D + 23 * M, { call: 'editMessageText', chat: '7030', ok: true, message_id: 801 }),
     ])
     const out = run(dir)
     expect(out).toContain(`  ${A} is 7002, by its own message, update 1\n`)
@@ -181,6 +187,10 @@ describe("a bot's two names", () => {
     // A name tied to two numbers reads under neither.
     expect(rowsOf(run(dir, { chats: ['7008'] })).some(r => r.includes(' call ') && r.includes(F))).toBe(false)
     expect(rowsOf(run(dir, { chats: [F] })).some(r => r.includes(`sendMessage chat ${F}: refused 400`))).toBe(true)
+    // A number with two names joins both.
+    expect(run(dir, { chats: ['7030'] })).toContain(`\nwindow: ${tg(D)} to ${tg(D + H)}, chat 7030 ${bot('peer_old')} ${bot('peer_new')}\n`)
+    // A name given to --chat that no record ties is said so in the head.
+    expect(run(dir, { chats: [bot('peer_none')] })).toContain(`  ${bot('peer_none')}: no record ties it to a number, read as a chat of its own\n`)
   })
 })
 
