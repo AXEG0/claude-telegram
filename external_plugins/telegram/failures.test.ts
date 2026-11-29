@@ -1009,4 +1009,17 @@ describe('the notice', () => {
     expect(long.endsWith('…\nYou will get a message here when a turn ends without an error.')).toBe(true)
     expect(failureText({ text: '😀'.repeat(3000) }).length).toBeLessThanOrEqual(4096)
   })
+
+  test('cuts the text between whole characters, so an emoji or a family emoji at the cut leaves no half of either', () => {
+    const tail = '…\nYou will get a message here when a turn ends without an error.'
+    const room = 4096 - failureText({ error: 'x', text: 'x' }).length + 1
+    for (const glyph of ['\u{1F600}', '\u{1F468}\u200d\u{1F469}\u200d\u{1F467}']) {
+      // The glyph starts one place before the cut at room - 1, so the cut
+      // would fall inside it.
+      const notice = failureText({ error: 'x', text: 'x'.repeat(room - 2) + glyph + 'y'.repeat(100) })
+      expect(notice.endsWith('x'.repeat(room - 2) + tail)).toBe(true)
+      expect(notice.length).toBeLessThanOrEqual(4096)
+      expect(notice.isWellFormed()).toBe(true)
+    }
+  })
 })

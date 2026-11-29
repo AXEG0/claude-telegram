@@ -9,7 +9,8 @@
 //
 // The receiving plugin hands Claude a message's text, caption or media. A
 // rich message carries none of them, so a reply or an edit to a bot goes
-// plain, with the text as Claude wrote it, whatever format Claude asked for.
+// plain, whatever format Claude asked for: an edit with the text as Claude
+// wrote it, and a reply as Telegram keeps a message (see botReply).
 //
 // Whether a chat is a bot's comes from Telegram's own is_bot: on the sender of
 // a message the access check let through, or, for a private chat not heard
@@ -33,6 +34,7 @@
 // This file carries no dependencies beyond Node's.
 
 import { FRAGMENT_CHARS } from './batch.ts'
+import { cutAt, splitsPair } from './cut.ts'
 
 export type Peer = { is_bot: boolean; username?: string }
 
@@ -272,19 +274,22 @@ export function sendStyle(format: string, toBot: boolean): Style {
   return format === 'rich' || format === 'markdownv2' ? format : 'text'
 }
 
-// How a reply with files goes to another bot. The receiving plugin holds a
-// sender's files in its burst for the text that follows them (see batch.ts),
-// so the files go first, the whole upload before anything else, and the text
-// right after them. Every file goes as a document, so up to ten files make one
-// album: more go as albums of ten, and a single file left over by itself. The
-// text, as Telegram keeps a caption (see telegramTrim), rides as the first
-// file's caption when it is 1024 characters or fewer (Telegram's caption
-// limit, see captionLength), and nothing goes for a text that is empty as a
-// caption, or blank and over 1024 characters, which no way of sending carries
-// (see telegramTrim). A longer text follows the files in pieces of 4096
-// characters at most (Telegram's text limit), whatever textChunkLimit and
-// chunkMode say, cut from the text with only spaces and line breaks trimmed
-// from its ends.
+// How a reply goes to another bot, with files or none, whatever textChunkLimit
+// and chunkMode say. The receiving plugin holds a sender's files in its burst
+// for the text that follows them (see batch.ts), so the files go first, the
+// whole upload before anything else, and the text right after them. Every
+// file goes as a document, so up to ten files make one album: more go as
+// albums of ten, and a single file left over by itself. The text goes as
+// Telegram keeps it (see telegramTrim), so the other session reads what
+// Telegram shows. With files, a kept text of 1024 characters or fewer
+// (Telegram's caption limit, see captionLength) rides as the first file's
+// caption. Any other kept text goes in pieces of 4096 characters at most
+// (Telegram's text limit, see botTextPieces): after the files when there are
+// any, alone when there are none. A text the rule finds blank sends no text
+// message with files; with none it goes as one message of its first 4096
+// characters as written, cut between whole characters (see cutAt in cut.ts),
+// so Telegram refuses it in its own words: "text must be non-empty", or
+// "message text is empty" for an empty text.
 export const BOT_ALBUM_MAX = 10
 export const BOT_CAPTION_MAX = 1024
 export const BOT_TEXT_MAX = 4096
@@ -292,21 +297,37 @@ export type BotReply = { groups: string[][]; caption?: string; pieces: string[] 
 export function botReply(text: string, files: string[]): BotReply {
   const groups: string[][] = []
   for (let i = 0; i < files.length; i += BOT_ALBUM_MAX) groups.push(files.slice(i, i + BOT_ALBUM_MAX))
-  const caption = telegramTrim(text)
-  if (caption === '') return { groups, pieces: [] }
-  if (captionLength(caption) <= BOT_CAPTION_MAX) return { groups, caption, pieces: [] }
-  return { groups, pieces: botTextPieces(textTrim(text)) }
+  const kept = telegramTrim(text)
+  if (kept === '') return files.length > 0 ? { groups, pieces: [] } : { groups, pieces: [text.slice(0, cutAt(text, BOT_TEXT_MAX))] }
+  if (files.length > 0 && captionLength(kept) <= BOT_CAPTION_MAX) return { groups, caption: kept, pieces: [] }
+  return { groups, pieces: botTextPieces(kept) }
 }
 
-// Telegram removes spaces and line breaks from both ends of a text message it
-// is sent.
-const TRIMMED = /^[ \n]+|[ \n]+$/g
-const textTrim = (text: string): string => text.replace(TRIMMED, '')
+// The characters Telegram removes from both ends of a text message it is sent:
+// spaces and line breaks. The same list is what botTextPieces keeps off a
+// piece's edges, so a live read that widens the trim widens both. textTrim is
+// only the last step of telegramClean: no code applies it alone as what
+// Telegram keeps. It scans from each end, since a regular expression for a
+// run at the end retries at each place of a long run inside the text, which
+// ran past two minutes on a run of 262,000 spaces between two letters.
+const TRIM_CHARS = ' \n'
+const trimmable = (c: string | undefined) => c !== undefined && c !== '' && TRIM_CHARS.includes(c)
+const textTrim = (text: string): string => {
+  let start = 0
+  let end = text.length
+  while (start < end && trimmable(text[start])) start++
+  while (end > start && trimmable(text[end - 1])) end--
+  return text.slice(start, end)
+}
 
-// A caption as Telegram keeps it, but for the three differences named at the
-// end. Each part names its evidence: "read" is a live read of
-// api.telegram.org with an installation's bot, "code" is TDLib at bc9c263e,
-// the commit the Bot API server pins, and a part with neither says so.
+// A caption, and a text message, as Telegram keeps it, but for the two
+// differences named at the end. Each part names its evidence: "read" is a
+// live read of api.telegram.org with an installation's bot, "code" is TDLib
+// at bc9c263e, the commit the Bot API server pins, and a part with neither
+// says so. For a text message the evidence is the live check's text cases
+// (live-check.ts, fixtures/live-check-telegram.json), and code for the rest
+// of the rule's characters in a text, which TDLib cleans and trims as it does
+// a caption.
 // - Every control character below a space but the line break becomes a space,
 //   a tab included. Read: 0x00, 0x01, 0x0B, 0x0C and 0x1F between characters,
 //   so 'a\x0bb' is kept as 'a b', a tab at each end, so '\tx\t' is kept as
@@ -317,6 +338,13 @@ const textTrim = (text: string): string => text.replace(TRIMMED, '')
 //   combining marks U+030A, U+0333 and U+033F are dropped, so 'a\rb' is kept
 //   as 'ab'. Read: the carriage return, U+2028, U+2029, U+202A, U+202B, U+202E
 //   and each mark. Code: the same function for U+202C and U+202D.
+// - Then each U+200E or U+200F directly followed by another of the two becomes
+//   U+200C, so 'a\u200e\r\u200fb' is kept as 'a\u200c\u200fb', and three
+//   U+200E as two U+200C and a U+200E. Code: misc.cpp:62-73, called at :158,
+//   after the drop step; the live check's cases with U+200E then U+200F read
+//   it. All three are one character each and in BLANK, so the step changes no
+//   count and no blank check; taken in, a kept text holds no such pair, so no
+//   cut of it can meet one (see botTextPieces).
 // - Spaces and line breaks are then trimmed from both ends. Read: spaces at the
 //   ends, the ones the clean step makes from a tab or a control character, and
 //   a line break at each end of a send, so '\nx\n' is kept as 'x' (live8,
@@ -342,8 +370,7 @@ const textTrim = (text: string): string => text.replace(TRIMMED, '')
 //   refused with no call. telegramClean gives the text a send counts, before
 //   this check.
 // - Each of BLANK's characters stays beside anything else. Read: a no-break
-//   space at each end, U+202F and U+200B inside. Code for the others, but for
-//   a run of U+200E and U+200F (see the end).
+//   space at each end, U+202F and U+200B inside. Code for the others.
 // - Any other character is left alone. Read: DEL, U+2027, U+2060 and U+E0080,
 //   and the C1 controls U+0085 and U+009F, so 'a\x85b\x9fc' and '\x85\x9f' are
 //   each kept as sent, on a send and an edit (live8, 2026-11-06). Code for the
@@ -354,15 +381,13 @@ const textTrim = (text: string): string => text.replace(TRIMMED, '')
 //   alone each kept as sent (live8, 2026-11-06). Code for the other characters
 //   in an edit: it parses its caption as a send does
 //   (MessagesManager.cpp:23805-23806).
-// Three differences from Telegram are left out (code; no read). Two are steps
-// of TDLib's that change no count and no empty check. It turns each U+200E or
-// U+200F directly followed by another of the two into U+200C (misc.cpp:62-73,
-// called at :158), and all three are one character each and in BLANK. It cuts
-// a text at 35,000 bytes (misc.cpp:150-153, MessageEntity.cpp:4584-4595),
-// which no caption the plugin sends or edits reaches, since one holds at most
-// 1024 characters, so at most 4,096 bytes. The third is the Bot API server's:
-// it refuses any caption over 32,768 bytes as written as too long, before
-// TDLib sees it (its Client.cpp at e3e9dd8e, :11957-11959). The plugin sends
+// Two differences from Telegram are left out (code; no read). One is a step
+// of TDLib's that changes no count and no empty check: it cuts a text at
+// 35,000 bytes (misc.cpp:150-153, MessageEntity.cpp:4584-4595), which no
+// caption the plugin sends or edits reaches, since one holds at most 1024
+// characters, so at most 4,096 bytes. The other is the Bot API server's: it
+// refuses any caption over 32,768 bytes as written as too long, before TDLib
+// sees it (its Client.cpp at e3e9dd8e, :11957-11959). The plugin sends
 // only what this rule keeps, so when that is a caption of up to 1024
 // characters, such a text goes as that caption, or the edit is made, where
 // the raw text would be refused: 'x' followed by 33,000 tabs goes as the
@@ -372,8 +397,12 @@ const textTrim = (text: string): string => text.replace(TRIMMED, '')
 // the text.
 const SPACED = /[\x00-\x09\x0b\x0c\x0e-\x1f]/g
 const DROPPED = /[\r\u030a\u0333\u033f\u2028-\u202e]/g
-const BLANK = /^[ \n\u00a0\u1680\u180e\u2000-\u200f\u202f\u205f\u2800\u3000\ufeff\ufffc\u{e0000}-\u{e007f}]*$/u
-export const telegramClean = (text: string): string => textTrim(text.replace(DROPPED, '').replace(SPACED, ' '))
+const MARK_PAIR = /[\u200e\u200f](?=[\u200e\u200f])/g
+const BLANK_CHARS = ' \\n\\u00a0\\u1680\\u180e\\u2000-\\u200f\\u202f\\u205f\\u2800\\u3000\\ufeff\\ufffc\\u{e0000}-\\u{e007f}'
+const BLANK = new RegExp(`^[${BLANK_CHARS}]*$`, 'u')
+const BLANK_CHAR = new RegExp(`^[${BLANK_CHARS}]$`, 'u')
+export const telegramClean = (text: string): string =>
+  textTrim(text.replace(DROPPED, '').replace(SPACED, ' ').replace(MARK_PAIR, '\u200c'))
 export const telegramTrim = (text: string): string => {
   const kept = telegramClean(text)
   return BLANK.test(kept) ? '' : kept
@@ -392,34 +421,194 @@ export const telegramTrim = (text: string): string => {
 // server's, and the read shows it is the send's.
 export const captionLength = (caption: string): number => [...caption].length
 
-// A text cut into pieces Telegram keeps whole, and the receiving plugin glues
-// back with nothing between them. Each cut falls between two characters that
-// are neither a space nor a line break, which Telegram would trim off the end
-// of one piece or the start of the next, and never inside a surrogate pair. It
-// is searched back from 4096 characters down to the receiver's FRAGMENT_CHARS,
-// since a shorter piece is glued with a line break and waited for only
-// briefly. Where no such cut exists in that span, a run of spaces and line
-// breaks or of single characters between them, the piece is cut at 4096, and
-// Telegram trims what is at that cut.
-export function botTextPieces(text: string): string[] {
-  const out: string[] = []
-  let rest = text
-  while (rest.length > BOT_TEXT_MAX) {
-    let cut = BOT_TEXT_MAX
-    while (cut > FRAGMENT_CHARS && !cuttable(rest, cut)) cut--
-    if (!cuttable(rest, cut)) cut = splitsPair(rest, BOT_TEXT_MAX) ? BOT_TEXT_MAX - 1 : BOT_TEXT_MAX
-    out.push(rest.slice(0, cut))
-    rest = rest.slice(cut)
+// A kept text (telegramTrim's result) cut into the pieces a reply to another
+// bot goes in, counted in UTF-16 units as the receiving plugin counts them.
+// A kept text holds no control character, carriage return or dropped
+// character, nor a U+200E or U+200F before another of the two, so all
+// Telegram can still do to a piece is trim a space or a line break at its
+// ends, or refuse it as blank. The receiving plugin joins a piece to the next
+// with nothing between after a piece of FRAGMENT_CHARS (4000) characters or
+// more, and with one line break after a shorter one (mergeInbound in
+// batch.ts). So the pieces carry the text whole when every piece holds at
+// most 4096 characters and one the rule does not find blank, and each piece
+// but the last is of one of two kinds:
+// - a long piece holds 4000 to 4096 characters and ends where neither
+//   neighbour is a space or a line break, never between the two halves of a
+//   surrogate pair; the next piece starts right there;
+// - a short piece holds fewer than 4000 characters and ends right before a
+//   lone line break, one with neither neighbour a space or a line break; that
+//   line break goes in neither piece, for the receiver's join to put back.
+// Each piece then starts and ends with a character that is neither a space
+// nor a line break, so Telegram keeps it as sent. After a short piece the
+// receiver waits only 300 ms for the next (TEXT_GAP_MS in batch.ts), so the
+// cutter uses as few short pieces as any whole cutting needs, and none where
+// long pieces alone carry the text. One pass from the end gives each place
+// the fewest short pieces a whole cutting of the rest needs, taking each
+// window's least number from a sliding minimum, so the pass is linear in the
+// text; each cut then keeps that number, the last long piece first, and only
+// where none keeps it the last short one.
+// Where no cutting carries the rest whole, as with a run of spaces, line
+// breaks or characters the rule finds blank too long for a piece to hold,
+// the piece is the last long one that is not blank; where none exists, it
+// ends right after its last whole character at or before 4096 that is
+// neither a space nor a line break, the spaces and line breaks after it are
+// left out, as Telegram would trim them, and a piece the rule finds blank is
+// not sent. Only spaces, line breaks and characters the rule finds blank are
+// lost, and no piece is refused. An emoji or a flag can be cut between its
+// code points, which the receiving plugin glues back whole. max and frag are
+// Telegram's text limit and the receiver's FRAGMENT_CHARS, parameters only so
+// a test can scale them down.
+export function botTextPieces(text: string, max = BOT_TEXT_MAX, frag = FRAGMENT_CHARS): string[] {
+  const n = text.length
+  // nb[i]: the first place at or after i where a character the rule does not
+  // find blank starts, or n.
+  const nb = new Int32Array(n + 1)
+  nb[n] = n
+  for (let i = n - 1; i >= 0; i--) {
+    const half = isLow(text.charCodeAt(i)) && i > 0 && isHigh(text.charCodeAt(i - 1))
+    nb[i] = !half && !BLANK_CHAR.test(String.fromCodePoint(text.codePointAt(i)!)) ? i : nb[i + 1]!
   }
-  out.push(rest)
+  const cuttable = (i: number) => i > 0 && i < n && !trimmable(text[i - 1]) && !trimmable(text[i]) && !splitsPair(text, i)
+  const lone = (i: number) => i > 0 && i + 1 < n && text[i] === '\n' && !trimmable(text[i - 1]) && !trimmable(text[i + 1])
+
+  // fewest[p]: the fewest short pieces a whole cutting of text[p..] needs,
+  // Infinity where none exists; next[p]: where the piece from p ends, and
+  // whether it is the last piece, a long one or a short one.
+  const fewest = new Float64Array(n + 1).fill(Infinity)
+  const next = new Int32Array(n + 1)
+  const kind = new Uint8Array(n + 1)
+  const LAST = 1, LONG = 2, SHORT = 3
+  // Long pieces from p end at e in [max(p + frag, nb[p] + 1), min(p + max, n - 1)],
+  // short ones before q in [nb[p] + 1, min(p + frag - 1, n - 2)]. Both ends of
+  // each window only move down as p does.
+  const long = slidingMin(n)
+  const short = slidingMin(n)
+  let longFrom = n
+  let shortFrom = n - 1
+  for (let p = n - 1; p >= 0; p--) {
+    const lo = Math.max(p + frag, nb[p]! + 1)
+    for (let e = Math.min(longFrom, n) - 1; e >= lo; e--) if (cuttable(e)) long.push(e, fewest[e]!)
+    longFrom = Math.min(longFrom, lo)
+    long.drop(Math.min(p + max, n - 1))
+    const loShort = nb[p]! + 1
+    for (let q = Math.min(shortFrom, n - 1) - 1; q >= loShort; q--) if (lone(q)) short.push(q, fewest[q + 1]! + 1)
+    shortFrom = Math.min(shortFrom, loShort)
+    short.drop(Math.min(p + frag - 1, n - 2))
+    if (n - p <= max && nb[p]! < n) {
+      fewest[p] = 0
+      next[p] = n
+      kind[p] = LAST
+    } else if (long.value() <= short.value() && long.value() < Infinity) {
+      fewest[p] = long.value()
+      next[p] = long.at()
+      kind[p] = LONG
+    } else if (short.value() < Infinity) {
+      fewest[p] = short.value()
+      next[p] = short.at()
+      kind[p] = SHORT
+    }
+  }
+
+  const out: string[] = []
+  let p = 0
+  while (p < n) {
+    if (kind[p] === LAST) {
+      out.push(text.slice(p))
+      break
+    }
+    if (kind[p] === LONG || kind[p] === SHORT) {
+      out.push(text.slice(p, next[p]))
+      p = kind[p] === LONG ? next[p]! : next[p]! + 1
+      continue
+    }
+    // No whole cutting of the rest: a rest that fits one piece is blank.
+    if (n - p <= max) break
+    let end = 0
+    for (let e = Math.min(p + max, n - 1); e >= p + frag; e--) {
+      if (cuttable(e) && nb[p]! < e) { end = e; break }
+    }
+    if (end > 0) {
+      out.push(text.slice(p, end))
+      p = end
+      continue
+    }
+    end = p + max
+    if (splitsPair(text, end)) end--
+    while (end > p + 1 && trimmable(text[end - 1])) end--
+    // A limit shorter than one character still moves past that character.
+    if (end <= p) end = p + (splitsPair(text, p + 1) ? 2 : 1)
+    if (nb[p]! < end) out.push(text.slice(p, end))
+    p = end
+    while (p < n && trimmable(text[p])) p++
+  }
   return out
 }
-const trimmable = (c: string | undefined) => c === ' ' || c === '\n'
-const splitsPair = (s: string, i: number) => {
-  const high = s.charCodeAt(i - 1), low = s.charCodeAt(i)
-  return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff
+const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff
+const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff
+
+// A text for a person or a group, or a rich reply's plain part, cut into
+// chunks of at most limit UTF-16 units: Telegram caps a message at 4096, and
+// textChunkLimit and chunkMode choose the size and the strategy. 'length'
+// cuts at the limit, 'newline' prefers a paragraph break, then a line break,
+// then a space, and both drop the line breaks a chunk would start with. Every
+// cut goes through cutAt, so a chunk never ends or starts inside a character,
+// a flag, a family emoji or a letter with its accent included, and is longer
+// than the limit only when the limit is shorter than one character. The text
+// is cut as written, so a markdownv2 source is never changed. A chunk the rule
+// finds blank (see telegramTrim), such as a line break left after a cut, is
+// not returned, since Telegram would refuse it after the words before it
+// went. When every chunk is blank, the first is returned alone, so Telegram
+// refuses a blank text in its own words; an empty text stays one empty chunk.
+export function chunk(text: string, limit: number, mode: 'length' | 'newline'): string[] {
+  const out: string[] = []
+  if (text.length <= limit) out.push(text)
+  else {
+    let rest = text
+    while (rest.length > limit) {
+      let cut = limit
+      if (mode === 'newline') {
+        // Prefer the last double-newline (paragraph), then single newline,
+        // then space. Fall back to hard cut.
+        const para = rest.lastIndexOf('\n\n', limit)
+        const line = rest.lastIndexOf('\n', limit)
+        const space = rest.lastIndexOf(' ', limit)
+        cut = para > limit / 2 ? para : line > limit / 2 ? line : space > 0 ? space : limit
+      }
+      cut = cutAt(rest, cut)
+      out.push(rest.slice(0, cut))
+      rest = rest.slice(cut).replace(/^\n+/, '')
+    }
+    if (rest) out.push(rest)
+  }
+  const kept = out.filter(c => telegramTrim(c) !== '')
+  return kept.length > 0 ? kept : [out[0]!]
 }
-const cuttable = (s: string, i: number) => !trimmable(s[i - 1]) && !trimmable(s[i]) && !splitsPair(s, i)
+
+// The least value over a window of places that only moves down: places come
+// in below every place held, and leave from the top. Among places of equal
+// value it gives the highest, the cut found first counting back from the top.
+function slidingMin(size: number) {
+  const at = new Int32Array(size + 1)
+  const val = new Float64Array(size + 1)
+  // Held in [head, tail): at[head] is the highest place, and the values never
+  // fall from head to tail, so val[head] is the least.
+  let head = 0
+  let tail = 0
+  return {
+    push(place: number, value: number) {
+      if (value === Infinity) return
+      while (tail > head && val[tail - 1]! > value) tail--
+      at[tail] = place
+      val[tail] = value
+      tail++
+    },
+    drop(top: number) {
+      while (tail > head && at[head]! > top) head++
+    },
+    value: () => tail > head ? val[head]! : Infinity,
+    at: () => at[head]!,
+  }
+}
 
 // The chat a notice of the plugin's own goes to: the chat itself, or the owner
 // chat when the chat is a bot's. With no owner chat, a bot's notice goes nowhere.

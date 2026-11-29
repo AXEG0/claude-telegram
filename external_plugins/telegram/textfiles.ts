@@ -19,6 +19,7 @@ import { createHash } from 'crypto'
 import { constants } from 'fs'
 import { open, realpath } from 'fs/promises'
 import { isAbsolute, join, sep } from 'path'
+import { telegramTrim } from './bots.ts'
 
 // The bytes all of one call's files may hold together.
 export const TEXT_FILES_MAX = 256 * 1024
@@ -62,8 +63,10 @@ export type FileText = { text: string; files: TextFile[] }
 
 // The text of one file as the message takes it: CRLF read as LF, a leading
 // byte-order mark dropped by the decoder, and line breaks at both ends gone.
+// A file with nothing Telegram keeps as text (see telegramTrim in bots.ts),
+// such as one of only spaces, tabs, line breaks, control characters,
+// no-break spaces or zero-width characters, is refused as holding no text.
 const LINE_BREAKS_AT_ENDS = /^\n+|\n+$/g
-const BLANK = /^[ \t\r\n]*$/
 
 // Reads every path in turn and joins their texts with one blank line between
 // them. stateDir is the channel's state folder, resolved here in the same
@@ -124,7 +127,7 @@ export async function readTextFiles(paths: string[], stateDir: string, undone: s
     } catch {
       return refuse(path, 'is not UTF-8 text')
     }
-    if (BLANK.test(text)) refuse(path, 'holds no text')
+    if (telegramTrim(text) === '') refuse(path, 'holds no text')
     texts.push(text.replace(/\r\n/g, '\n').replace(LINE_BREAKS_AT_ENDS, ''))
     files.push({ path, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') })
   }
