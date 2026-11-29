@@ -3082,53 +3082,63 @@ describe('createAgentStream', () => {
     })
 
     test('the closing edit is not made when the message already shows the closing frame, and its record went at the answer that showed it', async () => {
-      const h = harness('1001')
-      await h.tick()
-      h.events.push(start(h))
-      h.write('/s/agent-a1.jsonl', line(userText('u1', h.now(), 'Long job')))
-      await h.tick()
-      h.advance(CHAT_GAP_MS)
-      h.write('/s/agent-a1.jsonl', line(userText('u1', h.now() - 3000, 'Long job')) + line(apiError('e1', h.now(), 'overloaded')))
-      await h.tick()
-      const failed = h.attempts.at(-1)!
-      expect(failed).toMatchObject({ text: '🤖 Subagents\n1. ❌ Failed after 12s (overloaded) · general-purpose', error: undefined })
-      // The server closes before the tick that would confirm the failure.
-      const recorded = h.records.length
-      h.advance(1000)
-      await h.stream.close(h.now() + CHAT_GAP_MS)
-      expect(h.attempts.at(-1)).toBe(failed)
-      expect(h.records.slice(recorded)).toEqual([])
-      expect(h.records.slice(-2)).toEqual([
-        { at: failed.at, op: 'write', chat: '1001', id: 7, text: failed.text },
-        { at: failed.at, op: 'remove', chat: '1001', id: 7 },
-      ])
+      // In the plain form and the rich, the closing frame compared in the
+      // message's own form.
+      for (const rich of [false, true]) {
+        const h = rich ? richHarness('1001') : harness('1001')
+        await h.tick()
+        h.events.push(start(h))
+        h.write('/s/agent-a1.jsonl', line(userText('u1', h.now(), 'Long job')))
+        await h.tick()
+        h.advance(CHAT_GAP_MS)
+        h.write('/s/agent-a1.jsonl', line(userText('u1', h.now() - 3000, 'Long job')) + line(apiError('e1', h.now(), 'overloaded')))
+        await h.tick()
+        const failed = h.attempts.at(-1)!
+        expect(failed).toMatchObject({ text: '🤖 Subagents\n1. ❌ Failed after 12s (overloaded) · general-purpose', error: undefined })
+        expect(failed.form).toBe(rich ? 'rich' : undefined)
+        // The server closes before the tick that would confirm the failure.
+        const recorded = h.records.length
+        h.advance(1000)
+        await h.stream.close(h.now() + CHAT_GAP_MS)
+        expect(h.attempts.at(-1)).toBe(failed)
+        expect(h.records.slice(recorded)).toEqual([])
+        expect(h.records.slice(-2)).toEqual([
+          { at: failed.at, op: 'write', chat: '1001', id: 7, text: failed.text, ...(rich ? { rich: failed.text } : {}) },
+          { at: failed.at, op: 'remove', chat: '1001', id: 7 },
+        ])
+      }
     })
 
     test('a late stop that reads as the message already shows it makes no edit, and the record went at the answer that showed the failure', async () => {
-      const h = harness('1001')
-      await h.tick()
-      const t0 = h.now()
-      h.events.push(start(h))
-      const job = line(userText('u1', t0, 'Long job'))
-      h.write('/s/agent-a1.jsonl', job)
-      await h.tick()
-      await busyTo(h, t0 + HOUR + 4 * MINUTE + 30_000, 'a1', job)
-      // Its transcript fails at 1h 5m, and the frame showing it is accepted.
-      h.advance(30_000)
-      h.write('/s/agent-a1.jsonl', job + line(apiError('e1', h.now(), 'overloaded')))
-      await h.tick()
-      const failed = h.attempts.at(-1)!
-      expect(failed).toMatchObject({ at: t0 + HOUR + 5 * MINUTE, text: '🤖 Subagents\n1. ❌ Failed after 1h 5m (overloaded) · general-purpose', error: undefined })
-      // The next tick confirms the failure and ends the group.
-      h.advance(CHAT_GAP_MS); await h.tick()
-      const recorded = h.records.length
-      // A stop hook with the same error class, 20 seconds after the failure.
-      h.advance(20_000 - CHAT_GAP_MS)
-      h.events.push({ t: h.now(), event: 'stop', agent_id: 'a1', outcome: 'failed', error: 'overloaded' })
-      for (let i = 0; i < 4; i++) { await h.tick(); h.advance(CHAT_GAP_MS) }
-      expect(h.attempts.at(-1)).toBe(failed)
-      expect(h.records.slice(recorded)).toEqual([])
-      expect(h.records.at(-1)).toEqual({ at: failed.at, op: 'remove', chat: '1001', id: 7 })
+      // In the plain form and the rich, the late frame compared in the
+      // message's own form.
+      for (const rich of [false, true]) {
+        const h = rich ? richHarness('1001') : harness('1001')
+        await h.tick()
+        const t0 = h.now()
+        h.events.push(start(h))
+        const job = line(userText('u1', t0, 'Long job'))
+        h.write('/s/agent-a1.jsonl', job)
+        await h.tick()
+        await busyTo(h, t0 + HOUR + 4 * MINUTE + 30_000, 'a1', job)
+        // Its transcript fails at 1h 5m, and the frame showing it is accepted.
+        h.advance(30_000)
+        h.write('/s/agent-a1.jsonl', job + line(apiError('e1', h.now(), 'overloaded')))
+        await h.tick()
+        const failed = h.attempts.at(-1)!
+        expect(failed).toMatchObject({ at: t0 + HOUR + 5 * MINUTE, text: '🤖 Subagents\n1. ❌ Failed after 1h 5m (overloaded) · general-purpose', error: undefined })
+        expect(failed.form).toBe(rich ? 'rich' : undefined)
+        // The next tick confirms the failure and ends the group.
+        h.advance(CHAT_GAP_MS); await h.tick()
+        const recorded = h.records.length
+        // A stop hook with the same error class, 20 seconds after the failure.
+        h.advance(20_000 - CHAT_GAP_MS)
+        h.events.push({ t: h.now(), event: 'stop', agent_id: 'a1', outcome: 'failed', error: 'overloaded' })
+        for (let i = 0; i < 4; i++) { await h.tick(); h.advance(CHAT_GAP_MS) }
+        expect(h.attempts.at(-1)).toBe(failed)
+        expect(h.records.slice(recorded)).toEqual([])
+        expect(h.records.at(-1)).toEqual({ at: failed.at, op: 'remove', chat: '1001', id: 7 })
+      }
     })
 
     test('a second late stop that reads as the message shows after an accepted late edit makes no edit and writes no record', async () => {
