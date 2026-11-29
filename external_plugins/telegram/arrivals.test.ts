@@ -263,7 +263,7 @@ describe('the record of arrivals', () => {
     expect(handed(cut)).toEqual([])
   })
 
-  test('R10 a compaction keeps each unfinished entry\'s newest start and result lines in the file\'s order, and moves finished entries and lone result lines to the copy whole', () => {
+  test('R10 a compaction keeps each unfinished entry\'s newest start and result lines in the file\'s order, and moves finished entries, an old one whose id a new update took included, and lone result lines to the copy whole', () => {
     const path = file()
     const rec = createArrivals(path, { now: () => T, log: () => {} })
     // Finished entries, each with a result line, just under the bound.
@@ -276,13 +276,18 @@ describe('the record of arrivals', () => {
     } while (readFileSync(path, 'utf8').length < ARRIVALS_BOUND - 40_000)
     const finished = id - 1
     // 900: made, not handed. 901: a held failure, its replay cut again. 902:
-    // a result line whose start line was lost.
+    // a result line whose start line was lost. 904: a new update with the id
+    // of an old finished entry, which held a result line.
     start(rec, 900)
     rec.result({ update_id: 900, ...words(900) })
     start(rec, 901)
     rec.result({ update_id: 901, ...unheard(901) })
     start(rec, 901)
     rec.result({ update_id: 902, ...words(902) })
+    rec.start(update(904), T - 8 * KEPT_MS, T - 8 * KEPT_MS)
+    rec.result({ update_id: 904, ...words(904) })
+    rec.done(seed(904))
+    start(rec, 904)
     expect(existsSync(`${path}.1`)).toBe(false)
     const before = readFileSync(path, 'utf8')
     // 903's start line is the append that crosses the bound.
@@ -291,14 +296,16 @@ describe('the record of arrivals', () => {
     expect(readFileSync(`${path}.1`, 'utf8').startsWith(before)).toBe(true)
     expect(kinds(`${path}.1`).filter(k => k.endsWith(':1'))).toEqual(['start:1', 'result:1', 'done:1'])
     expect(kinds(`${path}.1`)).toContain('result:902')
-    expect(kinds(path)).toEqual(['start:900', 'result:900', 'result:901', 'start:901', 'start:903'])
+    expect(kinds(`${path}.1`).filter(k => k.endsWith(':904'))).toEqual(['start:904', 'result:904', 'done:904', 'start:904'])
+    expect(kinds(path)).toEqual(['start:900', 'result:900', 'result:901', 'start:901', 'start:904', 'start:903'])
+    expect(lines(path).find(l => l.update_id === 904)?.sent).toBe(T)
     expect(readFileSync(path, 'utf8').length).toBeLessThan(ARRIVALS_BOUND)
     const { replay, skip } = createArrivals(path, { now: () => T, log: () => {} }).open()
-    expect(replay.map(e => [e.update_id, e.result?.outcome])).toEqual([[900, 'transcribed'], [901, 'untranscribed'], [903, undefined]])
+    expect(replay.map(e => [e.update_id, e.result?.outcome])).toEqual([[900, 'transcribed'], [901, 'untranscribed'], [903, undefined], [904, undefined]])
     for (let n = 1; n <= finished; n++) expect(skip.has(n)).toBe(true)
   })
 
-  test('R11 every sequence today\'s code writes gives today\'s replay and skip answers, and an unfinished entry with a result line 24 h old is closed, not replayed', async () => {
+  test('R11 every sequence today\'s code writes gives today\'s replay and skip answers, a new update with an old finished id is handed in with none of the old entry\'s lines, and an unfinished entry with a result line 24 h old is closed, not replayed', async () => {
     // Today's rule: an entry whose newest line is a start line is unfinished.
     const today = (recs: (object | string)[]) => {
       const newest = new Map<number, string>()
@@ -322,6 +329,11 @@ describe('the record of arrivals', () => {
       R6cut: [tornStart, startRec(2)],
       day: [startRec(1, T - KEPT_MS - 1), startRec(2, T - KEPT_MS + 60_000)],
       dayClosed: [startRec(1, T - KEPT_MS - 1), { line: 'done', update_id: 1, at: T, outcome: 'not replayed', reason: TOO_OLD }],
+      // A new update with the id of an old finished entry, as Telegram can give.
+      reusedId: [startRec(1, T - KEPT_MS - 1), doneRec(1), startRec(1)],
+      reusedIdClosed: [startRec(1, T - KEPT_MS - 1), { line: 'done', update_id: 1, at: T, outcome: 'not replayed', reason: TOO_OLD }, startRec(1)],
+      reusedIdReplayed: [startRec(1, T - KEPT_MS - 1), replayedRec(1), startRec(1)],
+      reusedIdDone: [startRec(1, T - KEPT_MS - 1), doneRec(1), startRec(1), doneRec(1)],
     }
     for (const [name, recs] of Object.entries(sequences)) {
       const path = file()
@@ -331,6 +343,15 @@ describe('the record of arrivals', () => {
       expect({ name, replay: replay.map(e => e.update_id) }).toEqual({ name, replay: today(recs) })
       expect({ name, skip: [...skip].sort((a, b) => a - b) }).toEqual({ name, skip: young.sort((a, b) => a - b) })
     }
+
+    // The old entry's result line is never handed in as the new update's, and
+    // the new update's own is.
+    const reused = file()
+    build(reused, [startRec(1, T - KEPT_MS - 1), resultRec(1, words(1)), doneRec(1), startRec(1)])
+    expect(handed(reused)).toEqual([{ id: 1, result: undefined }])
+    const saved = { outcome: 'photo saved', path: '/inbox/1.jpg' }
+    build(reused, [startRec(1, T - KEPT_MS - 1), resultRec(1, words(1)), doneRec(1), startRec(1), resultRec(1, saved)])
+    expect(handed(reused)).toEqual([{ id: 1, result: resultRec(1, saved) }])
 
     const path = file()
     build(path, [startRec(1, T - KEPT_MS - 1), resultRec(1, words(1))])

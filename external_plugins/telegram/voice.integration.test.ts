@@ -89,12 +89,13 @@ async function kill(s: Server): Promise<void> {
 }
 const polledBy = (dir: string, s: Server) => calls(dir).some(c => c.method === 'getUpdates' && c.pid === s.serverPid())
 // The updates the record holds unfinished: a start line, and no done or
-// replayed line, whatever result lines they hold.
+// replayed line after it, whatever result lines they hold. A start line after a
+// done or replayed line is a new entry, as a new update with an old id makes.
 const unfinished = (dir: string) => {
   const started = new Set<number>()
   const finished = new Set<number>()
   for (const l of record(dir)) {
-    if (l.line === 'start') started.add(l.update_id)
+    if (l.line === 'start') { started.add(l.update_id); finished.delete(l.update_id) }
     if (l.line === 'done' || l.line === 'replayed') finished.add(l.update_id)
   }
   return [...started].filter(id => !finished.has(id))
@@ -445,6 +446,29 @@ describe.skipIf(process.platform !== 'linux')('the replay of the record at start
     expect(contents(channel)).toEqual([heard('v2'), 'a new update with an old id'])
     expect(doneLine(dir, 1)).toMatchObject({ outcome: 'not replayed', reason: 'older than 24 h, the time Telegram keeps an update' })
     expect(doneLine(dir, 3)).toMatchObject({ outcome: 'not replayed' })
+    await channel.close()
+  }, 20000)
+
+  test('I14b a new update with an old finished id, cut off before its done line, reaches the next session with its own words, never the old entry\'s', async () => {
+    const dir = state()
+    // An eight-day-old note under update id 4, transcribed and delivered, then
+    // a new note Telegram gave the same id, cut off with its start line alone.
+    const week = Date.now() - 8 * 24 * HOUR
+    writeRecord(dir, [
+      startLine(voice(4, OWNER, 'v2', Math.floor(week / 1000)), week, week),
+      { line: 'result', update_id: 4, at: week, outcome: 'transcribed', text: 'heard: the second note', path: join(dir, 'inbox', '4-u-v2.ogg'), transcribed_by: 'a-model-from-before' },
+      { line: 'done', update_id: 4, at: week, outcome: 'transcribed' },
+      startLine(voice(4, OWNER, 'v1')),
+    ])
+    expect(unfinished(dir)).toEqual([4])
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => channel.inbound().length > 0, 6000)
+    await wait(1000)
+    expect(contents(channel)).toEqual([heard('v1')])
+    expect(transcribed(dir, 'v1')).toHaveLength(1)
+    expect(results(dir, 4).map(l => l.text)).toEqual(['heard: the second note', 'heard: the first note'])
+    expect(unfinished(dir)).toEqual([])
     await channel.close()
   }, 20000)
 

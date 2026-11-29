@@ -22,8 +22,10 @@
 // transcript or a saved photo made before a crash or a restart is handed in
 // without being made again. An entry with no start line in the file, as a
 // result line whose start line a failed append cut short leaves, is never
-// replayed. Telegram keeps an update 24 hours, so an older entry is closed, not
-// replayed, and only younger ids are skipped when a poll brings them again.
+// replayed. A start line after a done or replayed line of its update opens a
+// new entry, since Telegram can give a new update an old id. Telegram keeps an
+// update 24 hours, so an older entry is closed, not replayed, and only younger
+// ids are skipped when a poll brings them again.
 //
 // Each append is synchronous, so an exit never drops one in flight, and starts
 // on a fresh line, so a line cut short never swallows the next. Once an append
@@ -115,8 +117,8 @@ const realIo: ArrivalsIo = {
 }
 
 type Line = { line: 'start' | 'result' | 'done' | 'replayed'; update_id: number; sent?: number; text: string; start?: StartLine; result?: ResultLine }
-// One update's lines, read together: its newest start and result lines, and
-// whether a done or replayed line finished it.
+// The newest message under one update id, its lines read together: its newest
+// start and result lines, and whether a done or replayed line finished it.
 type Entry = { start?: Line; result?: Line; finished: boolean }
 
 const missing = (err: unknown) => (err as NodeJS.ErrnoException)?.code === 'ENOENT'
@@ -137,8 +139,8 @@ export function createArrivals(file: string, opts: {
   let ragged = false
   // The size the file must reach before the next compaction: another bound past
   // its size after the last one, whether that one failed or held only
-  // unfinished start lines over the bound, so no append compacts again and
-  // overwrites arrivals.jsonl.1 at once.
+  // unfinished entries' start and result lines over the bound, so no append
+  // compacts again and overwrites arrivals.jsonl.1 at once.
   let retryAt = 0
   // Append calls for each update the replay is handing in, failed ones
   // included, counted in memory: a compaction can replace the file meanwhile.
@@ -166,12 +168,14 @@ export function createArrivals(file: string, opts: {
     return out
   }
 
-  // Each update's entry, in the order the updates first appear.
+  // Each update id's newest entry, in the order the ids first appear. A start
+  // line after a done or replayed line of its id opens a new entry, which holds
+  // no line from before it: Telegram can give a new update an old id.
   function byUpdate(lines: Line[]): Map<number, Entry> {
     const out = new Map<number, Entry>()
     for (const l of lines) {
       let e = out.get(l.update_id)
-      if (!e) out.set(l.update_id, e = { finished: false })
+      if (!e || (l.line === 'start' && e.finished)) out.set(l.update_id, e = { finished: false })
       if (l.line === 'start') e.start = l
       else if (l.line === 'result') e.result = l
       else e.finished = true
@@ -225,10 +229,10 @@ export function createArrivals(file: string, opts: {
   }
 
   return {
-    // The entries to replay, from the file alone: every update with a start
-    // line there and no done or replayed line, each with its newest result
-    // line when it has one. The ids to skip, from the file and from
-    // arrivals.jsonl.1 alike: every update whose message is under 24 h old.
+    // The entries to replay, from the file alone: every update id whose newest
+    // entry there has a start line and no done or replayed line, each with its
+    // newest result line when it has one. The ids to skip, from the file and
+    // from arrivals.jsonl.1 alike: every update whose message is under 24 h old.
     open(): { replay: ReplayEntry[]; skip: Set<number> } {
       let lines: Line[] = []
       try {
