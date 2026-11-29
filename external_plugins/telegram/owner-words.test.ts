@@ -292,6 +292,8 @@ describe('when it reads and what it keeps', () => {
     await s.ow.due({ start: TURN.start - 70_000, end: TURN.start - 50_000, aborted: false })
     s.ow.handed(own(FOLD, 'mid turn hello'), at('2026-10-27T14:59:40.470Z'))
     s.ow.handed(own({ ...FOLD, message_id: '9', ts: 'b' }, 'after the fold'), at('2026-10-27T14:59:43.000Z'))
+    // Sent after the turn ended, before its call: the next window's.
+    s.ow.handed(own({ ...FOLD, message_id: '11', ts: 'd' }, 'after the turn'), TURN.end + 10)
     const a = await s.ow.due({ ...TURN, aborted: false })
     expect(a.keys).toEqual([{ chat_id: '2', message_id: '3', ts: FOLD.ts }, { chat_id: '2', message_id: '9', ts: 'b' }])
     expect(a.due.map(d => d.words)).toEqual(['mid turn hello'])
