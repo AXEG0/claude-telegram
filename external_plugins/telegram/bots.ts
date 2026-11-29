@@ -46,6 +46,10 @@ export type Peers = {
   // The username of a chat known as a bot's, from the same entry isBot reads;
   // undefined for any other chat. It asks Telegram nothing.
   botUsername(chatId: string): string | undefined
+  // The entry kept for the chat, from a message heard since the server
+  // started or a lookup's answer, a forgotten one included; undefined for a
+  // chat with none. It asks Telegram nothing.
+  kept(chatId: string): Peer | undefined
   // Where a message to the chat goes: a bot's @username, or else the chat id.
   target(chatId: string): Promise<string>
   // Whether the chat is a bot's, asking Telegram about a private chat not
@@ -79,6 +83,110 @@ export function listed(list: unknown, id: unknown): boolean {
 // A JSON object: not null and not an array.
 export function plainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+// Whether the outbound gate lets a chat through: on allowFrom, or an own key
+// of a groups object. The id is taken as the tool received it, never turned
+// into text: allowFrom matches by element, so the number 7050 is not "7050",
+// while an object key is text, so the number -100 is the "-100" key.
+export function allowlisted(access: { allowFrom?: unknown; groups?: unknown }, chatId: unknown): boolean {
+  if (listed(access.allowFrom, chatId)) return true
+  return plainObject(access.groups) && Object.hasOwn(access.groups, chatId as PropertyKey)
+}
+
+// The words of an access failure a tool returns, each naming the access
+// command that fixes it with the chat's id filled in. Only the owner runs
+// the command, in the terminal, so every form that names one says so, and
+// the session passes it on rather than acting on it. With access pinned at
+// start (TELEGRAM_ACCESS_MODE=static), a form that names a command also says
+// the change waits for a restart.
+const RESTART = '; this server reads access.json only at its start (TELEGRAM_ACCESS_MODE=static), so a change reaches it once the session restarts'
+const restart = (pinned: boolean) => pinned ? RESTART : ''
+
+// A chat_id that is not numeric. The given text holds no id, so <id> stays.
+export function notNumeric(chatId: unknown, pinned: boolean): string {
+  return `chat ${chatId} is not allowlisted: chat ids are numeric, and only the owner adds another bot, in the terminal, with /telegram:access bot <id> @username${restart(pinned)}`
+}
+
+// A numeric chat on neither list. A negative id is a group's or a channel's.
+// A positive id alone cannot tell a person from a bot, so a chat the server
+// has heard from or looked up gets the one command that fits what Telegram
+// said of it, and any other both. The bot form keeps the placeholder and
+// never a username Telegram returned.
+export function notAllowlisted(chatId: string, pinned: boolean, peer: Peer | undefined): string {
+  const head = `chat ${chatId} is not allowlisted: only the owner`
+  const command = chatId.startsWith('-')
+    ? ` allowlists a chat, in the terminal, with /telegram:access group add ${chatId}, since a negative id is a group's or a channel's`
+    : peer?.is_bot === true
+      ? ` adds another bot, in the terminal, with /telegram:access bot ${chatId} @username`
+      : peer
+        ? ` allowlists a chat, in the terminal, with /telegram:access allow ${chatId}, and this person is reached once they have written to this bot in a private chat`
+        : ` allowlists a chat, in the terminal, with /telegram:access allow ${chatId} for a person, who is reached once they have written to this bot in a private chat, or /telegram:access bot ${chatId} @username for another bot`
+  return head + command + restart(pinned)
+}
+
+// A chat_id that did not come as text, whose text form the gate lets
+// through. The session's next call, with the id as text, passes, so it names
+// no command.
+export function asText(chatId: string): string {
+  return `chat ${chatId} is allowlisted, but chat_id did not come as text: pass it as the text "${chatId}"`
+}
+
+// What reaches an allowlisted chat Telegram cannot describe to this bot.
+export function unmetChat(chatId: string, pinned: boolean): string {
+  return `a person is reached once they write to this bot in a private chat, and another bot once its username is stored, which only the owner does, in the terminal, with /telegram:access bot ${chatId} @username${restart(pinned)}`
+}
+
+// A stored username that does not lead to the bot.
+export function storedUsernameFix(chatId: string, pinned: boolean): string {
+  return `only the owner stores the bot's own username, in the terminal, with /telegram:access bot ${chatId} @username, which replaces the one stored${restart(pinned)}`
+}
+
+// A groups entry the access skill's group add writes again with its flags:
+// requireMention absent, null or a boolean, and allowFrom absent, null or a
+// list of chat ids.
+function writable(entry: unknown): entry is { requireMention?: boolean | null; allowFrom?: string[] | null } {
+  if (!plainObject(entry)) return false
+  const { requireMention, allowFrom } = entry
+  if (requireMention != null && typeof requireMention !== 'boolean') return false
+  return allowFrom == null || (Array.isArray(allowFrom) && allowFrom.every(id => typeof id === 'string' && CHAT_ID.test(id)))
+}
+
+// A group Telegram moved to a new id, which the session learns only from
+// this. The command allowlists the new id with the owner's own entry for the
+// old one, since group add sets both of its settings from its flags alone,
+// and asks that the old id stay: a later send to it then still reaches
+// Telegram, whose answer names the new id. A new id the gate already lets
+// through needs no command.
+export function groupMoved(oldId: string, newId: string, access: { allowFrom?: unknown; groups?: unknown }, pinned: boolean): string {
+  const head = `Telegram moved group ${oldId} to chat ${newId}`
+  if (allowlisted(access, newId)) return `${head}, which is already allowlisted, so a new message to that group goes to chat ${newId}`
+  const lead = `${head}, where its messages now go: only the owner allowlists that chat, in the terminal,`
+  const keep = `; keep group ${oldId} on the allowlist, so a later send to it names chat ${newId}`
+  const groups = access.groups
+  if (plainObject(groups) && Object.hasOwn(groups, oldId)) {
+    const entry = groups[oldId]
+    if (!writable(entry)) {
+      return `${lead} by copying the entry of group ${oldId} in access.json to ${newId} by hand, since /telegram:access group add cannot write its settings${keep}${restart(pinned)}`
+    }
+    const flags = (entry.requireMention === false ? ' --no-mention' : '') + (entry.allowFrom?.length ? ` --allow ${entry.allowFrom.join(',')}` : '')
+    return `${lead} with /telegram:access group add ${newId}${flags}, which keeps the settings of group ${oldId}${keep}${restart(pinned)}`
+  }
+  // On allowFrom alone, as text or as a number: the gate lets a number
+  // through by ===, and the old id comes here as text.
+  if (listed(access.allowFrom, oldId) || listed(access.allowFrom, Number(oldId))) return `${lead} with /telegram:access allow ${newId}${keep}${restart(pinned)}`
+  // The old id left the allowlist since the gate let the call through.
+  return `${lead} with /telegram:access group add ${newId}${restart(pinned)}`
+}
+
+// A refusal Telegram answered with 400, read by its code, never its words.
+function badRequest(err: unknown): boolean {
+  return (err as { error_code?: unknown } | undefined)?.error_code === 400
+}
+
+// The failure of a lookup that could not tell a chat's kind.
+function couldNotTell(chatId: string, err: unknown): string {
+  return `could not tell whether chat ${chatId} is a bot: ${err instanceof Error ? err.message : err}`
 }
 
 // A failed Bot API call: its method, with Telegram's error code and
@@ -115,26 +223,34 @@ export function createConfirm(getChat: (chatId: string, signal?: AbortSignal) =>
 // refuses it for a bot the owner added with its username, the chat opened by
 // that username. access returns allowFrom and botUsernames as access.json
 // holds them at that moment. A signal given to the lookup goes to each of its
-// Telegram calls.
+// Telegram calls. pinned: access is read only at start, so a failure that
+// names an access command says the change waits for a restart.
 export function createBotLookup(opts: {
   getChatMember: (userId: string, signal?: AbortSignal) => Promise<Peer>
   getChat: (chatId: string, signal?: AbortSignal) => Promise<{ id: number | string }>
   access: () => { allowFrom: unknown; botUsernames: unknown }
   log: (line: string) => void
+  pinned?: boolean
 }): (userId: string, signal?: AbortSignal) => Promise<Peer> {
   const confirm = createConfirm(opts.getChat)
+  const pinned = opts.pinned === true
+  const fix = (userId: string) => `; ${storedUsernameFix(userId, pinned)}`
 
   // The username the owner stored for the bot, or else the refusal itself.
   function stored(userId: string, refused: unknown): string {
     // Flood control fails the reply as it is, retry figure included.
     if ((refused as { parameters?: { retry_after?: unknown } } | undefined)?.parameters?.retry_after !== undefined) throw refused
     if (!USER_ID.test(userId)) throw refused
+    // No username stored for the id: a 400 says Telegram cannot describe the
+    // chat to this bot, which a person's first message or the owner's stored
+    // username for a bot fixes; any other refusal goes on as it is.
+    const unmet = () => badRequest(refused) ? new PeerError(`${couldNotTell(userId, refused)}; ${unmetChat(userId, pinned)}`) : refused
     const { allowFrom, botUsernames } = opts.access()
-    if (!listed(allowFrom, userId)) throw refused
-    if (!plainObject(botUsernames) || !Object.hasOwn(botUsernames, userId)) throw refused
+    if (!listed(allowFrom, userId)) throw unmet()
+    if (!plainObject(botUsernames) || !Object.hasOwn(botUsernames, userId)) throw unmet()
     const name = botUsernames[userId]
     if (typeof name !== 'string' || !BOT_USERNAME.test(name)) {
-      throw new PeerError(`botUsernames entry for ${userId} is not a bot username`)
+      throw new PeerError(`botUsernames entry for ${userId} is not a bot username${fix(userId)}`)
     }
     return name
   }
@@ -151,9 +267,10 @@ export function createBotLookup(opts: {
     try {
       chat = await opts.getChat(`@${name}`, signal)
     } catch (err) {
-      throw new PeerError(`could not open chat ${userId} by @${name}: ${failure('getChat', err)}`)
+      // A 400 says the stored username leads to no chat Telegram opens.
+      throw new PeerError(`could not open chat ${userId} by @${name}: ${failure('getChat', err)}${badRequest(err) ? fix(userId) : ''}`)
     }
-    if (String(chat.id) !== userId) throw new PeerError(`@${name} is chat ${chat.id}, not ${userId}`)
+    if (String(chat.id) !== userId) throw new PeerError(`@${name} is chat ${chat.id}, not ${userId}${fix(userId)}`)
     opts.log(`opened chat ${userId} by @${name}`)
     let user: Peer
     try {
@@ -189,7 +306,7 @@ export function createPeers(lookup: (userId: string, signal?: AbortSignal) => Pr
       return peer(await lookup(chatId, signal))
     } catch (err) {
       if (err instanceof PeerError) throw err
-      throw new Error(`could not tell whether chat ${chatId} is a bot: ${err instanceof Error ? err.message : err}`)
+      throw new Error(couldNotTell(chatId, err))
     }
   }
 
@@ -246,6 +363,9 @@ export function createPeers(lookup: (userId: string, signal?: AbortSignal) => Pr
     botUsername(chatId) {
       const entry = known.get(chatId)
       return entry?.is_bot === true ? entry.username : undefined
+    },
+    kept(chatId) {
+      return known.get(chatId)
     },
     async target(chatId) {
       const p = await peerOf(chatId)

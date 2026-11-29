@@ -1,13 +1,24 @@
 #!/usr/bin/env bun
 // The live check: every rule for plain texts and captions that the tests'
-// stand-in for Telegram (fixtures/telegram-preload.ts) keeps, run against
-// Telegram itself and against the stand-in, naming each case where the two
-// differ. The stand-in keeps a text and a caption by the plugin's own rule in
-// bots.ts, so a case that differs in what is kept is a place where the
-// plugin's rule and Telegram part. Rich messages, whose answers the stand-in
-// also shapes, are not covered.
+// stand-in for Telegram (fixtures/telegram-preload.ts) keeps, and its photo
+// rules, run against Telegram itself and against the stand-in, naming each
+// case where the two differ. The stand-in keeps a text and a caption by the
+// plugin's own rule in bots.ts, so a case that differs in what is kept is a
+// place where the plugin's rule and Telegram part. It refuses a photo over
+// PHOTO_MAX_BYTES (photo.ts), and an upload of no bytes, in Telegram's words:
+// the photo cases send a photo Telegram must take, photos at that bound and a
+// byte over it, a .webp photo beside a PNG of the same pixels, and an empty
+// document, each refusal kept with its code. Rich messages, whose answers the
+// stand-in also shapes, are not covered.
 //
 //   TELEGRAM_LIVE_CHECK_TOKEN=<bot token> bun live-check.ts --chat <chat id> [--pace <ms>]
+//   TELEGRAM_LIVE_CHECK_TOKEN=<bot token> bun live-check.ts --chat <chat id> [--pace <ms>] --photo-edge
+//
+// With --photo-edge it runs no case and no stand-in: it searches for the size
+// Telegram takes as a photo whose next byte it refuses, which sets
+// PHOTO_MAX_BYTES, up to the plugin's own 50MB cap (photoEdge, below). It
+// exits 0 when it prints that size, and 2 when it settles nothing or refuses
+// its arguments, always saying why.
 //
 // The token comes only from TELEGRAM_LIVE_CHECK_TOKEN and the chat only from
 // --chat, both named by the person running it: without either it refuses
@@ -29,18 +40,24 @@
 import { Bot, InputFile } from 'grammy'
 import { spawnSync } from 'child_process'
 import { join } from 'path'
+import { crc32, deflateSync } from 'zlib'
 import { botTextPieces, telegramClean, telegramTrim } from './bots.ts'
+import { PHOTO_MAX_BYTES } from './photo.ts'
 
-type Method = 'sendMessage' | 'sendDocument' | 'sendMediaGroup' | 'editMessageText' | 'editMessageCaption'
+type Method = 'sendMessage' | 'sendPhoto' | 'sendDocument' | 'sendMediaGroup' | 'editMessageText' | 'editMessageCaption'
 // A case sends its value as a text, a document's caption or the first
 // caption of an album of two documents, or edits a message to it: a text
 // edit edits a text message, or a document with `on: 'file'`; a caption edit
-// edits a captioned document, or a text message with `on: 'text'`.
-export type Case = { name: string; method: Method; value: string; on?: 'text' | 'file' }
+// edits a captioned document, or a text message with `on: 'text'`. A photo
+// case sends its picture (pictureOf) as a photo, and `empty` sends a document
+// of no bytes, each with no value.
+export type Case = { name: string; method: Method; value: string; on?: 'text' | 'file'; empty?: true }
 // What Telegram, or the stand-in, answered a case's call: a refusal and its
-// description, or the text, the caption or each album member's caption it
-// kept (null for none), or, for a text edit, that it took the edit.
-export type Seen = { refused: string } | { text: string | null } | { caption: string | null } | { captions: (string | null)[] } | { edited: true }
+// description, its code kept for a photo case and an empty document, or the
+// text, the caption or each album member's caption it kept (null for none),
+// or, for a photo case, whether its answer holds a photo, or, for a text
+// edit, that it took the edit.
+export type Seen = { refused: string; code?: number } | { photo: boolean } | { text: string | null } | { caption: string | null } | { captions: (string | null)[] } | { edited: true }
 
 const text = (name: string, value: string): Case => ({ name, method: 'sendMessage', value })
 const caption = (name: string, value: string): Case => ({ name, method: 'sendDocument', value })
@@ -169,7 +186,128 @@ export const CASES: Case[] = [
   captionEdit('caption-edit-tabs-cr-only', ' \t\r '),
   ...['nbsp', 'u200b', 'u0333', 'u2009', 'u200c', 'u202f', 'ufeff', 'u2060', 'ue0080', 'u0085-u009f', 'u200b-tab-u200b'].map(name =>
     captionEdit(`caption-edit-only-${name}`, ALONE.find(([n]) => n === name)![1])),
+  // The photo cases and the empty document come last, so a run that stops
+  // partway reaches them last. photo-control is a picture Telegram must take
+  // as a photo, or the run settles nothing about size; the two edge cases,
+  // at PHOTO_MAX_BYTES and a byte over it, differ only in that byte, so a
+  // refusal of one and not the other is a refusal of its size; photo-webp
+  // and photo-webp-png hold the same pixels, so a refusal of the WebP alone
+  // is a refusal of its format. Telegram refuses an upload of no bytes
+  // however it is sent, which the plugin's refusal of an empty file before
+  // any send rests on.
+  ...['photo-control', 'photo-at-bound', 'photo-over-bound', 'photo-webp', 'photo-webp-png'].map((name): Case => ({ name, method: 'sendPhoto', value: '' })),
+  { name: 'document-empty', method: 'sendDocument', value: '', empty: true },
 ]
+
+// The photo cases' pictures. Every size case is a PNG of one width and
+// height, 4096 by 4096 RGBA, inside every published limit (width plus height
+// 8192, ratio 1): its first rows hold noise from a fixed seed and the rest
+// are blank, compressed with zlib at level 6, the builder setting the noise
+// rows from the size it measures, and a text chunk of tens of kilobytes at
+// most makes up its last bytes. Its bytes are pixels any decoder must read,
+// never a long chunk a decoder may skip. 4096 by 4096 RGBA holds up to 67 MB,
+// past the plugin's own 50MB cap, so the edge search can rise as far as any
+// file the plugin sends. The seed makes every build of a size the same bytes,
+// in the stand-in's process and in Telegram's run alike.
+export const SIDE = 4096
+const ROW = SIDE * 4 + 1
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+const TEXT_KEY = Buffer.from('Comment\0', 'latin1')
+// The most bytes the text chunk's text takes.
+export const TEXT_MAX = 40_000
+function pngChunk(type: string, data: Uint8Array): Buffer {
+  const out = Buffer.alloc(12 + data.length)
+  out.writeUInt32BE(data.length, 0)
+  out.write(type, 4, 'latin1')
+  out.set(data, 8)
+  out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)) >>> 0, 8 + data.length)
+  return out
+}
+function header(width: number, height: number): Buffer {
+  const data = Buffer.alloc(13)
+  data.writeUInt32BE(width, 0)
+  data.writeUInt32BE(height, 4)
+  data[8] = 8 // bits per sample
+  data[9] = 6 // RGBA
+  return pngChunk('IHDR', data)
+}
+// The pixels of a size case with this many noise rows, as an IDAT chunk.
+function noiseImage(rows: number): Buffer {
+  const raw = Buffer.alloc(ROW * SIDE)
+  let s = 0x2545f491
+  for (let r = 0; r < rows; r++) {
+    for (let at = r * ROW + 1; at < (r + 1) * ROW; at += 4) {
+      s ^= s << 13; s ^= s >>> 17; s ^= s << 5
+      raw.writeInt32LE(s | 0, at)
+    }
+  }
+  return pngChunk('IDAT', deflateSync(raw, { level: 6 }))
+}
+// The bytes of a size case around its pixels: signature, header, text chunk
+// head and end.
+const AROUND = PNG_SIGNATURE.length + 25 + 12 + TEXT_KEY.length + 12
+// The compressed pixels of a size case of total bytes, whose text chunk then
+// takes 0 to TEXT_MAX bytes of text.
+function imageFor(total: number): Buffer {
+  let rows = Math.max(0, Math.floor((total - AROUND - 80_000) / ROW))
+  for (let tries = 0; tries < 40; tries++) {
+    const image = noiseImage(rows)
+    const room = total - AROUND - image.length
+    if (room >= 0 && room <= TEXT_MAX) return image
+    const next = room < 0 ? rows - Math.ceil(-room / (ROW - 100)) : rows + Math.floor((room - TEXT_MAX / 4) / (ROW + 100))
+    if (next < 0 || next > SIDE || next === rows) break
+    rows = next
+  }
+  throw new Error(`live-check: no ${SIDE} by ${SIDE} picture comes to ${total} bytes`)
+}
+const sized = (image: Buffer, total: number) => Buffer.concat([PNG_SIGNATURE, header(SIDE, SIDE), image,
+  pngChunk('tEXt', Buffer.concat([TEXT_KEY, Buffer.alloc(total - AROUND - image.length, 0x78)])), pngChunk('IEND', new Uint8Array(0))])
+// A size case of exactly total bytes.
+export function sizePng(total: number): Buffer {
+  return sized(imageFor(total), total)
+}
+// The edge pair: cases of total and total + 1 bytes from one compressed
+// image, differing only in one byte of the text chunk.
+export function sizePair(total: number): [Buffer, Buffer] {
+  const image = imageFor(total)
+  return [sized(image, total), sized(image, total + 1)]
+}
+// A PNG of 64 by 64 pixels of one colour: photo-webp's twin.
+export function webpTwin(): Buffer {
+  const raw = Buffer.alloc((64 * 4 + 1) * 64)
+  for (let r = 0; r < 64; r++) for (let x = 0; x < 64; x++) raw.set([0x2a, 0x7f, 0xd4, 0xff], r * (64 * 4 + 1) + 1 + x * 4)
+  return Buffer.concat([PNG_SIGNATURE, header(64, 64), pngChunk('IDAT', deflateSync(raw, { level: 6 })), pngChunk('IEND', new Uint8Array(0))])
+}
+// photo-webp's picture: the twin made once by libwebp's own encoder
+// (`cwebp -lossless`, libwebp 1.5.0), its 44 bytes as the encoder wrote them,
+// which libwebp's decoder, dwebp, reads back to the twin's pixels. Node has no
+// WebP encoder, so the bytes are kept here as they are, never rebuilt.
+export const WEBP_BYTES = Uint8Array.of(
+  0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, // RIFF, 36 bytes after these 8, WEBP
+  0x56, 0x50, 0x38, 0x4c, 0x17, 0x00, 0x00, 0x00, 0x2f, // a VP8L chunk of 23 bytes, from its signature byte
+  0x3f, 0xc0, 0x0f, 0x00, 0x07, 0xd0, 0xbf, 0xaa, 0x94, 0xba, 0xff, 0x01,
+  0x20, 0x21, 0xfc, 0x7f, 0xaf, 0x45, 0xf4, 0x3f, 0xf5, 0x03, 0x00) // the last byte pads the chunk to an even length
+export const CONTROL_BYTES = 1_000_000
+// The picture each photo case sends, under a name with its own extension,
+// since the plugin uploads a file under its own name and Telegram reads its
+// extension; each built once per process, the edge pair from one image.
+const pictures = new Map<string, Buffer>()
+// The bytes of the picture a photo case sends.
+export function pictureBytes(name: string): Buffer {
+  if (!pictures.has(name)) {
+    if (name === 'photo-control') pictures.set(name, sizePng(CONTROL_BYTES))
+    else if (name === 'photo-at-bound' || name === 'photo-over-bound') {
+      const [at, over] = sizePair(PHOTO_MAX_BYTES)
+      pictures.set('photo-at-bound', at).set('photo-over-bound', over)
+    } else if (name === 'photo-webp') pictures.set(name, Buffer.from(WEBP_BYTES))
+    else if (name === 'photo-webp-png') pictures.set(name, webpTwin())
+    else throw new Error(`live-check: no picture for ${name}`)
+  }
+  return pictures.get(name)!
+}
+export function pictureOf(name: string): InputFile {
+  return new InputFile(pictureBytes(name), name === 'photo-webp' ? 'live-check-photo.webp' : 'live-check.png')
+}
 
 // The text or caption of the message an edit case edits, which no case's
 // value is kept as, so no edit answers "message is not modified".
@@ -197,26 +335,23 @@ export type Outcome = { cases: { name: string; seen: Seen }[]; stopped?: string;
 
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
-// Runs each case in turn, and deletes each message Telegram took once its
-// case is read. A run that stops partway, on a call that got no clean answer
-// or a message an edit case could not send, deletes every message
-// still undeleted before it returns. The outcome names each message it could
-// not delete.
-export async function runCases(run: Run): Promise<Outcome> {
-  // The method of the call whose failure stopped the run, if one did.
-  let thrownBy: string | undefined
-  const ask = async (method: string, payload: Record<string, unknown>): Promise<{ ok: true; result: any } | { ok: false; description: string }> => {
-    thrownBy = undefined
+type Asked = { ok: true; result: any } | { ok: false; description: string; code: number }
+// The calls of a run: each goes run.pace milliseconds after the last, and a
+// 429 waits out its retry_after and sends the call again. A failed connection
+// or a 5xx is no answer about the case: Telegram may have taken the call, so
+// it is thrown, and thrownBy names its method.
+function asker(run: Pick<Run, 'raw' | 'pace' | 'note'>) {
+  const state: { thrownBy?: string } = {}
+  const ask = async (method: string, payload: Record<string, unknown>): Promise<Asked> => {
+    state.thrownBy = undefined
     for (;;) {
       await pause(run.pace)
       try {
         return { ok: true, result: await run.raw(method, payload) }
       } catch (err) {
         const e = err as { error_code?: number; description?: string; parameters?: { retry_after?: number } }
-        // A failed connection or a 5xx is no answer about the case: Telegram may
-        // have taken the call, so the run stops on it.
         if (typeof e?.error_code !== 'number' || typeof e.description !== 'string' || e.error_code >= 500) {
-          thrownBy = method
+          state.thrownBy = method
           throw err
         }
         const wait = e.parameters?.retry_after
@@ -225,10 +360,22 @@ export async function runCases(run: Run): Promise<Outcome> {
           await pause(wait * 1000)
           continue
         }
-        return { ok: false, description: e.description }
+        return { ok: false, description: e.description, code: e.error_code }
       }
     }
   }
+  return { ask, state }
+}
+
+// Runs each case in turn, and deletes each message Telegram took once its
+// case is read. A run that stops partway, on a call that got no clean answer
+// or a message an edit case could not send, deletes every message
+// still undeleted before it returns. The outcome names each message it could
+// not delete.
+export async function runCases(run: Run): Promise<Outcome> {
+  // The method of the call whose failure stopped the run, if one did, in
+  // state.thrownBy.
+  const { ask, state } = asker(run)
   const taken = new Set<number>()
   const took = (result: any) => {
     for (const m of Array.isArray(result) ? result : [result]) if (typeof m?.message_id === 'number') taken.add(m.message_id)
@@ -255,18 +402,23 @@ export async function runCases(run: Run): Promise<Outcome> {
         took(base.result)
         target = (base.result as { message_id: number }).message_id
       }
-      const a = c.method === 'sendMessage' ? await ask(c.method, { chat_id: run.sendTo, text: c.value, disable_notification: true })
+      const a = c.method === 'sendPhoto' ? await ask(c.method, { chat_id: run.sendTo, photo: pictureOf(c.name), disable_notification: true })
+        : c.empty ? await ask(c.method, { chat_id: run.sendTo, document: new InputFile(new Uint8Array(0), 'live-check.txt'), disable_notification: true })
+        : c.method === 'sendMessage' ? await ask(c.method, { chat_id: run.sendTo, text: c.value, disable_notification: true })
         : c.method === 'sendDocument' ? await ask(c.method, { chat_id: run.sendTo, document: file(), caption: c.value, disable_notification: true })
         : c.method === 'sendMediaGroup' ? await ask(c.method, { chat_id: run.sendTo, disable_notification: true, media: [
             { type: 'document', media: file(), caption: c.value }, { type: 'document', media: file() }] })
         : c.method === 'editMessageText' ? await ask(c.method, { chat_id: run.editIn, message_id: target, text: c.value })
         : await ask(c.method, { chat_id: run.editIn, message_id: target, caption: c.value })
       let seen: Seen
-      if (!a.ok) seen = { refused: a.description }
+      // Only a photo case and the empty document keep a refusal's code, so no
+      // saved answer of another case changes.
+      if (!a.ok) seen = c.method === 'sendPhoto' || c.empty ? { refused: a.description, code: a.code } : { refused: a.description }
       else {
         if (c.method.startsWith('send')) took(a.result)
         const r = a.result
-        seen = c.method === 'sendMessage' ? { text: r.text ?? null }
+        seen = c.method === 'sendPhoto' ? { photo: Array.isArray(r.photo) }
+          : c.method === 'sendMessage' ? { text: r.text ?? null }
           : c.method === 'sendMediaGroup' ? { captions: (r as any[]).map(m => m.caption ?? null) }
           : c.method === 'editMessageText' || r === true ? { edited: true }
           : { caption: r.caption ?? null }
@@ -277,7 +429,7 @@ export async function runCases(run: Run): Promise<Outcome> {
     }
     return { cases, undeleted }
   } catch (err) {
-    const maybeLeft = thrownBy?.startsWith('send') ? thrownBy : undefined
+    const maybeLeft = state.thrownBy?.startsWith('send') ? state.thrownBy : undefined
     return { cases, stopped: err instanceof Error ? err.message : String(err), ...(maybeLeft ? { maybeLeft } : {}), undeleted }
   } finally {
     await remove()
@@ -308,11 +460,117 @@ export function quote(s: string): string {
   return `"${out}"`
 }
 export function show(seen: Seen): string {
-  if ('refused' in seen) return `refused: ${seen.refused}`
+  if ('refused' in seen) return seen.code !== undefined ? `refused ${seen.code}: ${seen.refused}` : `refused: ${seen.refused}`
+  if ('photo' in seen) return seen.photo ? 'photo' : 'no photo'
   if ('text' in seen) return seen.text === null ? 'no text' : `text ${quote(seen.text)}`
   if ('caption' in seen) return seen.caption === null ? 'no caption' : `caption ${quote(seen.caption)}`
   if ('captions' in seen) return `captions [${seen.captions.map(c => c === null ? 'none' : quote(c)).join(', ')}]`
   return 'edited'
+}
+
+// The plugin's own cap on a file it sends, 50MB (MAX_ATTACHMENT_BYTES in
+// server.ts): the edge search sends nothing larger.
+export const PLUGIN_CAP = 50 * 1024 * 1024
+export type EdgeRun = Pick<Run, 'raw' | 'sendTo' | 'editIn' | 'pace'> & {
+  // Its progress and its result, and why it settles nothing.
+  say: (line: string) => void
+  warn: (line: string) => void
+  // The size cases, sizePng and sizePair unless a test gives its own.
+  build?: (size: number) => Uint8Array
+  pair?: (size: number) => [Uint8Array, Uint8Array]
+}
+class Unsettled extends Error {}
+// The edge search: the size Telegram takes as a photo whose next byte it
+// refuses, which sets PHOTO_MAX_BYTES (photo.ts). It sends photo-control's
+// size first, and settles nothing unless Telegram takes it as a photo. It then
+// sends 10,000,000 and 10,485,761 bytes, the strict reading of "10 MB" and a
+// byte past TDLib's constant. While the smaller is refused, it becomes the
+// larger and a new smaller sits halfway down to the control's size; while the
+// larger is taken, it becomes the smaller and a new larger sits twice as far
+// above it, up to the plugin's own cap, where a taken case is sent once more
+// and, taken again, is the bound. Short of the cap, it halves the gap until a
+// taken case and a refused case sit one byte apart, builds those two from one
+// compressed image and sends them once more: when they answer as before, it
+// prints the size taken as the bound with the refusal's code and words. Each
+// case goes silently and each message Telegram took is deleted once read. It
+// settles nothing, naming why, on a 5xx or a failed connection, a take whose
+// answer holds no photo (once its message is deleted), a message it could not
+// delete, or a case answering otherwise on its second send. It returns the
+// exit: 0 with a bound printed, 2 when it settles nothing.
+export async function photoEdge(run: EdgeRun): Promise<number> {
+  const { ask } = asker({ raw: run.raw, pace: run.pace, note: run.say })
+  const build = run.build ?? sizePng
+  const pairOf = run.pair ?? sizePair
+  type Answer = { taken: true } | { taken: false; refusal: string }
+  const shown = (a: Answer) => a.taken ? 'photo' : `refused ${a.refusal}`
+  const send = async (size: number, bytes: Uint8Array): Promise<Answer> => {
+    let a: Asked
+    try {
+      a = await ask('sendPhoto', { chat_id: run.sendTo, photo: new InputFile(bytes, 'live-check.png'), disable_notification: true })
+    } catch (err) {
+      throw new Unsettled(`the photo of ${size} bytes got no clean answer (${err instanceof Error ? err.message : err}), so Telegram may have taken it: one silent message it cannot name may be left in the chat; delete it by hand`)
+    }
+    if (!a.ok) {
+      const answer: Answer = { taken: false, refusal: `${a.code}: ${a.description}` }
+      run.say(`photo-edge: ${size} bytes: ${shown(answer)}`)
+      return answer
+    }
+    const id = a.result?.message_id
+    let gone = false
+    try { gone = typeof id === 'number' && (await ask('deleteMessage', { chat_id: run.editIn, message_id: id })).ok } catch {}
+    if (!gone) throw new Unsettled(`the message ${id} Telegram took for ${size} bytes could not be deleted; delete it by hand`)
+    if (!Array.isArray(a.result.photo)) {
+      const holds = ['document', 'animation', 'sticker', 'video', 'text'].find(k => a.result[k] !== undefined) ?? 'no kind it reads'
+      throw new Unsettled(`Telegram took ${size} bytes with no photo in its answer, its message holding ${holds === 'no kind it reads' ? holds : `a ${holds}`}, so the answer cannot be read as the size`)
+    }
+    run.say(`photo-edge: ${size} bytes: photo`)
+    return { taken: true }
+  }
+  try {
+    if (!(await send(CONTROL_BYTES, build(CONTROL_BYTES))).taken) {
+      throw new Unsettled(`Telegram did not take the control of ${CONTROL_BYTES} bytes as a photo`)
+    }
+    let lo = 10_000_000, hi = 10_485_761
+    let loAnswer = await send(lo, build(lo))
+    let hiAnswer = await send(hi, build(hi))
+    while (!loAnswer.taken) {
+      if (lo <= CONTROL_BYTES) throw new Unsettled(`Telegram refused the control's size of ${CONTROL_BYTES} bytes, which it took at first`)
+      hi = lo
+      hiAnswer = loAnswer
+      lo = Math.floor((lo + CONTROL_BYTES) / 2)
+      loAnswer = await send(lo, build(lo))
+    }
+    while (hiAnswer.taken) {
+      if (hi >= PLUGIN_CAP) {
+        const again = await send(PLUGIN_CAP, build(PLUGIN_CAP))
+        if (!again.taken) throw new Unsettled(`the case at the plugin's own cap, ${PLUGIN_CAP} bytes, taken as a photo at first, was ${shown(again)} on its second send`)
+        run.say(`photo-edge: the bound is ${PLUGIN_CAP} bytes, the plugin's own cap: Telegram took it as a photo twice, and the plugin sends no larger file`)
+        return 0
+      }
+      const gap = hi - lo
+      lo = hi
+      hi = Math.min(hi + 2 * gap, PLUGIN_CAP)
+      hiAnswer = await send(hi, build(hi))
+    }
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2)
+      const answer = await send(mid, build(mid))
+      if (answer.taken) lo = mid
+      else hi = mid
+    }
+    const [atBytes, overBytes] = pairOf(lo)
+    const at = await send(lo, atBytes)
+    const over = await send(lo + 1, overBytes)
+    if (!at.taken || over.taken) {
+      throw new Unsettled(`the final pair answered otherwise on its second send: ${lo} bytes ${shown(at)}, ${lo + 1} bytes ${shown(over)}`)
+    }
+    run.say(`photo-edge: the bound is ${lo} bytes: Telegram takes ${lo} bytes as a photo and refuses ${lo + 1} bytes, ${shown(over)}`)
+    return 0
+  } catch (err) {
+    if (!(err instanceof Unsettled)) throw err
+    run.warn(`live-check: the photo edge search settles nothing: ${err.message}`)
+    return 2
+  }
 }
 
 // Every part of a token a line could hold: the whole, the bot's id before
@@ -322,7 +580,7 @@ function masker(token: string): (line: string) => string {
   return line => parts.reduce((l, p) => l.split(p).join('<token>'), line)
 }
 
-const USAGE = 'usage: TELEGRAM_LIVE_CHECK_TOKEN=<bot token> bun live-check.ts --chat <chat id> [--pace <ms>]'
+const USAGE = 'usage: TELEGRAM_LIVE_CHECK_TOKEN=<bot token> bun live-check.ts --chat <chat id> [--pace <ms>] [--photo-edge]'
 
 async function main(): Promise<number> {
   const token = process.env.TELEGRAM_LIVE_CHECK_TOKEN ?? ''
@@ -333,7 +591,10 @@ async function main(): Promise<number> {
   const args = process.argv.slice(2)
   let chat: string | undefined
   let pace = 1000
+  // --photo-edge is a bare flag; every other option takes a value.
+  let edge = false
   for (let i = 0; i < args.length; i += 2) {
+    if (args[i] === '--photo-edge') { edge = true; i--; continue }
     const [flag, value] = [args[i], args[i + 1]]
     if (flag === '--chat' && value !== undefined && /^(-?\d+|@\w+)$/.test(value)) chat = value
     else if (flag === '--pace' && value !== undefined && /^\d+$/.test(value)) pace = Number(value)
@@ -341,6 +602,12 @@ async function main(): Promise<number> {
   }
   if (!token) { warn(`live-check: no token: set TELEGRAM_LIVE_CHECK_TOKEN to the bot's token; nothing was sent\n${USAGE}`); return 2 }
   if (!chat) { warn(`live-check: no chat: name it with --chat; nothing was sent\n${USAGE}`); return 2 }
+  // The edge search compares nothing, so it runs no stand-in.
+  if (edge) {
+    const bot = new Bot(token)
+    const target = /^-?\d+$/.test(chat) ? Number(chat) : chat
+    return photoEdge({ raw: (method, payload) => (bot.api.raw as any)[method](payload), sendTo: target, editIn: target, pace, say, warn })
+  }
 
   // The stand-in's run, in a process of its own whose environment holds
   // nothing of this one's but where programs and the temp folder are.

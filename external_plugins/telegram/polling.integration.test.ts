@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { spawn } from 'child_process'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
 import { join } from 'path'
-import { asSeconds, calls, children, cleanup, CONFLICT, conflicts, deliver, driveClock, pollGaps, start, state, until, wait } from './fixtures/harness.ts'
+import { asSeconds, calls, children, cleanup, CONFLICT, conflicts, deliver, driveClock, inTexts, pollGaps, start, state, until, wait } from './fixtures/harness.ts'
 import fixture from './fixtures/channel-argv.json'
 import { AGENT_TICK_MS, appendAgentEvent, agentEventFile, CHAT_GAP_MS } from './agents.ts'
 import { appendPermit, permitDetail, permitFile, permitText, type PermitEvent } from './permit.ts'
@@ -316,6 +317,8 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     const unknown = await reply('9', 'to an undescribed chat')
     expect(unknown.isError).toBe(true)
     expect(unknown.content[0].text).toContain('could not tell whether chat 9 is a bot')
+    // Telegram's 400 names what reaches the chat, a stored username among it.
+    expect(unknown.content[0].text).toContain('/telegram:access bot 9 @username')
     expect(sendsOf('by name')).toEqual([])
     expect(sendsOf('to an undescribed chat')).toEqual([])
 
@@ -516,9 +519,10 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await channel.ready()
     await until(() => channel.inbound().some(n => n.content === 'sentinel'), 6000)
     const ts = new Date((now + 5) * 1000).toISOString()
-    const base = { chat_id: '1', edited: 'true', user: 'owner', user_id: '1', ts }
+    // Each holds words, so each tag also names its file (see inbound-text.ts).
+    const base = { chat_id: '1', edited: 'true', user: 'owner', user_id: '1', ts, text_path: inTexts(dir) }
     expect(channel.inbound()).toEqual([
-      { content: 'deploy to staging', meta: { chat_id: '1', message_id: '10', user: 'owner', user_id: '1', ts: new Date(now * 1000).toISOString() } },
+      { content: 'deploy to staging', meta: { chat_id: '1', message_id: '10', user: 'owner', user_id: '1', ts: new Date(now * 1000).toISOString(), text_path: inTexts(dir) } },
       { content: 'deploy to prod', meta: { ...base, message_id: '10' } },
       expect.objectContaining({ content: 'the left one' }),
       { content: 'the right one', meta: { ...base, message_id: '11', attachment_kind: 'photo' } },
@@ -528,6 +532,7 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
       { content: 'yes abcde', meta: { ...base, message_id: '14' } },
       expect.objectContaining({ content: 'sentinel' }),
     ])
+    for (const n of channel.inbound()) expect(readFileSync(n.meta.text_path!, 'utf8')).toBe(n.content)
     expect(channel.notifications.some(n => n.method === 'notifications/claude/channel/permission')).toBe(false)
     expect(calls(dir).some(c => c.method === 'sendMessage')).toBe(false)
     await channel.close()
@@ -1013,6 +1018,21 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
   }
   const SENDS = ['sendMessage', 'sendPhoto', 'sendDocument', 'sendRichMessage', 'sendMediaGroup']
   const sends = (dir: string) => calls(dir).filter(c => SENDS.includes(c.method))
+  // The words an access failure adds (bots.ts): the command that fixes a
+  // refused chat, what reaches a chat Telegram cannot describe, the fix of a
+  // stored username, and the restart on a server whose access is pinned at
+  // start, as this harness pins it unless a test sets it live.
+  const RESTART = '; this server reads access.json only at its start (TELEGRAM_ACCESS_MODE=static), so a change reaches it once the session restarts'
+  const BOTH = (id: string) => `chat ${id} is not allowlisted: only the owner allowlists a chat, in the terminal, with /telegram:access allow ${id} for a person, who is reached once they have written to this bot in a private chat, or /telegram:access bot ${id} @username for another bot`
+  const ONE_BOT = (id: string) => `chat ${id} is not allowlisted: only the owner adds another bot, in the terminal, with /telegram:access bot ${id} @username`
+  const ONE_PERSON = (id: string) => `chat ${id} is not allowlisted: only the owner allowlists a chat, in the terminal, with /telegram:access allow ${id}, and this person is reached once they have written to this bot in a private chat`
+  const GROUP_ADD = (id: string) => `chat ${id} is not allowlisted: only the owner allowlists a chat, in the terminal, with /telegram:access group add ${id}, since a negative id is a group's or a channel's`
+  const UNMET = (id: string) => `; a person is reached once they write to this bot in a private chat, and another bot once its username is stored, which only the owner does, in the terminal, with /telegram:access bot ${id} @username`
+  const FIX = (id: string) => `; only the owner stores the bot's own username, in the terminal, with /telegram:access bot ${id} @username, which replaces the one stored`
+  // A chat_id that is not numeric: the given text holds no id, so <id> stays.
+  const NOT_NUMERIC = (id: string) => `chat ${id} is not allowlisted: chat ids are numeric, and only the owner adds another bot, in the terminal, with /telegram:access bot <id> @username`
+  // The three outbound tools, each called on one chat.
+  const toolArgs = (chat_id: string) => ({ reply: { chat_id, text: 'x' }, react: { chat_id, message_id: '7', emoji: '👍' }, edit_message: { chat_id, message_id: '7', text: 'x' } })
   const command = (from: { id: number }, message_id: number, name: string) => ({ message: {
     message_id, date: Math.floor(Date.now() / 1000), from, chat: { id: from.id, type: 'private' }, text: `/${name}`,
     entities: [{ type: 'bot_command', offset: 0, length: name.length + 1 }],
@@ -1084,16 +1104,19 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     for (const id of ['7031', '7032', '7033', '7034', '7035', '7036', '7037', '7038', '7041']) {
       errors[id] = failure(await toolCall(sender, 'reply', { chat_id: id, text: `to ${id}` }))
     }
+    // A failure the owner fixes with an access command names it, with the
+    // restart this pinned server needs; flood control and Telegram's own
+    // answers about a username that leads back to the id name none.
     expect(errors).toEqual({
-      7031: `reply failed: ${at('taken_name_bot')} is chat 7039, not 7031`,
-      7032: `reply failed: could not open chat 7032 by ${at('nobody_holds_bot')}: getChat failed (400: Bad Request: chat not found)`,
+      7031: `reply failed: ${at('taken_name_bot')} is chat 7039, not 7031${FIX('7031')}${RESTART}`,
+      7032: `reply failed: could not open chat 7032 by ${at('nobody_holds_bot')}: getChat failed (400: Bad Request: chat not found)${FIX('7032')}${RESTART}`,
       7033: `reply failed: chat 7033 opened by ${at('thirty_three_bot')}, but getChatMember failed (400: Bad Request: chat not found)`,
       7034: `reply failed: chat 7034 is not a bot, so nothing goes to ${at('thirty_four_bot')}`,
-      7035: 'reply failed: botUsernames entry for 7035 is not a bot username',
-      7036: 'reply failed: botUsernames entry for 7036 is not a bot username',
+      7035: `reply failed: botUsernames entry for 7035 is not a bot username${FIX('7035')}${RESTART}`,
+      7036: `reply failed: botUsernames entry for 7036 is not a bot username${FIX('7036')}${RESTART}`,
       7037: "reply failed: could not tell whether chat 7037 is a bot: Call to 'getChatMember' failed! (429: Too Many Requests: retry after 7)",
-      7038: "reply failed: could not tell whether chat 7038 is a bot: Call to 'getChatMember' failed! (400: Bad Request: chat not found)",
-      7041: "reply failed: could not tell whether chat 7041 is a bot: Call to 'getChatMember' failed! (400: Bad Request: chat not found)",
+      7038: `reply failed: could not tell whether chat 7038 is a bot: Call to 'getChatMember' failed! (400: Bad Request: chat not found)${UNMET('7038')}${RESTART}`,
+      7041: `reply failed: could not tell whether chat 7041 is a bot: Call to 'getChatMember' failed! (400: Bad Request: chat not found)${UNMET('7041')}${RESTART}`,
     })
     expect(sends(dir)).toEqual([])
     // getChat only for the entries that pass the filter, after a refusal that was no flood control.
@@ -1279,6 +1302,19 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await t.sender.close()
   }, 15000)
 
+  test('to a bot, a lone image goes as a document with Telegram\'s content type detection as it was, and an empty file is refused naming it, before any call', async () => {
+    const t = await toPeerBot()
+    expect((await t.reply({ text: 'the chart', files: [t.file('chart.png')] })).isError).not.toBe(true)
+    expect(sends(t.dir).map(c => [c.method, c.payload.document, c.payload.disable_content_type_detection])).toEqual([['sendDocument', 'file:chart.png', undefined]])
+    const empty = t.file('empty.txt')
+    writeFileSync(empty, '')
+    const before = calls(t.dir).length
+    expect(failure(await t.reply({ text: 'an empty file', files: [empty] }))).toBe(`reply failed: file is empty: ${empty}`)
+    await wait(500)
+    expect(calls(t.dir).length).toBe(before)
+    await t.sender.close()
+  }, 15000)
+
   test('to a bot, a photo goes as a document, and a text empty once trimmed sends no text message, while an empty text alone is still refused', async () => {
     const t = await toPeerBot()
     for (const text of ['', ' \n ']) {
@@ -1357,6 +1393,14 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     expect(sent.map(s => s.length)).toEqual([3000, 3500])
     expect(sent.join('\n')).toBe(text)
     for (const s of sent) expect(telegramTrim(s)).toBe(s)
+    await t.sender.close()
+  }, 15000)
+
+  test('to a bot, one photo and neither text nor text_files go as one document with no caption, and no text message', async () => {
+    const t = await toPeerBot()
+    const result = await t.reply({ files: [t.file('chart.png')] })
+    expect(result.content[0].text).toBe(sentAs(sends(t.dir), ['file']))
+    expect(sends(t.dir).map(c => [c.method, c.payload.chat_id, c.payload.document, c.payload.caption])).toEqual([['sendDocument', t.to, 'file:chart.png', undefined]])
     await t.sender.close()
   }, 15000)
 
@@ -1651,7 +1695,7 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await channel.close()
   }, 20000)
 
-  test('a chat id that is not numeric is refused before any call, constructor included, and a numeric one not allowlisted says only the owner allowlists it', async () => {
+  test('a chat id that is not numeric is refused before any call, constructor included, and a numeric one not allowlisted names the command that adds it', async () => {
     const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: { '-100': { requireMention: true, allowFrom: [] } }, botUsernames: { '7050': 'fifty_peer_bot' } })
     const sender = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_TEST_USERS: JSON.stringify({ 7050: peerBot(7050, 'fifty_peer_bot') }) })
     await sender.ready()
@@ -1659,13 +1703,34 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     for (const id of [at('fifty_peer_bot'), 'fifty_peer_bot', 'constructor', 'toString', '__proto__', 'hasOwnProperty', '0', '01', '-0100', '1.0', '']) {
       for (const [name, a] of Object.entries(args(id))) {
         expect(failure(await toolCall(sender, name, a))).toBe(
-          `${name} failed: chat ${id} is not allowlisted: chat ids are numeric, and only the owner adds another bot, in the terminal, with /telegram:access bot <id> @username`)
+          `${name} failed: ${NOT_NUMERIC(id)}${RESTART}`)
       }
     }
+    // A positive id the server has not heard from could be a person's or a
+    // bot's, so both commands; a negative one is a group's or a channel's.
     for (const [name, a] of Object.entries(args('7050'))) {
-      expect(failure(await toolCall(sender, name, a))).toBe(`${name} failed: chat 7050 is not allowlisted: only the owner allowlists a chat, in the terminal, with /telegram:access`)
+      expect(failure(await toolCall(sender, name, a))).toBe(`${name} failed: ${BOTH('7050')}${RESTART}`)
+    }
+    for (const [name, a] of Object.entries(args('-200'))) {
+      expect(failure(await toolCall(sender, name, a))).toBe(`${name} failed: ${GROUP_ADD('-200')}${RESTART}`)
+    }
+    // An allowlisted id sent as a JSON number is refused as before, now
+    // naming no command: the fix is the session's own, the id as text.
+    for (const [name, a] of Object.entries(args(1 as unknown as string))) {
+      expect(failure(await toolCall(sender, name, a))).toBe(`${name} failed: chat 1 is allowlisted, but chat_id did not come as text: pass it as the text "1"`)
     }
     expect(calls(dir)).toEqual([])
+    await sender.close()
+  }, 15000)
+
+  test('a group id sent as a JSON number still passes the gate, as a groups key, and each tool reaches Telegram', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: { '-100': { requireMention: true, allowFrom: [] } } })
+    const sender = start(dir, ['claude', '-p', 'hello'])
+    await sender.ready()
+    expect((await toolCall(sender, 'reply', { chat_id: -100, text: 'as a number' })).isError).not.toBe(true)
+    expect((await toolCall(sender, 'react', { chat_id: -100, message_id: '7', emoji: '👍' })).isError).not.toBe(true)
+    expect((await toolCall(sender, 'edit_message', { chat_id: -100, message_id: '7', text: 'edited as a number' })).isError).not.toBe(true)
+    expect(calls(dir).map(c => [c.method, String(c.payload.chat_id)])).toEqual([['sendMessage', '-100'], ['setMessageReaction', '-100'], ['editMessageText', '-100']])
     await sender.close()
   }, 15000)
 
@@ -1676,8 +1741,7 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
       TELEGRAM_TEST_CHATS: JSON.stringify({ unopened: [1] }),
     })
     await sender.ready()
-    expect(failure(await toolCall(sender, 'reply', { chat_id: '1', text: 'x' }))).toBe(
-      'reply failed: chat 1 is not allowlisted: only the owner allowlists a chat, in the terminal, with /telegram:access')
+    expect(failure(await toolCall(sender, 'reply', { chat_id: '1', text: 'x' }))).toBe(`reply failed: ${BOTH('1')}${RESTART}`)
     expect(calls(dir)).toEqual([])
     await sender.close()
   }, 15000)
@@ -1698,10 +1762,10 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await channel.ready()
     await until(() => channel.stderr().includes('polling as'))
     expect(failure(await toolCall(channel, 'react', { chat_id: '34', message_id: '42', emoji: '👍' }))).toBe(
-      'react failed: chat 34 is not allowlisted: only the owner allowlists a chat, in the terminal, with /telegram:access')
+      `react failed: ${BOTH('34')}${RESTART}`)
     expect(failure(await toolCall(channel, 'reply', { chat_id: '234', text: 'x' }))).toContain('chat 234 is not allowlisted')
     expect(failure(await toolCall(channel, 'reply', { chat_id: '23', text: 'x' }))).toBe(
-      "reply failed: could not tell whether chat 23 is a bot: Call to 'getChatMember' failed! (400: Bad Request: chat not found)")
+      `reply failed: could not tell whether chat 23 is a bot: Call to 'getChatMember' failed! (400: Bad Request: chat not found)${UNMET('23')}${RESTART}`)
     writeFileSync(join(dir, 'inbound.json'), updates(
       dm(SUB, 11, 'let me in'),
       dm({ ...SUB, id: 34 }, 12, 'me too'),
@@ -1790,19 +1854,208 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
   }, 15000)
 
   test('in live mode, a bot added with its username while the server runs is reached without a restart', async () => {
-    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: {}, pending: {} })
+    // 7061 is allowlisted with no stored username and has never written.
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1', '7061'], groups: {}, pending: {} })
     const sender = start(dir, ['claude', '-p', 'hello'], {
       TELEGRAM_ACCESS_MODE: '',
-      TELEGRAM_TEST_USERS: JSON.stringify({ 7060: peerBot(7060, 'sixty_peer_bot') }),
-      TELEGRAM_TEST_CHATS: JSON.stringify({ unopened: [7060] }),
+      TELEGRAM_TEST_USERS: JSON.stringify({ 7060: peerBot(7060, 'sixty_peer_bot'), 7061: peerBot(7061, 'sixty_one_bot') }),
+      TELEGRAM_TEST_CHATS: JSON.stringify({ unopened: [7060, 7061] }),
     })
     await sender.ready()
-    expect(failure(await toolCall(sender, 'reply', { chat_id: '7060', text: 'x' }))).toContain('chat 7060 is not allowlisted')
+    // A live server reads a change at once, so no form names a restart, the
+    // non-numeric refusal's included, for any of the three tools.
+    for (const [id, words] of [['7060', BOTH('7060')], ['-300', GROUP_ADD('-300')], ['abc', NOT_NUMERIC('abc')]]) {
+      for (const [name, a] of Object.entries(toolArgs(id!))) {
+        expect(failure(await toolCall(sender, name, a))).toBe(`${name} failed: ${words}`)
+      }
+    }
+    expect(failure(await toolCall(sender, 'reply', { chat_id: '7061', text: 'x' }))).toBe(
+      `reply failed: could not tell whether chat 7061 is a bot: Call to 'getChatMember' failed! (400: Bad Request: chat not found)${UNMET('7061')}`)
+    // A refused chat gets no call; 7061 is allowlisted, so its lookup asks Telegram.
+    const refused = ['7060', '-300', 'abc']
+    expect(calls(dir).filter(c => refused.includes(String(c.payload?.chat_id)) || refused.includes(String(c.payload?.user_id)))).toEqual([])
     // What the access skill's bot verb writes for 7060.
     writeFileSync(join(dir, 'access.json'), JSON.stringify({ dmPolicy: 'allowlist', allowFrom: ['1', '7060'], groups: {}, pending: {}, botUsernames: { '7060': 'sixty_peer_bot' } }))
     expect((await toolCall(sender, 'reply', { chat_id: '7060', text: 'now' })).isError).not.toBe(true)
     expect(sends(dir).map(c => c.payload.chat_id)).toEqual([at('sixty_peer_bot')])
     expect(sender.stderr()).toContain(`opened chat 7060 by ${at('sixty_peer_bot')}`)
+    await sender.close()
+  }, 20000)
+
+  test('a bot and a person heard in an allowlisted group are each refused in private with the one command that fits, and a chat never heard with both', async () => {
+    const SELF = { username: 'test_bot' }
+    const handle = `@${SELF.username}`
+    const PEER = peerBot(7070, 'seventy_peer_bot')
+    const MEMBER = { id: 7071, is_bot: false, first_name: 'Member', username: 'seventy_one' }
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: { '-100': { requireMention: true, allowFrom: [] } } })
+    const inGroup = (from: object, message_id: number) => ({ message: {
+      message_id, date: Math.floor(Date.now() / 1000), from, chat: { id: -100, type: 'supergroup', title: 'g' },
+      text: `${handle} hello`, entities: [{ type: 'mention', offset: 0, length: handle.length }],
+    } })
+    writeFileSync(join(dir, 'inbound.json'), updates(inGroup(PEER, 1), inGroup(MEMBER, 2)))
+    const channel = start(dir, fixture.argv)
+    await channel.ready()
+    await until(() => channel.inbound().length === 2, 6000)
+    for (const [id, words] of [['7070', ONE_BOT('7070')], ['7071', ONE_PERSON('7071')], ['7072', BOTH('7072')]]) {
+      for (const [name, a] of Object.entries(toolArgs(id!))) {
+        expect(failure(await toolCall(channel, name, a))).toBe(`${name} failed: ${words}${RESTART}`)
+      }
+    }
+    const ids = ['7070', '7071', '7072']
+    expect(calls(dir).filter(c => ids.includes(String(c.payload?.chat_id)) || ids.includes(String(c.payload?.user_id)))).toEqual([])
+    await channel.close()
+  }, 15000)
+
+  // A group Telegram moved to a supergroup: it refuses a call to the old id
+  // with a 400 that names the new id as a machine field.
+  const UPGRADED = 'Bad Request: group chat was upgraded to a supergroup chat'
+  const upgraded = (rule: object, parameters: object | null = { migrate_to_chat_id: -1009 }) =>
+    ({ ...rule, error: { error_code: 400, description: UPGRADED, ...(parameters ? { parameters } : {}) } })
+  const MOVED_METHODS = ['sendMessage', 'sendRichMessage', 'setMessageReaction', 'editMessageText', 'editMessageReplyMarkup']
+  // -100 and -4123 moved; -300 is refused with the same words and no new id.
+  const MOVED_RULES = [
+    upgraded({ method: MOVED_METHODS, has: '"-100"' }),
+    upgraded({ method: MOVED_METHODS, has: '"-4123"' }),
+    upgraded({ method: MOVED_METHODS, has: '"-300"' }, null),
+  ]
+  const MOVED_GROUPS = { '-100': { requireMention: false, allowFrom: ['5'] }, '-300': { requireMention: true, allowFrom: [] } }
+  const TODAY: Record<string, string> = {
+    reply: `reply failed: not sent (Telegram answered 400: ${UPGRADED})`,
+    react: `react failed: Call to 'setMessageReaction' failed! (400: ${UPGRADED})`,
+    edit_message: `edit_message failed: not edited (Telegram answered 400: ${UPGRADED})`,
+  }
+  const MOVED_100 = `; Telegram moved group -100 to chat -1009, where its messages now go: only the owner allowlists that chat, in the terminal, with /telegram:access group add -1009 --no-mention --allow 5, which keeps the settings of group -100; keep group -100 on the allowlist, so a later send to it names chat -1009${RESTART}`
+  const MOVED_4123 = `; Telegram moved group -4123 to chat -1009, where its messages now go: only the owner allowlists that chat, in the terminal, with /telegram:access allow -1009; keep group -4123 on the allowlist, so a later send to it names chat -1009${RESTART}`
+  // The words for -100 on a server that reads access.json at each call.
+  const MOVED_100_LIVE = `; Telegram moved group -100 to chat -1009, where its messages now go: only the owner allowlists that chat, in the terminal, with /telegram:access group add -1009 --no-mention --allow 5, which keeps the settings of group -100; keep group -100 on the allowlist, so a later send to it names chat -1009`
+  // The words for -100 once the access the server reads lets -1009 through.
+  const ALREADY_100 = '; Telegram moved group -100 to chat -1009, which is already allowlisted, so a new message to that group goes to chat -1009'
+  // What the access skill's group add writes for -1009, the flags of -100 copied.
+  const WITH_1009 = { dmPolicy: 'allowlist', allowFrom: ['1'], groups: { ...MOVED_GROUPS, '-1009': { requireMention: false, allowFrom: ['5'] } }, pending: {} }
+  const movedArgs = (chat_id: string) => ({
+    reply: { chat_id, text: 'to the moved group' },
+    react: { chat_id, message_id: '7', emoji: '👍' },
+    edit_message: { chat_id, message_id: '7', text: 'edited in the moved group' },
+  })
+
+  test.each([['off', 'false'], ['on', 'true']])('with rich messages %s, a send, an edit or a reaction to a group Telegram moved names the new id and the command that allowlists it with the old group\'s settings', async (_, rich) => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1', '-4123'], groups: MOVED_GROUPS })
+    const sender = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_RICH_MESSAGES: rich!, TELEGRAM_TEST_RULES: JSON.stringify(MOVED_RULES) })
+    await sender.ready()
+    for (const [name, a] of Object.entries(movedArgs('-100'))) {
+      expect(failure(await toolCall(sender, name, a))).toBe(TODAY[name] + MOVED_100)
+    }
+    for (const [name, a] of Object.entries(movedArgs('-4123'))) {
+      expect(failure(await toolCall(sender, name, a))).toBe(TODAY[name] + MOVED_4123)
+    }
+    // An edit of the buttons alone calls editMessageReplyMarkup alone.
+    const before = calls(dir).length
+    expect(failure(await toolCall(sender, 'edit_message', { chat_id: '-100', message_id: '7', buttons: [] }))).toBe(TODAY.edit_message + MOVED_100)
+    expect(calls(dir).slice(before).map(c => c.method)).toEqual(['editMessageReplyMarkup'])
+    // The same refusal without the new id names no command.
+    for (const [name, a] of Object.entries(movedArgs('-300'))) {
+      expect(failure(await toolCall(sender, name, a))).toBe(TODAY[name])
+    }
+    // With rich messages on, the rich call and its plain fallback were both refused.
+    const to100 = calls(dir).filter(c => String(c.payload.chat_id) === '-100').map(c => c.method)
+    expect(to100).toEqual(rich === 'true'
+      ? ['sendRichMessage', 'sendMessage', 'setMessageReaction', 'editMessageText', 'editMessageText', 'editMessageReplyMarkup']
+      : ['sendMessage', 'setMessageReaction', 'editMessageText', 'editMessageReplyMarkup'])
+    await sender.close()
+  }, 20000)
+
+  test('a send, an edit or a reaction to a group moved to an id already allowlisted says a new message goes there, with no command', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: { ...MOVED_GROUPS, '-1009': { requireMention: false, allowFrom: ['5'] } } })
+    const sender = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_TEST_RULES: JSON.stringify(MOVED_RULES) })
+    await sender.ready()
+    for (const [name, a] of Object.entries(movedArgs('-100'))) {
+      const words = failure(await toolCall(sender, name, a))
+      expect(words).toBe(TODAY[name] + ALREADY_100)
+      expect(words).not.toContain('/telegram:access')
+    }
+    await sender.close()
+  }, 15000)
+
+  test('on a live server a moved group names its command with no restart, and once the new id is in the access file says a new message goes there', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: MOVED_GROUPS, pending: {} })
+    const sender = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_ACCESS_MODE: '', TELEGRAM_TEST_RULES: JSON.stringify(MOVED_RULES) })
+    await sender.ready()
+    for (const [name, a] of Object.entries(movedArgs('-100'))) {
+      expect(failure(await toolCall(sender, name, a))).toBe(TODAY[name] + MOVED_100_LIVE)
+    }
+    // This server reads the owner's group add at its next call.
+    writeFileSync(join(dir, 'access.json'), JSON.stringify(WITH_1009))
+    for (const [name, a] of Object.entries(movedArgs('-100'))) {
+      expect(failure(await toolCall(sender, name, a))).toBe(TODAY[name] + ALREADY_100)
+    }
+    await sender.close()
+  }, 20000)
+
+  test('on a pinned server a new id added to the access file after its start still gets the command and the restart', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: MOVED_GROUPS, pending: {} })
+    const sender = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_TEST_RULES: JSON.stringify(MOVED_RULES) })
+    await sender.ready()
+    // The owner's group add, which this server reads only at its next start.
+    writeFileSync(join(dir, 'access.json'), JSON.stringify(WITH_1009))
+    for (const [name, a] of Object.entries(movedArgs('-100'))) {
+      const words = failure(await toolCall(sender, name, a))
+      expect(words).toBe(TODAY[name] + MOVED_100)
+      expect(words).not.toContain('already allowlisted')
+    }
+    await sender.close()
+  }, 15000)
+
+  test('a reply to a moved group that stops after its first part keeps its stop text, then names the new id', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: MOVED_GROUPS })
+    // Two chunks; Telegram takes the first and refuses the second.
+    const sender = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_TEST_RULES: JSON.stringify([upgraded({ method: 'sendMessage', has: 'chunk-test', skip: 1 })]) })
+    await sender.ready()
+    const words = failure(await toolCall(sender, 'reply', { chat_id: '-100', text: 'chunk-test '.repeat(400) }))
+    const first = calls(dir).find(c => c.method === 'sendMessage' && c.message_id !== undefined)!.message_id
+    expect(words).toBe(`reply failed: part 2 of 2: not sent (Telegram answered 400: ${UPGRADED}); sent so far: 1 message(s) (ids: ${first}); never tried: none${MOVED_100}`)
+    await sender.close()
+  }, 15000)
+
+  test('a reply through text_files to a moved group that stops after its first part names the new id before the saved copy\'s note, which ends the result', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: MOVED_GROUPS })
+    // The words come from a file outside the channel's state folder.
+    const words = mkdtempSync(join(tmpdir(), 'tg-text-files-'))
+    try {
+      writeFileSync(join(words, 'body.md'), 'chunk-test '.repeat(400))
+      // Two chunks; Telegram takes the first, which the copy notes, and refuses the second.
+      const sender = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_TEST_RULES: JSON.stringify([upgraded({ method: 'sendMessage', has: 'chunk-test', skip: 1 })]) })
+      await sender.ready()
+      const text = failure(await toolCall(sender, 'reply', { chat_id: '-100', text_files: [join(words, 'body.md')] }))
+      const first = calls(dir).find(c => c.method === 'sendMessage' && c.message_id !== undefined)!.message_id
+      // The saved copy's note ends the result, as it ends every result that carries one.
+      const saved = /; the words sent are saved in (\/\S+\.jsonl)$/.exec(text)
+      expect(saved).not.toBeNull()
+      expect(text.slice(0, saved!.index)).toBe(`reply failed: part 2 of 2: not sent (Telegram answered 400: ${UPGRADED}); sent so far: 1 message(s) (ids: ${first}); never tried: none${MOVED_100}`)
+      await sender.close()
+    } finally {
+      rmSync(words, { recursive: true, force: true })
+    }
+  }, 15000)
+
+  test('a file Telegram refuses for a moved group stops the reply with its stop text, then names the new id, a reply of the file alone with no text too', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: MOVED_GROUPS })
+    mkdirSync(join(dir, 'inbox'))
+    writeFileSync(join(dir, 'inbox', 'chart.png'), 'png')
+    // The photo refused with a 400 goes once more as a document, which the
+    // moved group refuses the same way, so the stop names both refusals.
+    const sender = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_TEST_RULES: JSON.stringify([upgraded({ method: 'sendPhoto' }), upgraded({ method: 'sendDocument' })]) })
+    await sender.ready()
+    const refusals = `as a photo, Telegram answered 400: ${UPGRADED}; as a document, Telegram answered 400: ${UPGRADED}`
+    const words = failure(await toolCall(sender, 'reply', { chat_id: '-100', text: 'with a photo', files: [join(dir, 'inbox', 'chart.png')] }))
+    const text = calls(dir).find(c => c.method === 'sendMessage' && c.message_id !== undefined)!.message_id
+    expect(words).toBe(`reply failed: part 2 of 2: not sent (${refusals}); sent so far: 1 message(s) (ids: ${text}); never tried: none${MOVED_100}`)
+    // A reply of the photo alone, with no text, makes two calls, the photo
+    // and the document in its place, and its result is that one part's stop
+    // text, then the new id.
+    const before = calls(dir).length
+    const alone = failure(await toolCall(sender, 'reply', { chat_id: '-100', files: [join(dir, 'inbox', 'chart.png')] }))
+    expect(alone).toBe(`reply failed: not sent (${refusals})${MOVED_100}`)
+    expect(calls(dir).slice(before).filter(c => c.method.startsWith('send')).map(c => c.method)).toEqual(['sendPhoto', 'sendDocument'])
     await sender.close()
   }, 15000)
 })

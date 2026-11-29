@@ -1,9 +1,10 @@
 // The writer, run in a child process on a temporary state folder, so the test
 // runner's own stderr and console stay untouched.
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { pruneOldest } from './log.ts'
 
 const CHILD = join(import.meta.dir, 'fixtures', 'log-child.ts')
 // The server log's bound, 1 MiB.
@@ -191,5 +192,46 @@ describe('the call record', () => {
     expect(JSON.parse(r.out)).toEqual({ logs: false })
     expect(r.err).toBe('')
     expect(readdirSync(dir)).toEqual([])
+  })
+})
+
+// The pruning the saved copies of the words sent and the texts of messages
+// received share, called directly: importing log.ts runs nothing (above).
+// Each case's premise is read from the file system it runs on first, so a
+// file system that measures otherwise fails it rather than passing it empty.
+describe('pruneOldest', () => {
+  const NAME = /^\d+-\d+-\d+\.txt$/
+  const onDisk = (path: string) => { const st = statSync(path); return Math.max(st.size, st.blocks * 512) }
+
+  test('with disk on, an older sparse file counts by its length and goes, and a newer small file named keep stays', () => {
+    const dir = fresh()
+    const sparse = join(dir, '1-7-1.txt')
+    const kept = join(dir, '2-7-2.txt')
+    writeFileSync(sparse, '')
+    truncateSync(sparse, 1024 * 1024)
+    writeFileSync(kept, 'k')
+    utimesSync(sparse, 1, 1)
+    utimesSync(kept, 2, 2)
+    const st = statSync(sparse)
+    expect(st.blocks * 512).toBeLessThan(st.size)
+    expect(pruneOldest(dir, NAME, '2-7-2.txt', 512 * 1024, true)).toBe(onDisk(kept))
+    expect(readdirSync(dir)).toEqual(['2-7-2.txt'])
+  })
+
+  test('four files of 100 bytes all stay with disk off, and with disk on the two oldest go and the two newest stay, the newest named keep', () => {
+    const dir = fresh()
+    const names = ['1-7-1.txt', '2-7-2.txt', '3-7-3.txt', '4-7-4.txt']
+    names.forEach((n, i) => {
+      writeFileSync(join(dir, n), 'w'.repeat(100))
+      utimesSync(join(dir, n), i + 1, i + 1)
+    })
+    const disk = names.map(n => onDisk(join(dir, n)))
+    const max = disk[2]! + disk[3]!
+    expect(names.length * 100).toBeLessThanOrEqual(max)
+    expect(disk.reduce((sum, d) => sum + d, 0)).toBeGreaterThan(max)
+    expect(pruneOldest(dir, NAME, names[3]!, max)).toBe(names.length * 100)
+    expect(readdirSync(dir).sort()).toEqual(names)
+    expect(pruneOldest(dir, NAME, names[3]!, max, true)).toBe(max)
+    expect(readdirSync(dir).sort()).toEqual(names.slice(2))
   })
 })

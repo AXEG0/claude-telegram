@@ -24,7 +24,7 @@ mock.module('fs/promises', () => ({
     return real
   },
 }))
-const { readTextFiles } = await import('./textfiles.ts')
+const { filesArgument, readTextFiles, textArgument } = await import('./textfiles.ts')
 
 // A file with nothing Telegram keeps as text is refused by name before any
 // call, as an empty one is (see telegramTrim in bots.ts); one Telegram keeps
@@ -45,4 +45,26 @@ test('a link put at a file\'s real path after the path resolves makes the open f
   writeFileSync(secret, 'SECRET-CONTENT')
   const read = readTextFiles([swapped], join(dir, 'state'), 'nothing was sent')
   await expect(read).rejects.toThrow(`text_files: ${swapped} cannot be opened (ELOOP), so nothing was sent`)
+})
+
+// The shape of reply's files, which decides whether a reply may leave out
+// both text and text_files, and the text check each tool runs (see
+// textfiles.ts).
+const SHAPE = 'files must be a list of absolute paths, such as ["/tmp/chart.png"], so nothing was sent'
+test('files: absent, null, an empty list or an empty string is no files, a list of strings is the files, and any other shape is refused', () => {
+  for (const args of [{}, { files: null }, { files: [] }, { files: '' }]) expect(filesArgument(args, 'nothing was sent')).toEqual([])
+  expect(filesArgument({ files: ['/tmp/a.pdf', '/tmp/b.png'] }, 'nothing was sent')).toEqual(['/tmp/a.pdf', '/tmp/b.png'])
+  for (const files of ['/tmp/chart.png', 5, ['/tmp/a.pdf', 5]]) expect(() => filesArgument({ files }, 'nothing was sent')).toThrow(SHAPE)
+})
+
+test('text and text_files: both and an empty text_files list are refused whatever the third argument, and neither only when it names the refusal', () => {
+  const NEITHER = 'pass text, text_files or files'
+  for (const neither of [undefined, NEITHER]) {
+    expect(() => textArgument({ text: 'x', text_files: ['/tmp/a.md'] }, 'nothing was sent', neither)).toThrow('pass text or text_files, not both, so nothing was sent')
+    expect(() => textArgument({ text_files: [] }, 'nothing was sent', neither)).toThrow('text_files must be a non-empty list of absolute paths, such as ["/tmp/digest.md"], so nothing was sent')
+    expect(textArgument({ text: '' }, 'nothing was sent', neither)).toBe('text')
+    expect(textArgument({ text_files: ['/tmp/a.md'] }, 'nothing was sent', neither)).toBe('text_files')
+  }
+  expect(textArgument({}, 'nothing was edited')).toBeUndefined()
+  expect(() => textArgument({}, 'nothing was sent', NEITHER)).toThrow(`${NEITHER}, so nothing was sent`)
 })
