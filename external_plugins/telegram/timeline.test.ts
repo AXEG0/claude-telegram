@@ -218,6 +218,29 @@ describe('the summary', () => {
     expect(list).toEqual([5, 10, 40, 50].map(m => `  ${at(D + m * M - 100)} sendMessage chat 1: no answer HttpError/AbortError, 100 ms`))
   })
 
+  test('T5: with --chat, a send left unanswered and an arrival in another chat leave the list, the arrivals and the timeline', () => {
+    const dir = folder()
+    put(dir, 'calls-1.jsonl', [
+      call(1, D + M, { call: 'sendMessage', chat: '1', ok: null, error: 'HttpError/AbortError' }),
+      call(1, D + 2 * M, { call: 'sendMessage', chat: '2', ok: null, error: 'HttpError/AbortError' }),
+    ])
+    put(dir, 'arrivals.jsonl', [
+      start(1, D + 3 * M, D + 3 * M, message(1, 70, D + 3 * M)),
+      start(2, D + 4 * M, D + 4 * M, message(2, 71, D + 4 * M)),
+    ])
+    const unanswered = (out: string) => out.split('writes Telegram left unanswered:\n')[1]!.split('\nfailed polls')[0]!.split('\n')
+    const sent = (m: number, chat: string) => `  ${at(D + m * M - 100)} sendMessage chat ${chat}: no answer HttpError/AbortError, 100 ms`
+    const every = run(dir)
+    expect(unanswered(every)).toEqual([sent(1, '1'), sent(2, '2')])
+    expect(summaryOf(every)).toContain('arrivals: 2, 0 taken by the pipe to Claude Code, 2 not\n  update 1 chat 1 message 70 message: no closing line\n  update 2 chat 2 message 71 message: no closing line\n  came in')
+    expect(rowsOf(every).filter(r => r.includes(' chat 2'))).toHaveLength(2)
+    const one = run(dir, { chats: ['1'] })
+    expect(unanswered(one)).toEqual([sent(1, '1')])
+    expect(summaryOf(one)).toContain('arrivals: 1, 0 taken by the pipe to Claude Code, 1 not\n  update 1 chat 1 message 70 message: no closing line\n  came in')
+    expect(rowsOf(one).filter(r => r.includes(' chat 2'))).toEqual([])
+    expect(rowsOf(one).filter(r => r.includes(' chat 1'))).toHaveLength(2)
+  })
+
   test('T6: failed polls, conflicts and polling errors apart; stalls paired per server, closed, not handed, ended with their server or still open; a 429 line marked', () => {
     const dir = folder()
     const entry = { tool: 'reply', chat: '1', began: at(D), ended: at(D), words: 'odd ): { words' }
