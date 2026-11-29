@@ -1360,6 +1360,14 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await t.sender.close()
   }, 15000)
 
+  test('to a bot, one photo and neither text nor text_files go as one document with no caption, and no text message', async () => {
+    const t = await toPeerBot()
+    const result = await t.reply({ files: [t.file('chart.png')] })
+    expect(result.content[0].text).toBe(sentAs(sends(t.dir), ['file']))
+    expect(sends(t.dir).map(c => [c.method, c.payload.chat_id, c.payload.document, c.payload.caption])).toEqual([['sendDocument', t.to, 'file:chart.png', undefined]])
+    await t.sender.close()
+  }, 15000)
+
   test('to a bot, a blank text with no files goes as one message of its first 4096 characters, which Telegram refuses in its own words', async () => {
     const t = await toPeerBot()
     expect(failure(await t.reply({ text: ' '.repeat(33000) }))).toContain('text must be non-empty')
