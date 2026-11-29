@@ -890,6 +890,18 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await channel.close()
   }, 15000)
 
+  test('with rich messages on, a reaction on a rich reply sent before a restart quotes what Claude wrote, from the call record', async () => {
+    const dir = state()
+    const { channel, id } = await botSent(dir, '**Deploy** finished', { TELEGRAM_RICH_MESSAGES: 'true' })
+    expect(calls(dir).some(c => c.method === 'sendRichMessage')).toBe(true)
+    await channel.close()
+    const next = start(dir, fixture.argv, { TELEGRAM_RICH_MESSAGES: 'true', ...idsFrom(200) })
+    await next.ready()
+    writeFileSync(join(dir, 'inbound.json'), updates(react(OWNER, DM, id, [], ['👍'])))
+    expect((await settled(next)).map(n => n.content)).toEqual([`👍 on message ${id}: "**Deploy** finished"`])
+    await next.close()
+  }, 20000)
+
   test('with rich messages on, a reply quoting a sentence of a rich reply past its 300th character, then one quoting across two of its paragraphs, reaches Claude with the words highlighted', async () => {
     const dir = state()
     const first = Array.from({ length: 8 }, (_, i) => `Step ${i + 1} of the release ran and passed its checks.`).join(' ')
