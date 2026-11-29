@@ -47,6 +47,24 @@ describe('not sent', () => {
     }
   })
 
+  test('a 4xx that names the id Telegram moved a group to keeps that id, and no other outcome gains it', async () => {
+    const upgraded = 'Bad Request: group chat was upgraded to a supergroup chat'
+    const o = outcomeOf(await sendError(await serve(json({ ok: false, error_code: 400, description: upgraded, parameters: { migrate_to_chat_id: -1009 } }))))
+    expect(o).toEqual({ sent: 'no', cause: `Telegram answered 400: ${upgraded}`, moved: '-1009' })
+    expect(outcomeText(o!)).toBe('not sent')
+    const today = [
+      [json({ ok: false, error_code: 400, description: upgraded }), { sent: 'no', cause: `Telegram answered 400: ${upgraded}` }],
+      [json({ ok: false, error_code: 403, description: 'Forbidden: bot was kicked from the group chat' }), { sent: 'no', cause: 'Telegram answered 403: Forbidden: bot was kicked from the group chat' }],
+      [json({ ok: false, error_code: 429, description: 'Too Many Requests: retry after 7', parameters: { retry_after: 7 } }), { sent: 'no', wait: 7, cause: 'Telegram answered 429: Too Many Requests: retry after 7' }],
+      [answer('502 Bad Gateway', 'application/json', JSON.stringify({ ok: false, error_code: 502, description: 'Bad Gateway', parameters: { migrate_to_chat_id: -1009 } })), { sent: 'unknown', cause: 'Telegram answered 502: Bad Gateway' }],
+    ] as const
+    for (const [reply, outcome] of today) {
+      const got = outcomeOf(await sendError(await serve(reply)))
+      expect(got).toEqual(outcome)
+      expect('moved' in got!).toBe(false)
+    }
+  })
+
   test('a refused connection reads as not sent', async () => {
     const closed = createServer()
     await new Promise<void>(resolve => closed.listen(0, '127.0.0.1', resolve))

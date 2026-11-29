@@ -45,7 +45,7 @@ import { channelMode, UPDATE_KINDS } from './polling.ts'
 import { alertConfig, createIdleAlarm, idleText, NO_OWNER, RECOVERED_TEXT, stuckText } from './alerts.ts'
 import { channelState, filesArgument, filesLine, readTextFiles, stateRefusal, textArgument, TEXT_FILES_MAX, type FileText } from './textfiles.ts'
 import { asPhoto, fileWords } from './photo.ts'
-import { BOT_CAPTION_MAX, botReply, captionLength, CHAT_ID, chunk, createBotLookup, createConfirm, createPeers, listed, noticeChat, plainObject, sendStyle, telegramTrim } from './bots.ts'
+import { allowlisted, asText, BOT_CAPTION_MAX, botReply, captionLength, CHAT_ID, chunk, createBotLookup, createConfirm, createPeers, groupMoved, listed, notAllowlisted, noticeChat, notNumeric, sendStyle, telegramTrim } from './bots.ts'
 import { cleanFiles, createFailureWatch, failureFiles, HOLD_MS } from './failures.ts'
 import { askOwner, NO_ASKS, ownerAnswers } from './asks.ts'
 import { createOwnerWords, disarm, DUE_TOOL, originMeta, OWNER_WORDS_INSTRUCTIONS, ownMessage, turnRecords } from './owner-words.ts'
@@ -280,6 +280,7 @@ const peers = createPeers(createBotLookup({
     return { allowFrom, botUsernames }
   },
   log: line => process.stderr.write(`telegram channel: ${line}\n`),
+  pinned: STATIC,
 }), confirmUsername)
 // A notice of the plugin's own goes to the chat, or to the owner chat when
 // the chat is another bot's.
@@ -576,14 +577,18 @@ function loadAccess(): Access {
 // would deliver from. Telegram DM chat_id == user_id, so allowFrom covers DMs.
 // A chat id is numeric, so a username gets past nothing; groups count only as
 // an object's own keys.
-function assertAllowedChat(chat_id: string): void {
-  if (!CHAT_ID.test(String(chat_id))) {
-    throw new Error(`chat ${chat_id} is not allowlisted: chat ids are numeric, and only the owner adds another bot, in the terminal, with /telegram:access bot <id> @username`)
-  }
+// The chat_id is read as the tool received it, so the reply past the gate
+// keeps it as given. A refusal names the access command that fixes it, from
+// what the peer cache holds for the chat, which asks Telegram nothing. See
+// bots.ts.
+function assertAllowedChat(chat_id: unknown): void {
+  if (!CHAT_ID.test(String(chat_id))) throw new Error(notNumeric(chat_id, STATIC))
   const access = loadAccess()
-  if (listed(access.allowFrom, chat_id)) return
-  if (plainObject(access.groups) && Object.hasOwn(access.groups, chat_id)) return
-  throw new Error(`chat ${chat_id} is not allowlisted: only the owner allowlists a chat, in the terminal, with /telegram:access`)
+  if (allowlisted(access, chat_id)) return
+  const id = String(chat_id)
+  // An allowlisted id that did not come as text, such as a JSON number.
+  if (typeof chat_id !== 'string' && allowlisted(access, id)) throw new Error(asText(id))
+  throw new Error(notAllowlisted(id, STATIC, peers.kept(id)))
 }
 
 function saveAccess(a: Access): void {
@@ -993,6 +998,8 @@ function assertPressesReachHere(): void {
   if (conflicted) throw new Error('buttons are refused here: a poll of this server ended in a conflict (409) with no poll completed since, so a press would reach whichever process polls')
 }
 const BOT_BUTTONS = "buttons are refused in a bot's chat: a bot cannot press one"
+// The tools whose refusal for a group Telegram moved names its new id.
+const MOVED_TOOLS = new Set(['reply', 'react', 'edit_message'])
 
 // A Telegram call that replaces, removes or swaps a keyboard, made under the
 // lock: it gives up after 10 seconds, and then may still land.
@@ -1697,8 +1704,18 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
       }
       return { content: [{ type: 'text', text: msg + copyNote() }] }
     }
+    // A send, an edit or a reaction to a group Telegram moved names the new
+    // id and the access command that allowlists it, after the whole stop
+    // text. The outcome is the one the refused call gave: a reply's or an
+    // edit's own, or a reaction's, which has no wrapper. See groupMoved in
+    // bots.ts.
+    const name = req.params.name
+    const outcome = err instanceof SendOutcome ? err.outcome : name === 'react' ? outcomeOf(err) : undefined
+    const moved = MOVED_TOOLS.has(name) && outcome?.sent === 'no' && outcome.moved !== undefined
+      ? `; ${groupMoved(String(args.chat_id), outcome.moved, loadAccess(), STATIC)}`
+      : ''
     return {
-      content: [{ type: 'text', text: `${req.params.name} failed: ${msg}${copyNote()}` }],
+      content: [{ type: 'text', text: `${name} failed: ${msg}${moved}${copyNote()}` }],
       isError: true,
     }
   }

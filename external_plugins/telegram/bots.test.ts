@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { BOT_TEXT_MAX, botReply, botTextPieces, BOT_USERNAME, CHAT_ID, chunk, createBotLookup, createConfirm, createPeers, listed, noticeChat, PeerError, plainObject, sendStyle, telegramClean, telegramTrim, captionLength, type Peer } from './bots.ts'
+import { allowlisted, asText, BOT_TEXT_MAX, botReply, botTextPieces, BOT_USERNAME, CHAT_ID, chunk, createBotLookup, createConfirm, createPeers, groupMoved, listed, notAllowlisted, noticeChat, notNumeric, PeerError, plainObject, sendStyle, storedUsernameFix, telegramClean, telegramTrim, captionLength, unmetChat, type Peer } from './bots.ts'
 import { FRAGMENT_CHARS, mergeInbound } from './batch.ts'
 import { splitsPair } from './cut.ts'
 
@@ -128,6 +128,22 @@ describe('whether a chat is a bot’s', () => {
     const { p } = peers({ '9': new Error('Bad Request: member not found') })
     await expect(p.botChat('9')).rejects.toThrow('could not tell whether chat 9 is a bot')
   })
+
+  test('the entry kept for a chat, from a message or a lookup, a forgotten one included, with no call', async () => {
+    const { p, lookups } = peers({ '7777': { is_bot: true, username: 'quiet_bot' } })
+    p.learn({ ...OTHER_BOT, is_bot: true })
+    p.learn({ id: 5, is_bot: false })
+    expect(p.kept(String(OTHER_BOT.id))).toEqual({ is_bot: true, username: OTHER_BOT.username })
+    expect(p.kept('5')).toEqual({ is_bot: false })
+    expect(p.kept('7777')).toBeUndefined()
+    expect(p.kept('6')).toBeUndefined()
+    expect(lookups).toEqual([])
+    await p.target('7777')
+    expect(p.kept('7777')).toEqual({ is_bot: true, username: 'quiet_bot' })
+    p.forget(String(OTHER_BOT.id))
+    expect(p.kept(String(OTHER_BOT.id))).toEqual({ is_bot: true, username: OTHER_BOT.username })
+    expect(lookups).toEqual(['7777'])
+  })
 })
 
 describe('how a reply or an edit goes', () => {
@@ -199,6 +215,9 @@ describe('which lists and ids count', () => {
 
 // Telegram as the fallback sees it: getChatMember answers by id, and getChat
 // by username. An unopened user's chat opens with a getChat by its username.
+// fail answers a call, named as calls records it, with Telegram's code and
+// description, or with an error that carries no code, as a lost connection.
+type Failure = { error_code: number; description: string } | { message: string }
 function telegram(opts: {
   users?: Record<string, Peer & { id: number }>
   unopened?: string[]
@@ -206,14 +225,20 @@ function telegram(opts: {
   names?: Record<string, number>
   refuse?: string[]
   flood?: string[]
+  fail?: Record<string, Failure>
 } = {}) {
   const calls: string[] = []
   const lines: string[] = []
   const opened = new Set<string>()
   const refuse = (description: string, error_code = 400, parameters: object = {}) =>
     Object.assign(new Error(`Call to 'x' failed! (${error_code}: ${description})`), { error_code, description, parameters })
+  const failed = (call: string) => {
+    const f = opts.fail?.[call]
+    if (f) throw 'error_code' in f ? refuse(f.description, f.error_code) : new Error(f.message)
+  }
   const getChatMember = async (id: string) => {
     calls.push(`getChatMember ${id}`)
+    failed(`getChatMember ${id}`)
     if (opts.flood?.includes(id)) throw refuse('Too Many Requests: retry after 7', 429, { retry_after: 7 })
     if (opts.closed?.includes(id) || (opts.unopened?.includes(id) && !opened.has(id))) throw refuse('Bad Request: chat not found')
     const user = opts.users?.[id]
@@ -222,6 +247,7 @@ function telegram(opts: {
   }
   const getChat = async (chatId: string) => {
     calls.push(`getChat ${chatId}`)
+    failed(`getChat ${chatId}`)
     const name = chatId.slice(1).toLowerCase()
     if (opts.refuse?.includes(name)) throw refuse('Bad Request: chat not found')
     const id = opts.names?.[name] ?? Object.values(opts.users ?? {}).find(u => u.username?.toLowerCase() === name)?.id
@@ -232,9 +258,15 @@ function telegram(opts: {
   return { calls, lines, getChatMember, getChat }
 }
 
-function fallback(t: ReturnType<typeof telegram>, access: { allowFrom: unknown; botUsernames: unknown }) {
-  return createBotLookup({ getChatMember: t.getChatMember, getChat: t.getChat, access: () => access, log: line => t.lines.push(line) })
+function fallback(t: ReturnType<typeof telegram>, access: { allowFrom: unknown; botUsernames: unknown }, pinned?: boolean) {
+  return createBotLookup({ getChatMember: t.getChatMember, getChat: t.getChat, access: () => access, log: line => t.lines.push(line), ...(pinned ? { pinned } : {}) })
 }
+
+// The tails a lookup failure adds: what reaches a chat Telegram cannot
+// describe, the fix of a stored username, and on a pinned server the restart.
+const UNMET = (id: string) => `a person is reached once they write to this bot in a private chat, and another bot once its username is stored, which only the owner does, in the terminal, with /telegram:access bot ${id} @username`
+const FIX = (id: string) => `only the owner stores the bot's own username, in the terminal, with /telegram:access bot ${id} @username, which replaces the one stored`
+const RESTART = '; this server reads access.json only at its start (TELEGRAM_ACCESS_MODE=static), so a change reaches it once the session restarts'
 
 async function failsWith(promise: Promise<unknown>): Promise<string> {
   try {
@@ -277,7 +309,7 @@ describe('the first message to a bot that never wrote', () => {
   test('a username whose chat is another id sends nothing and writes no opened line', async () => {
     const t = telegram({ users: { '7': BOT7 }, unopened: ['7'], names: { seven_peerbot: 99 } })
     const lookup = fallback(t, { allowFrom: ['7'], botUsernames: { '7': SEVEN } })
-    expect(await failsWith(lookup('7'))).toBe(`@${SEVEN} is chat 99, not 7`)
+    expect(await failsWith(lookup('7'))).toBe(`@${SEVEN} is chat 99, not 7; ${FIX('7')}`)
     expect(t.calls).toEqual(['getChatMember 7', `getChat @${SEVEN}`])
     expect(t.lines).toEqual([])
   })
@@ -285,8 +317,19 @@ describe('the first message to a bot that never wrote', () => {
   test('a refused getChat fails with its method, code and description, and writes no opened line', async () => {
     const t = telegram({ users: { '7': BOT7 }, unopened: ['7'], refuse: [SEVEN_LOWER] })
     const lookup = fallback(t, { allowFrom: ['7'], botUsernames: { '7': SEVEN } })
-    expect(await failsWith(lookup('7'))).toBe(`could not open chat 7 by @${SEVEN}: getChat failed (400: Bad Request: chat not found)`)
+    expect(await failsWith(lookup('7'))).toBe(`could not open chat 7 by @${SEVEN}: getChat failed (400: Bad Request: chat not found); ${FIX('7')}`)
     expect(t.lines).toEqual([])
+  })
+
+  test('a getChat refused with any 400 names the command that replaces the stored username, and one refused with any other code names none', async () => {
+    const opened = (code: number, description: string) => {
+      const t = telegram({ users: { '7': BOT7 }, unopened: ['7'], fail: { [`getChat @${SEVEN}`]: { error_code: code, description } } })
+      return failsWith(fallback(t, { allowFrom: ['7'], botUsernames: { '7': SEVEN } })('7'))
+    }
+    expect(await opened(400, 'Bad Request: username is invalid')).toBe(`could not open chat 7 by @${SEVEN}: getChat failed (400: Bad Request: username is invalid); ${FIX('7')}`)
+    for (const [code, description] of [[429, 'Too Many Requests: retry after 3'], [500, 'Internal Server Error'], [403, 'Forbidden: bot was blocked by the user']] as const) {
+      expect(await opened(code, description)).toBe(`could not open chat 7 by @${SEVEN}: getChat failed (${code}: ${description})`)
+    }
   })
 
   test('a getChatMember after getChat that fails or describes no bot sends nothing', async () => {
@@ -321,11 +364,44 @@ describe('the first message to a bot that never wrote', () => {
   test('flood control fails as it is, retry figure included, with no getChat', async () => {
     const t = telegram({ users: { '7': BOT7 }, flood: ['7'] })
     const err = await failsWith(fallback(t, { allowFrom: ['7'], botUsernames: { '7': SEVEN } })('7'))
-    expect(err).toContain('retry after 7')
+    expect(err).toBe("Call to 'x' failed! (429: Too Many Requests: retry after 7)")
     expect(t.calls).toEqual(['getChatMember 7'])
   })
 
-  test('an id not in an allowFrom array, or a map without an own entry for it, fails as getChatMember did, with no getChat', async () => {
+  test('with no username stored, a getChatMember refused with any 400 names what reaches the chat, by its code and never its words', async () => {
+    const t = telegram({ users: {} })
+    expect(await failsWith(fallback(t, { allowFrom: ['7'], botUsernames: {} })('7')))
+      .toBe(`could not tell whether chat 7 is a bot: Call to 'x' failed! (400: Bad Request: member not found); ${UNMET('7')}`)
+    expect(t.calls).toEqual(['getChatMember 7'])
+  })
+
+  test('with no username stored, a getChatMember refused with any other code, or with no answer, fails as it did, naming no command', async () => {
+    const cases: [Failure, string][] = [
+      [{ error_code: 500, description: 'Internal Server Error' }, "Call to 'x' failed! (500: Internal Server Error)"],
+      [{ error_code: 401, description: 'Unauthorized' }, "Call to 'x' failed! (401: Unauthorized)"],
+      [{ error_code: 403, description: 'Forbidden: user is deactivated' }, "Call to 'x' failed! (403: Forbidden: user is deactivated)"],
+      [{ error_code: 404, description: 'Not Found' }, "Call to 'x' failed! (404: Not Found)"],
+      [{ message: 'ECONNRESET: the connection was reset' }, 'ECONNRESET: the connection was reset'],
+    ]
+    // No username stored: an id on allowFrom with no entry of its own, and an
+    // id not on allowFrom, whose entry then counts for nothing.
+    for (const access of [{ allowFrom: ['7'], botUsernames: {} }, { allowFrom: ['1'], botUsernames: { '7': SEVEN } }]) {
+      for (const [fail, words] of cases) {
+        const t = telegram({ users: { '7': BOT7 }, fail: { 'getChatMember 7': fail } })
+        expect(await failsWith(fallback(t, access)('7'))).toBe(words)
+        expect(t.calls).toEqual(['getChatMember 7'])
+      }
+    }
+  })
+
+  test('with a stored entry that is no bot username, any refusal but flood control fails naming the command that replaces it', async () => {
+    const t = telegram({ users: { '7': BOT7 }, fail: { 'getChatMember 7': { error_code: 500, description: 'Internal Server Error' } } })
+    expect(await failsWith(fallback(t, { allowFrom: ['7'], botUsernames: { '7': 'seven_peerbat' } })('7')))
+      .toBe(`botUsernames entry for 7 is not a bot username; ${FIX('7')}`)
+    expect(t.calls).toEqual(['getChatMember 7'])
+  })
+
+  test('an id not in an allowFrom array, or a map without an own entry for it, fails with Telegram\'s 400 and what reaches the chat, with no getChat', async () => {
     const cases: { allowFrom: unknown; botUsernames: unknown }[] = [
       { allowFrom: ['1'], botUsernames: { '7': SEVEN } },
       { allowFrom: '17', botUsernames: { '7': SEVEN } },
@@ -339,18 +415,32 @@ describe('the first message to a bot that never wrote', () => {
     ]
     for (const access of cases) {
       const t = telegram({ users: { '7': BOT7 }, unopened: ['7'] })
-      expect(await failsWith(fallback(t, access)('7'))).toBe("Call to 'x' failed! (400: Bad Request: chat not found)")
+      expect(await failsWith(fallback(t, access)('7'))).toBe(`could not tell whether chat 7 is a bot: Call to 'x' failed! (400: Bad Request: chat not found); ${UNMET('7')}`)
       expect(t.calls).toEqual(['getChatMember 7'])
     }
+    const pinned = telegram({ users: { '7': BOT7 }, unopened: ['7'] })
+    expect(await failsWith(fallback(pinned, cases[0]!, true)('7'))).toBe(`could not tell whether chat 7 is a bot: Call to 'x' failed! (400: Bad Request: chat not found); ${UNMET('7')}${RESTART}`)
   })
 
   test('an entry the rule rejects fails with its own error, without its value, and with no getChat', async () => {
     for (const value of ['seven_peerbat', 'Seven-PeerBot', `@${SEVEN}`, 'abot', 7, null, [SEVEN], { name: SEVEN }]) {
       const t = telegram({ users: { '7': BOT7 }, unopened: ['7'] })
       const err = await failsWith(fallback(t, { allowFrom: ['7'], botUsernames: { '7': value } })('7'))
-      expect(err).toBe('botUsernames entry for 7 is not a bot username')
+      expect(err).toBe(`botUsernames entry for 7 is not a bot username; ${FIX('7')}`)
       expect(t.calls).toEqual(['getChatMember 7'])
     }
+  })
+
+  test('on a pinned server, each stored username fix also says the change waits for a restart', async () => {
+    const access = { allowFrom: ['7'], botUsernames: { '7': SEVEN } }
+    const entry = telegram({ users: { '7': BOT7 }, unopened: ['7'] })
+    expect(await failsWith(fallback(entry, { allowFrom: ['7'], botUsernames: { '7': 'seven_peerbat' } }, true)('7')))
+      .toBe(`botUsernames entry for 7 is not a bot username; ${FIX('7')}${RESTART}`)
+    const refused = telegram({ users: { '7': BOT7 }, unopened: ['7'], refuse: [SEVEN_LOWER] })
+    expect(await failsWith(fallback(refused, access, true)('7')))
+      .toBe(`could not open chat 7 by @${SEVEN}: getChat failed (400: Bad Request: chat not found); ${FIX('7')}${RESTART}`)
+    const elsewhere = telegram({ users: { '7': BOT7 }, unopened: ['7'], names: { seven_peerbot: 99 } })
+    expect(await failsWith(fallback(elsewhere, access, true)('7'))).toBe(`@${SEVEN} is chat 99, not 7; ${FIX('7')}${RESTART}`)
   })
 
   test('access is read at each lookup, so an entry added later counts', async () => {
@@ -360,6 +450,136 @@ describe('the first message to a bot that never wrote', () => {
     await failsWith(lookup('7'))
     access.botUsernames = { '7': SEVEN }
     expect((await lookup('7')).username).toBe(SEVEN)
+  })
+})
+
+describe('the words of an access failure', () => {
+  const BOTH = (id: string) => `chat ${id} is not allowlisted: only the owner allowlists a chat, in the terminal, with /telegram:access allow ${id} for a person, who is reached once they have written to this bot in a private chat, or /telegram:access bot ${id} @username for another bot`
+  const ONE_BOT = (id: string) => `chat ${id} is not allowlisted: only the owner adds another bot, in the terminal, with /telegram:access bot ${id} @username`
+  const ONE_PERSON = (id: string) => `chat ${id} is not allowlisted: only the owner allowlists a chat, in the terminal, with /telegram:access allow ${id}, and this person is reached once they have written to this bot in a private chat`
+  const GROUP = (id: string) => `chat ${id} is not allowlisted: only the owner allowlists a chat, in the terminal, with /telegram:access group add ${id}, since a negative id is a group's or a channel's`
+  const KEEP = (old: string) => `; keep group ${old} on the allowlist, so a later send to it names chat -1009`
+
+  test('a refused numeric id names the command that fits it, the id filled in', () => {
+    const none = notAllowlisted('7050', false, undefined)
+    expect(none).toBe(BOTH('7050'))
+    expect(none).not.toContain('group add')
+    const bot = notAllowlisted('7050', false, { is_bot: true, username: 'fifty_peer_bot' })
+    expect(bot).toBe(ONE_BOT('7050'))
+    expect(bot).not.toContain('fifty_peer_bot')
+    expect(bot).not.toContain('allow 7050')
+    const person = notAllowlisted('7050', false, { is_bot: false })
+    expect(person).toBe(ONE_PERSON('7050'))
+    expect(person).not.toContain('/telegram:access bot')
+    for (const peer of [undefined, { is_bot: true, username: 'fifty_peer_bot' }, { is_bot: false }]) {
+      const group = notAllowlisted('-1001654782309', false, peer)
+      expect(group).toBe(GROUP('-1001654782309'))
+      expect(group).not.toContain('allow -1001654782309')
+      expect(group).not.toContain('/telegram:access bot')
+    }
+  })
+
+  test('on a pinned server each refusal that names a command says the change waits for a restart, and on a live one none does', () => {
+    const forms: [string, string][] = [
+      [notAllowlisted('7050', true, undefined), BOTH('7050')],
+      [notAllowlisted('7050', true, { is_bot: true }), ONE_BOT('7050')],
+      [notAllowlisted('7050', true, { is_bot: false }), ONE_PERSON('7050')],
+      [notAllowlisted('-200', true, undefined), GROUP('-200')],
+    ]
+    for (const [pinned, live] of forms) expect(pinned).toBe(live + RESTART)
+    expect(notNumeric('@x', false)).toBe('chat @x is not allowlisted: chat ids are numeric, and only the owner adds another bot, in the terminal, with /telegram:access bot <id> @username')
+    expect(notNumeric('@x', true)).toBe(notNumeric('@x', false) + RESTART)
+    for (const live of [notAllowlisted('7050', false, undefined), notAllowlisted('-200', false, undefined), notNumeric('@x', false)]) {
+      expect(live).not.toContain('access.json')
+    }
+  })
+
+  test('an allowlisted id that did not come as text is told to pass it as text, with no command', () => {
+    const words = asText('7050')
+    expect(words).toBe('chat 7050 is allowlisted, but chat_id did not come as text: pass it as the text "7050"')
+    expect(words).not.toContain('/telegram:access')
+    expect(words).not.toContain('access.json')
+  })
+
+  test('the gate counts an id as given: allowFrom by element, a groups key as text', () => {
+    expect(allowlisted({ allowFrom: ['7050'] }, '7050')).toBe(true)
+    expect(allowlisted({ allowFrom: ['7050'] }, 7050)).toBe(false)
+    expect(allowlisted({ allowFrom: ['7050'] }, ['7050'])).toBe(false)
+    expect(allowlisted({ groups: { '-100': {} } }, '-100')).toBe(true)
+    expect(allowlisted({ groups: { '-100': {} } }, -100)).toBe(true)
+    expect(allowlisted({ groups: ['-100'] }, '0')).toBe(false)
+    expect(allowlisted({ groups: Object.create({ '-100': {} }) }, '-100')).toBe(false)
+    expect(allowlisted({ allowFrom: '7050', groups: null }, '7050')).toBe(false)
+  })
+
+  test('a group Telegram moved names its new id and the command that keeps the old group\'s settings', () => {
+    const moved = (entry: unknown, pinned = false) => groupMoved('-100', '-1009', { allowFrom: ['1'], groups: { '-100': entry } }, pinned)
+    const lead = 'Telegram moved group -100 to chat -1009, where its messages now go: only the owner allowlists that chat, in the terminal,'
+    expect(moved({ requireMention: false, allowFrom: ['5', '6'] })).toBe(`${lead} with /telegram:access group add -1009 --no-mention --allow 5,6, which keeps the settings of group -100${KEEP('-100')}`)
+    for (const entry of [{ requireMention: true, allowFrom: [] }, { allowFrom: null }, {}]) {
+      expect(moved(entry)).toBe(`${lead} with /telegram:access group add -1009, which keeps the settings of group -100${KEEP('-100')}`)
+    }
+    for (const entry of [{ allowFrom: '5' }, { allowFrom: [5] }, { requireMention: 0 }]) {
+      const words = moved(entry)
+      expect(words).toBe(`${lead} by copying the entry of group -100 in access.json to -1009 by hand, since /telegram:access group add cannot write its settings${KEEP('-100')}`)
+      expect(words).not.toContain('group add -1009')
+    }
+    expect(groupMoved('-4123', '-1009', { allowFrom: ['1', '-4123'], groups: {} }, false))
+      .toBe(`Telegram moved group -4123 to chat -1009, where its messages now go: only the owner allowlists that chat, in the terminal, with /telegram:access allow -1009${KEEP('-4123')}`)
+    // An old id on allowFrom as a JSON number, which the gate lets through
+    // for a chat_id sent as that number, reaches here as text.
+    expect(groupMoved('-4123', '-1009', { allowFrom: [-4123], groups: {} }, false))
+      .toBe(`Telegram moved group -4123 to chat -1009, where its messages now go: only the owner allowlists that chat, in the terminal, with /telegram:access allow -1009${KEEP('-4123')}`)
+    expect(moved({ requireMention: false, allowFrom: ['5', '6'] }, true)).toBe(`${lead} with /telegram:access group add -1009 --no-mention --allow 5,6, which keeps the settings of group -100${KEEP('-100')}${RESTART}`)
+    expect(moved({ allowFrom: '5' }, true)).toBe(`${lead} by copying the entry of group -100 in access.json to -1009 by hand, since /telegram:access group add cannot write its settings${KEEP('-100')}${RESTART}`)
+    expect(groupMoved('-4123', '-1009', { allowFrom: ['-4123'] }, true)).toContain(`allow -1009${KEEP('-4123')}${RESTART}`)
+  })
+
+  test('a moved group whose old id has left the allowlist since the gate passed names group add for the new id alone', () => {
+    const gone = 'Telegram moved group -100 to chat -1009, where its messages now go: only the owner allowlists that chat, in the terminal, with /telegram:access group add -1009'
+    expect(groupMoved('-100', '-1009', { allowFrom: ['1'], groups: {} }, false)).toBe(gone)
+    expect(groupMoved('-100', '-1009', { allowFrom: ['1'], groups: {} }, true)).toBe(gone + RESTART)
+  })
+
+  test('a group moved to an id already allowlisted names no command, pinned or not', () => {
+    const already = 'Telegram moved group -100 to chat -1009, which is already allowlisted, so a new message to that group goes to chat -1009'
+    for (const entry of [{ requireMention: false, allowFrom: ['5', '6'] }, {}, { allowFrom: '5' }]) {
+      for (const pinned of [false, true]) {
+        expect(groupMoved('-100', '-1009', { allowFrom: ['1', '-1009'], groups: { '-100': entry } }, pinned)).toBe(already)
+        expect(groupMoved('-100', '-1009', { allowFrom: ['1'], groups: { '-100': entry, '-1009': {} } }, pinned)).toBe(already)
+      }
+    }
+    expect(groupMoved('-4123', '-1009', { allowFrom: ['-4123', '-1009'] }, true)).toBe(already.replace('-100 ', '-4123 '))
+    // A groups array, or a key the object only inherits, lets nothing through.
+    const array = groupMoved('-100', '-1009', { allowFrom: ['-100'], groups: ['-1009'] as unknown }, false)
+    expect(array).toContain('/telegram:access allow -1009')
+    const inherited = groupMoved('-100', '-1009', { allowFrom: [], groups: Object.assign(Object.create({ '-1009': {} }), { '-100': {} }) }, false)
+    expect(inherited).toContain('/telegram:access group add -1009')
+  })
+
+  test('every form that names a command or access.json says only the owner runs it, in the terminal', () => {
+    const forms: string[] = []
+    for (const pinned of [false, true]) {
+      forms.push(notNumeric('@x', pinned), unmetChat('7', pinned), storedUsernameFix('7', pinned))
+      for (const peer of [undefined, { is_bot: true }, { is_bot: false }]) forms.push(notAllowlisted('7050', pinned, peer), notAllowlisted('-200', pinned, peer))
+      for (const entry of [{ requireMention: false, allowFrom: ['5'] }, {}, { allowFrom: '5' }]) {
+        forms.push(groupMoved('-100', '-1009', { groups: { '-100': entry } }, pinned), groupMoved('-100', '-1009', { groups: { '-100': entry, '-1009': {} } }, pinned))
+      }
+      forms.push(groupMoved('-4123', '-1009', { allowFrom: ['-4123'] }, pinned), groupMoved('-4123', '-1009', { allowFrom: [] }, pinned))
+    }
+    const named = forms.filter(f => f.includes('/telegram:access') || f.includes('access.json'))
+    expect(named.length).toBeGreaterThan(20)
+    for (const form of named) {
+      expect(form).toContain('only the owner')
+      expect(form).toContain('in the terminal')
+    }
+    const free = forms.filter(f => f.includes('already allowlisted'))
+    expect(free.length).toBe(6)
+    for (const form of free) {
+      expect(form).not.toContain('/telegram:access')
+      expect(form).not.toContain('access.json')
+    }
+    expect(asText('7050')).not.toMatch(/\/telegram:access|access\.json/)
   })
 })
 
