@@ -114,9 +114,10 @@ describe('replyMeta', () => {
     expect(replyMeta(msg(richQuote(['  ', ' \n '])))).toEqual({})
   })
 
-  test('a quote whose text Telegram fills keeps that text', () => {
+  test('a quote whose text Telegram fills keeps that text, and a text of spaces gives way to its rich texts', () => {
     const m = msg({ reply_to_message: richReply, quote: { text: 'Deploy is done.', rich_texts: ['other words'], position: 0 } })
     expect(replyMeta(m).reply_quote).toBe('Deploy is done.')
+    expect(replyMeta(msg({ reply_to_message: richReply, quote: { text: ' ', rich_texts: ['other words'], position: 0 } })).reply_quote).toBe('other words')
   })
 
   test('a reply to a rich message reads a custom emoji as its emoji and a button piece as its whole label', () => {
