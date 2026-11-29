@@ -566,6 +566,28 @@ describe.skipIf(process.platform !== 'linux')('an image Telegram will not take a
     await srv.close()
   }, 40000)
 
+  test('an image over the size Telegram takes as a photo, last with buttons and a reply target, goes as a document carrying both, and the button record holds it', async () => {
+    const dir = state()
+    const srv = await server(dir)
+    const [big] = inbox(dir, 'big.png')
+    truncateSync(big!, PHOTO_MAX_BYTES + 1)
+    const answer = ok(await tool(srv, 'reply', { chat_id: '1', text: 'a large picture', reply_to: '77', files: [big], buttons: [['Yes', 'No']] }, 30_000))
+    const sent = sends(dir)
+    expect(sent.map(shape)).toEqual([
+      ['sendMessage', null, null],
+      ['sendDocument', 'file:big.png', null],
+    ])
+    expect(calls(dir).filter(c => c.method === 'sendPhoto')).toEqual([])
+    const doc = sent[1]!
+    expect(doc.message_id).toBe(101)
+    expect(labels(doc)).toEqual(['Yes', 'No'])
+    expect(JSON.parse(doc.payload.reply_parameters)).toEqual({ message_id: 77 })
+    expect(doc.payload.disable_content_type_detection).toBe('true')
+    expect(record(dir).entries).toEqual([expect.objectContaining({ chat: '1', message: doc.message_id, rows: [['Yes', 'No']] })])
+    expect(answer).toBe(`sent 2 parts (ids: 100, 101); buttons on message ${doc.message_id}; what each holds: 100 text, 101 file; went as a document, not a photo: 101 big.png (${PHOTO_MAX_BYTES + 1} bytes, over the ${PHOTO_MAX_BYTES} Telegram takes as a photo)`)
+    await srv.close()
+  }, 40000)
+
   test('a reply with an empty file, an image or any other, is refused naming it, with no Telegram call and no button record', async () => {
     const dir = state()
     const srv = await server(dir)
