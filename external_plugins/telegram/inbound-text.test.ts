@@ -74,6 +74,20 @@ describe('createTexts', () => {
     expect(files(dir).reduce((sum, n) => sum + onDisk(join(dir, n)), 0)).toBeLessThanOrEqual(2 * b)
   })
 
+  // The file just written stays though it is not the newest file there, as
+  // after the clock stepped back: files an earlier server left carry later times.
+  test('the file just written stays at a look though files an earlier server left are newer, as after the clock stepped back', () => {
+    const dir = folder()
+    mkdirSync(dir, { recursive: true })
+    const b = hundred(dir)
+    const later = Math.floor(Date.now() / 1000) + 3600
+    const left = ['1-9-1.txt', '2-9-1.txt', '3-9-1.txt']
+    left.forEach((n, i) => { writeFileSync(join(dir, n), 'o'.repeat(100)); utimesSync(join(dir, n), later + i, later + i) })
+    const t = createTexts(dir, { now: ticking(), log: quiet, max: 4 * b, floor: 2 * b })
+    const kept = basename(t.keep('n'.repeat(100)).text_path!)
+    expect(files(dir)).toEqual(['3-9-1.txt', kept].sort())
+  })
+
   test('a text that cannot be written gives no text_path and one log line for the run of failures, never the content, and a write that succeeds ends the run', () => {
     const dir = folder()
     const lines: string[] = []
