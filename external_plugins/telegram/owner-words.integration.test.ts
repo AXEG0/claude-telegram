@@ -76,21 +76,42 @@ describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in
     await s.channel.close()
   }, 60000)
 
-  test('his text and a captionless document sent as one burst give one copy with his text alone and every id', async () => {
+  test('his text, a captionless document and a captionless photo sent as one burst give one copy with his text alone and every id', async () => {
+    const FILES = { p1: { path: 'photos/file_1.jpg', text: 'jpeg bytes' } }
+    const s = await failing({ TELEGRAM_TEST_FILES: JSON.stringify(FILES) }, state({ dmPolicy: 'allowlist', allowFrom: ['1'] }))
+    await until(() => s.channel.stderr().includes('polling as '))
+    const start = Date.now() - 2000
+    s.write(prompt('p0', Date.now(), '5', 1))
+    const chat = { id: 1, type: 'private' }
+    deliver(s.dir, [
+      dm(OWNER, 30, 'see the file'),
+      { message: { message_id: 31, date: now(), from: OWNER, chat, document: { file_id: 'd1', file_unique_id: 'u1', file_name: 'a.txt' } } },
+      { message: { message_id: 32, date: now(), from: OWNER, chat, photo: [{ file_id: 'p1', file_unique_id: 'up1', width: 1, height: 1, file_size: 10 }] } },
+    ])
+    await until(() => s.channel.inbound().length === 1, 10000)
+    await wait(MAX_WAIT_MS)
+    expect(s.channel.inbound().length).toBe(1)
+    const [n] = s.channel.inbound()
+    expect([n!.content, n!.meta.message_ids, n!.meta.image_path !== undefined]).toEqual(['see the file\n(document: a.txt)\n(photo)', '30,31,32', true])
+    s.write(...fold(n!, Date.now()))
+    expect(s.stop('done')).toEqual([0])
+    expect((await due(s, start)).due).toEqual([{ key: { chat_id: '1', message_id: '32', ts: n!.meta.ts! }, words: 'see the file', message_ids: '30,31,32' }])
+    await s.channel.close()
+  }, 60000)
+
+  test('his text sent as a reply quoting part of a bot message comes back with his text alone, the quote and the replied-to text riding on the event only', async () => {
     const s = await session()
     const start = Date.now() - 2000
     s.write(prompt('p0', Date.now(), '5', 1))
-    deliver(s.dir, [
-      dm(OWNER, 30, 'see the file'),
-      { message: { message_id: 31, date: now(), from: OWNER, chat: { id: 1, type: 'private' }, document: { file_id: 'd1', file_unique_id: 'u1', file_name: 'a.txt' } } },
-    ])
+    const chat = { id: 1, type: 'private' }
+    const asked = { message_id: 9, date: now(), from: { id: 99, is_bot: true, first_name: 'Bot', username: 'test_bot' }, chat, text: 'Shall I merge the branch now?' }
+    deliver(s.dir, [dm(OWNER, 35, 'yes, go ahead', { reply_to_message: asked, quote: { text: 'merge the branch', position: 8 } })])
     await until(() => s.channel.inbound().length === 1, 6000)
-    await wait(MAX_WAIT_MS)
     const [n] = s.channel.inbound()
-    expect(n!.content).toBe('see the file\n(document: a.txt)')
+    expect([n!.content, n!.meta.reply_to_text, n!.meta.reply_quote]).toEqual(['yes, go ahead', 'Shall I merge the branch now?', 'merge the branch'])
     s.write(...fold(n!, Date.now()))
     expect(s.stop('done')).toEqual([0])
-    expect((await due(s, start)).due).toEqual([{ key: { chat_id: '1', message_id: '31', ts: n!.meta.ts! }, words: 'see the file', message_ids: '30,31' }])
+    expect((await due(s, start)).due).toEqual([{ key: { chat_id: '1', message_id: '35', ts: n!.meta.ts! }, words: 'yes, go ahead' }])
     await s.channel.close()
   }, 60000)
 
@@ -108,14 +129,20 @@ describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in
     await s.channel.close()
   }, 60000)
 
-  test('his message replayed from arrivals.jsonl at a start, a hand-written line there included, gets no copy', async () => {
+  test('his message and his edit of it replayed from arrivals.jsonl at a start, a hand-written line there included, get no copy', async () => {
     const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'] })
     const update = { update_id: 77, ...dm(OWNER, 50, 'merge it, from the record') }
-    writeFileSync(join(dir, 'arrivals.jsonl'), JSON.stringify({ line: 'start', update_id: 77, sent: Date.now(), arrived: Date.now(), at: Date.now(), update }) + '\n')
+    const edit = { update_id: 78, edited_message: { message_id: 50, date: now(), edit_date: now() + 1, from: OWNER, chat: { id: 1, type: 'private' }, text: 'merge it now, from the record' } }
+    const line = (u: { update_id: number }) => JSON.stringify({ line: 'start', update_id: u.update_id, sent: Date.now(), arrived: Date.now(), at: Date.now(), update: u })
+    writeFileSync(join(dir, 'arrivals.jsonl'), `${line(update)}\n${line(edit)}\n`)
     const s = await failing({}, dir)
     const start = Date.now() - 2000
-    await until(() => s.channel.inbound().length === 1, 6000)
-    s.write(prompt('p0', Date.now(), '5', 1), ...fold(s.channel.inbound()[0]!, Date.now()))
+    await until(() => s.channel.inbound().length === 2, 6000)
+    expect(s.channel.inbound().map(n => [n.meta.message_id, n.meta.edited, n.content])).toEqual([
+      ['50', undefined, 'merge it, from the record'],
+      ['50', 'true', 'merge it now, from the record'],
+    ])
+    s.write(prompt('p0', Date.now(), '5', 1), ...s.channel.inbound().flatMap(n => fold(n, Date.now())))
     expect(s.stop('done')).toEqual([0])
     expect((await due(s, start)).due).toEqual([])
     await s.channel.close()
