@@ -500,6 +500,12 @@ describe('hooks/answer.ts', () => {
     run(dir, pre('s2', sub))
     expect(answer(dir)).toBe(second)
     expect(readdirSync(join(dir, 'turns')).sort()).toEqual(['answer-4242', 'started-4242', `started-4242-${sub.agent_id}`])
+    // The subagent's batch end is its own: its next call is a first one, and the main session's batch is untouched.
+    run(dir, batch(['s1', 's2'], sub))
+    expect(existsSync(join(dir, 'turns', 'batch-4242'))).toBe(false)
+    await Bun.sleep(20)
+    run(dir, pre('s3', sub))
+    expect(answer(dir)).toBeGreaterThan(second)
   })
 
   test('a call run for another session writes nothing and costs the next real call nothing', () => {
