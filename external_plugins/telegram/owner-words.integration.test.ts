@@ -201,6 +201,49 @@ describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in
     await s.channel.close()
   }, 60000)
 
+  test('a press and a reaction by another person in their own chat, each folded mid-turn, get no copy', async () => {
+    const s = await session({ TELEGRAM_TEST_CHATS: JSON.stringify({ ids: 100 }) })
+    const r = await s.channel.request('tools/call', { name: 'reply', arguments: { chat_id: '5', text: 'Merge now?', buttons: [['Yes', 'No']] } })
+    const asked = Number(/; buttons on message (\d+)$/.exec(r.result.content[0].text)![1])
+    // A person's chat can take a rich send: the keyboard is read from the call
+    // that sent the message, whichever method it was.
+    const sent = calls(s.dir).find(c => c.message_id === asked && c.payload.reply_markup !== undefined)!
+    const markup = typeof sent.payload.reply_markup === 'string' ? JSON.parse(sent.payload.reply_markup) : sent.payload.reply_markup
+    const yes = markup.inline_keyboard.flat().find((b: { text: string }) => b.text === 'Yes').callback_data
+    const start = Date.now() - 2000
+    s.write(prompt('p0', Date.now(), '5', 1))
+    const chat = { id: 5, type: 'private' }
+    deliver(s.dir, [
+      { message_reaction: { chat, message_id: asked, user: PERSON, date: now(), old_reaction: [], new_reaction: [{ type: 'emoji', emoji: '👍' }] } },
+      { callback_query: { id: 'cb1', chat_instance: 'c', data: yes, from: PERSON, message: { message_id: asked, date: now(), chat, text: 'Merge now?', reply_markup: markup } } },
+    ])
+    await until(() => s.channel.inbound().length === 2, 6000)
+    expect(s.channel.inbound().map(n => [n.meta.chat_id, n.meta.user_id, n.meta.reaction ?? n.meta.button])).toEqual([['5', '5', '👍'], ['5', '5', 'Yes']])
+    for (const n of s.channel.inbound()) s.write(...fold(n, Date.now()))
+    expect(s.stop('done')).toEqual([0])
+    expect(await due(s, start)).toEqual({ user_id: '1', due: [], keys: [] })
+    await s.channel.close()
+  }, 60000)
+
+  test('his message sent through an inline bot and his edit of it, each folded mid-turn, get no copy', async () => {
+    const s = await session()
+    const start = Date.now() - 2000
+    s.write(prompt('p0', Date.now(), '5', 1))
+    const via_bot = { id: 8, is_bot: true, first_name: 'g', username: 'gifbot' }
+    deliver(s.dir, [dm(OWNER, 14, 'a result', { via_bot })])
+    await until(() => s.channel.inbound().length === 1, 6000)
+    deliver(s.dir, [{ edited_message: { message_id: 14, date: now(), edit_date: now() + 1, from: OWNER, chat: { id: 1, type: 'private' }, text: 'a result, changed', via_bot } }])
+    await until(() => s.channel.inbound().length === 2, 6000)
+    expect(s.channel.inbound().map(n => [n.meta.message_id, n.meta.via_bot, n.meta.edited, n.content])).toEqual([
+      ['14', 'gifbot', undefined, 'a result'],
+      ['14', 'gifbot', 'true', 'a result, changed'],
+    ])
+    for (const n of s.channel.inbound()) s.write(...fold(n, Date.now()))
+    expect(s.stop('done')).toEqual([0])
+    expect(await due(s, start)).toEqual({ user_id: '1', due: [], keys: [] })
+    await s.channel.close()
+  }, 60000)
+
   test('a server that polls nothing answers nothing', async () => {
     const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'] })
     const srv = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_ALERT_CHAT: '1' })
