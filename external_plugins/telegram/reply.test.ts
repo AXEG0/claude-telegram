@@ -82,8 +82,8 @@ describe('replyMeta', () => {
   })
 
   test('a quoted text of several pieces reads them with nothing between: a bold word, a custom emoji as its emoji, a formula as its source', () => {
-    const pieces = ['costs ', { type: 'bold', text: 'about' }, ' ', { type: 'custom_emoji', custom_emoji_id: 'e1', alternative_text: '💰' }, ' or ', { type: 'mathematical_expression', expression: 'x^2' }]
-    expect(replyMeta(msg(richQuote([pieces], { reply_to_message: richReply })), 'helper_bot').reply_quote).toBe('costs about 💰 or x^2')
+    const pieces = ['costs ', { type: 'bold', text: 'about' }, ' ', { type: 'custom_emoji', custom_emoji_id: 'e1', alternative_text: '💰' }, ' or ', { type: 'mathematical_expression', expression: 'x^2' }, '.']
+    expect(replyMeta(msg(richQuote([pieces], { reply_to_message: richReply })), 'helper_bot').reply_quote).toBe('costs about 💰 or x^2.')
   })
 
   test('a quoted spoiler gives its words, and a piece of a kind not known yet the text it holds', () => {
