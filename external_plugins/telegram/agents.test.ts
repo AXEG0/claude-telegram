@@ -3154,6 +3154,47 @@ describe('createAgentStream', () => {
       expect(h.records.slice(recorded)).toEqual([])
     })
 
+    test('a late edit answered "message is not modified" after a server error records what the message shows, so a second late stop that reads the same makes no edit', async () => {
+      const h = harness('1001')
+      await h.tick()
+      const t0 = h.now()
+      h.events.push(start(h, 'a1'), start(h, 'a2'))
+      const job = line(userText('u1', t0, 'Long job'))
+      h.write('/s/agent-a1.jsonl', job)
+      h.write('/s/agent-a2.jsonl', job)
+      await h.tick()
+      const until = t0 + HOUR + 4 * MINUTE + 30_000
+      while (h.now() < until) {
+        h.advance(Math.min(25 * MINUTE, until - h.now()))
+        h.write('/s/agent-a1.jsonl', job); h.write('/s/agent-a2.jsonl', job)
+        await h.tick()
+      }
+      h.advance(30_000)
+      h.write('/s/agent-a1.jsonl', job + line(apiError('e1', h.now(), 'overloaded')))
+      h.write('/s/agent-a2.jsonl', job + line(apiError('e2', h.now(), 'overloaded')))
+      await h.tick()
+      h.advance(CHAT_GAP_MS); await h.tick()
+      // The first one's stop hook: its late edit gets a 502, which Telegram
+      // applied, so the next slot's same edit is answered "not modified".
+      h.advance(CHAT_GAP_MS)
+      h.events.push({ t: h.now(), event: 'stop', agent_id: 'a1' })
+      h.failEditWith({ error_code: 502, description: 'Bad Gateway' })
+      await h.tick()
+      h.failEditWith({ error_code: 400, description: 'Bad Request: message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message' })
+      h.advance(CHAT_GAP_MS); await h.tick()
+      h.failEditWith(undefined)
+      const notModified = h.attempts.at(-1)!
+      expect(notModified.text).toBe('🤖 Subagents\n1. ✅ Done in 1h 5m · general-purpose\n2. ❌ Failed after 1h 5m (overloaded) · general-purpose')
+      expect(String((notModified.error as { description: string }).description)).toContain('message is not modified')
+      // The second one's stop hook, with the same error class.
+      const recorded = h.records.length
+      h.advance(5000)
+      h.events.push({ t: h.now(), event: 'stop', agent_id: 'a2', outcome: 'failed', error: 'overloaded' })
+      for (let i = 0; i < 4; i++) { await h.tick(); h.advance(CHAT_GAP_MS) }
+      expect(h.attempts.at(-1)).toBe(notModified)
+      expect(h.records.slice(recorded)).toEqual([])
+    })
+
     test('a refusal that never ends still ends the message after five refused calls, though frames between them are taken', async () => {
       const h = harness('1001')
       await h.tick()
@@ -3270,6 +3311,57 @@ describe('createAgentStream', () => {
       expect(h.edits.slice(-2).map(e => e.text)).toEqual([running.text, failed.text])
       expect(h.attempts.at(-1)!.at).toBe(running.at + CHAT_GAP_MS)
       expect(h.records.at(-1)).toEqual({ at: running.at + CHAT_GAP_MS, op: 'remove', chat: '1001', id: 7 })
+    })
+
+    test('a close made while a refused edit is on its way makes no closing edit when the message still shows the close-time frame, and its record goes', async () => {
+      // A failure at 1h 5m, shown; its run goes on at the next tick and fails
+      // again with the same error class inside the same minute of its clock,
+      // while the frame showing it running is on its way and Telegram refuses
+      // it, with a 429 or a plain 400: the message still shows the failure,
+      // which is the close-time frame.
+      for (const error of [
+        { description: 'Too Many Requests', parameters: { retry_after: 20 } },
+        { error_code: 400, description: 'Bad Request: chat not found' },
+      ]) {
+        const h = harness('1001')
+        await h.tick()
+        const t0 = h.now()
+        h.events.push(start(h))
+        const job = line(userText('u1', t0, 'Long job'))
+        h.write('/s/agent-a1.jsonl', job)
+        await h.tick()
+        await busyTo(h, t0 + HOUR + 4 * MINUTE + 30_000, 'a1', job)
+        h.advance(30_000)
+        h.write('/s/agent-a1.jsonl', job + line(apiError('e1', h.now(), 'overloaded')))
+        await h.tick()
+        const failed = h.attempts.at(-1)!
+        expect(failed).toMatchObject({ text: '🤖 Subagents\n1. ❌ Failed after 1h 5m (overloaded) · general-purpose', error: undefined })
+        h.advance(AGENT_TICK_MS)
+        const goesOn = job + line(apiError('e1', failed.at, 'overloaded')) + line(assistantText('t1', h.now(), 'Going on'))
+        h.write('/s/agent-a1.jsonl', goesOn)
+        await h.tick()
+        await tickTo(h, failed.at + CHAT_GAP_MS - AGENT_TICK_MS)
+        // The tick that sends the running frame, and the close, before
+        // Telegram's answer to that edit is read.
+        h.advance(AGENT_TICK_MS)
+        h.failEditWith(error)
+        h.stream.tick()
+        h.advance(2000)
+        h.write('/s/agent-a1.jsonl', goesOn + line(apiError('e2', h.now(), 'overloaded')))
+        h.advance(1000)
+        const recorded = h.records.length
+        const closedAt = h.now()
+        await h.stream.close(closedAt + CHAT_GAP_MS)
+        h.failEditWith(undefined)
+        // The edit's own call runs once the clock has moved on to the close.
+        const running = h.attempts.find(a => a.at > failed.at)!
+        expect(running).toMatchObject({ at: closedAt, text: `🤖 Subagents\n1. ⏳ general-purpose · ${WRITING} · 1h 5m`, error })
+        expect(h.attempts.filter(a => a.at > failed.at)).toEqual([running])
+        expect(h.records.slice(recorded)).toEqual([
+          { at: closedAt, op: 'write', chat: '1001', id: 7, text: failed.text },
+          { at: closedAt, op: 'remove', chat: '1001', id: 7 },
+        ])
+      }
     })
   })
 })
