@@ -246,6 +246,11 @@ describe('the summary', () => {
       call(1, D + 9 * M, { call: 'sendChatAction', chat: '1', ok: null, error: 'HttpError/AbortError' }),
       call(1, D + 9 * M + 4 * S, { call: 'sendChatAction', chat: '1', ok: null, error: 'HttpError/AbortError' }),
       call(1, D + 9 * M + 8 * S, { call: 'sendChatAction', chat: '1', ok: null, error: 'HttpError/AbortError' }),
+      // The subagents message, sent silent before the window, and two of its
+      // edits Telegram left unanswered.
+      call(1, D - H, { call: 'sendMessage', chat: '1', ok: true, message_id: 50, silent: true }),
+      call(1, D + 10 * M, { call: 'editMessageText', chat: '1', ok: null, error: 'HttpError/AbortError', message_id: 50 }),
+      call(1, D + 11 * M, { call: 'editMessageText', chat: '1', ok: false, error_code: 502, message_id: 50 }),
     ])
     const out = run(dir)
     const list = out.split('writes Telegram left unanswered:\n')[1]!.split('\nfailed polls')[0]!.split('\n')
@@ -253,6 +258,7 @@ describe('the summary', () => {
       `  ${at(D + 2 * M - 500 * S)} sendMessage chat 1: no answer HttpError/AbortError, 500000 ms`,
       `  ${at(D + 3 * M - 100)} editMessageText (other) chat 1: answered 502, 100 ms`,
       `  ${at(D + 8 * M - 100)} setMessageReaction chat 1: no answer HttpError/AbortError, 100 ms`,
+      `  editMessageText (list) chat 1: 2, first left ${at(D + 10 * M - 100)}, last ${at(D + 11 * M - 100)}`,
       `  sendChatAction chat 1: 3, first left ${at(D + 9 * M - 100)}, last ${at(D + 9 * M + 8 * S - 100)}`,
       `  setMyCommands: 1, first left ${at(D + M + 10 - 30 * S)}, last ${at(D + M + 10 - 30 * S)}`,
     ])
