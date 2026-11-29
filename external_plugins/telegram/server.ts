@@ -25,7 +25,7 @@ import { execFileSync } from 'child_process'
 import { basename, join, extname } from 'path'
 import { ancestorPids, busyFiles, createTyping, markerFiles, readBusyAt, readTurnEnd, REFRESH_MS, subagentFiles } from './typing.ts'
 import { fetchPhoto, STT_KINDS, sttConfig, transcribeTelegramFile, type FileWork } from './stt.ts'
-import { createArrivals, type DoneSeed, type StartLine } from './arrivals.ts'
+import { createArrivals, type DoneSeed, type ReplayEntry, type ResultLine, type ResultSeed } from './arrivals.ts'
 import { AGENT_TICK_MS, agentEventFile, CHAT_GAP_MS, CLOSING_EDIT_MS, createAgentStream, createEventReader } from './agents.ts'
 import { createPanelStore } from './panels.ts'
 import { createCopy, logCall, setupLog, type Copy, type CopyLine } from './log.ts'
@@ -183,6 +183,10 @@ let conflicted = false
 // The time each update arrived, for a press: grammY handles a round's updates
 // one by one, so a press can wait behind another's swap before its handler runs.
 const arrived = new WeakMap<object, number>()
+// The replay's mark: each update the replay at start hands in, keyed by the
+// update object it hands to bot.handleUpdate, with its stored entry and the
+// result line the record holds beside it. See arrivals.ts.
+const replaying = new WeakMap<object, ReplayEntry>()
 bot.api.config.use(async (prev, method, payload, signal) => {
   const res = await prev(method, payload, signal)
   if (method === 'getUpdates' && !res.ok && res.error_code === 409) conflicted = true
@@ -2065,6 +2069,26 @@ type AttachmentMeta = {
   name?: string
 }
 
+// What a message's file work made, with the model that made a transcript.
+type Made = FileWork & { model?: string }
+
+// The work's result a replayed message's result line holds, when it is final:
+// a recording's transcript, or a photo's saved file. A failure is not final,
+// and a line that does not fit the message's kind is ignored, so the work
+// runs as for any message.
+function heldResult(line: ResultLine | undefined, photo: boolean, attachment: AttachmentMeta | undefined): Made | undefined {
+  if (!line || !attachment) return undefined
+  const str = (v: unknown) => (typeof v === 'string' ? v : undefined)
+  if (photo) return line.outcome === 'photo saved' && str(line.path) ? { path: line.path, steps: {} } : undefined
+  if (!STT_KINDS.has(attachment.kind) || line.outcome !== 'transcribed' || str(line.text) === undefined) return undefined
+  return {
+    text: line.text,
+    ...(str(line.path) !== undefined ? { path: line.path } : {}),
+    ...(str(line.transcribed_by) !== undefined ? { model: line.transcribed_by } : {}),
+    steps: {},
+  }
+}
+
 // Filenames and titles are uploader-controlled. They land inside the <channel>
 // notification — delimiter chars would let the uploader break out of the tag
 // or forge a second meta entry.
@@ -2151,12 +2175,19 @@ async function handleInbound(
       .catch(() => {})
   }
 
+  // A transcript or a saved photo the record held for a replayed message: it
+  // goes in as the work's result, with no lookup, download or transcription,
+  // even with speech to text off since. A failure it held is tried afresh.
+  const held = heldResult(replaying.get(ctx.update)?.result, photo, attachment)
+
   // The message's file work starts now, beside the update loop, under the
   // limit counted from its arrival or its replay: other chats, reactions and
   // presses never wait for it. Only its delivery waits, in the sender's lane.
-  const speaking = STT !== undefined && attachment !== undefined && STT_KINDS.has(attachment.kind)
+  // Once shutdown has begun none starts: the closing batcher hands the
+  // message on nowhere, and the next server replays it.
+  const speaking = attachment !== undefined && STT_KINDS.has(attachment.kind) && (STT !== undefined || held !== undefined)
   const fileOpts = { api: bot.api, token: TOKEN!, inboxDir: INBOX_DIR, from: arrivedAt }
-  const work: Promise<FileWork> | undefined = photo && attachment
+  const fileWork = (): Promise<FileWork> | undefined => photo && attachment
     ? fetchPhoto({ ...fileOpts, fileId: attachment.file_id })
     : speaking
       ? transcribeTelegramFile({ ...fileOpts, cfg: STT!, fileId: attachment!.file_id, mime: attachment!.mime, size: attachment!.size })
@@ -2164,6 +2195,21 @@ async function handleInbound(
 
   // A step that throws still hands its message on, with the reason.
   const failed = (err: unknown): FileWork => ({ reason: `${err}`, steps: {} })
+  // What the work made goes into the record as it ends, before the lane can
+  // hand the message on, and while it still waits behind a slower file of its
+  // sender's; a work that ends once shutdown has begun writes nothing, and
+  // the next server does the work again. A held result is in the record
+  // already.
+  const work: Promise<Made> | undefined = shuttingDown
+    ? undefined
+    : held
+      ? Promise.resolve(held)
+      : fileWork()?.catch(failed).then(done => {
+        const made: Made = { ...done, ...(speaking && done.text !== undefined ? { model: STT!.model } : {}) }
+        if (!shuttingDown) arrivals.result(resultOf(made))
+        return made
+      })
+
   batcher.inOrder(batchKey, () => {
     const queued = Date.now() - startedAt
     // The sender's batch waits while this message's photo or audio is fetched.
@@ -2172,8 +2218,22 @@ async function handleInbound(
     return work.catch(failed).then(done => handOn(done, queued))
   })
 
+  // The result line for what the work made.
+  function resultOf(made: Made): ResultSeed {
+    const update_id = ctx.update.update_id
+    if (photo) return made.path !== undefined
+      ? { update_id, outcome: 'photo saved', path: made.path }
+      : { update_id, outcome: 'photo missing', ...(made.reason !== undefined ? { reason: made.reason } : {}) }
+    if (made.text !== undefined) return { update_id, outcome: 'transcribed', text: made.text, path: made.path, transcribed_by: made.model }
+    return {
+      update_id, outcome: 'untranscribed',
+      ...(made.reason !== undefined ? { reason: made.reason } : {}),
+      ...(made.path !== undefined ? { path: made.path } : {}),
+    }
+  }
+
   // Builds the item and hands it on, in one step with nothing awaited.
-  function handOn(done: FileWork | undefined, queued: number): void {
+  function handOn(done: Made | undefined, queued: number): void {
     const imagePath = photo ? done?.path : undefined
     const speech = speaking && done?.text !== undefined ? done : undefined
     const unheard = speaking && done?.text === undefined ? done : undefined
@@ -2191,7 +2251,11 @@ async function handleInbound(
         ts: new Date((ctx.message?.date ?? 0) * 1000).toISOString(),
         ...replyMeta(ctx.message, botUsername),
         ...(imagePath ? { image_path: imagePath } : {}),
-        ...(speech ? { transcribed_by: STT!.model, audio_path: speech.path!, attachment_kind: attachment!.kind } : {}),
+        ...(speech ? {
+          ...(speech.model !== undefined ? { transcribed_by: speech.model } : {}),
+          ...(speech.path !== undefined ? { audio_path: speech.path } : {}),
+          attachment_kind: attachment!.kind,
+        } : {}),
         ...(attachment && !speech && !imagePath ? {
           attachment_kind: attachment.kind,
           attachment_file_id: attachment.file_id,
@@ -2244,8 +2308,11 @@ async function replayArrivals(): Promise<void> {
   replayed = true
   try {
     const { replay, skip } = arrivals.open()
-    await arrivals.replay(replay, async (update: unknown, _entry: StartLine) => {
-      if (update && typeof update === 'object') arrived.set(update, Date.now())
+    await arrivals.replay(replay, async (update: unknown, entry: ReplayEntry) => {
+      if (update && typeof update === 'object') {
+        arrived.set(update, Date.now())
+        replaying.set(update, entry)
+      }
       try {
         await bot.handleUpdate(update as Parameters<typeof bot.handleUpdate>[0])
       } catch (err) {

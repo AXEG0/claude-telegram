@@ -30,6 +30,7 @@ const FILES: Record<string, { path: string; text: string }> = {
   v2: { path: 'voice/file_2.oga', text: 'the second note' },
   v3: { path: 'voice/file_3.oga', text: 'the third note' },
   p1: { path: 'photos/file_4.jpg', text: 'jpeg bytes' },
+  p2: { path: 'photos/file_5.jpg', text: 'more jpeg bytes' },
 }
 const heard = (fileId: string) => `[transcript] heard: ${FILES[fileId]!.text}`
 
@@ -87,12 +88,24 @@ async function kill(s: Server): Promise<void> {
   await until(() => s.exited(), 4000)
 }
 const polledBy = (dir: string, s: Server) => calls(dir).some(c => c.method === 'getUpdates' && c.pid === s.serverPid())
-// The updates whose newest line in the record is a start line.
+// The updates the record holds unfinished: a start line, and no done or
+// replayed line, whatever result lines they hold.
 const unfinished = (dir: string) => {
-  const newest = new Map<number, string>()
-  for (const l of record(dir)) newest.set(l.update_id, l.line)
-  return [...newest].filter(([, line]) => line === 'start').map(([id]) => id)
+  const started = new Set<number>()
+  const finished = new Set<number>()
+  for (const l of record(dir)) {
+    if (l.line === 'start') started.add(l.update_id)
+    if (l.line === 'done' || l.line === 'replayed') finished.add(l.update_id)
+  }
+  return [...started].filter(id => !finished.has(id))
 }
+// Each result line the record holds for an update.
+const results = (dir: string, id: number) => record(dir).filter(l => l.line === 'result' && l.update_id === id)
+// The fake transcription endpoint's calls for one file, by every server.
+const transcribed = (dir: string, fileId: string) => calls(dir).filter(c => c.method === 'transcribe' && c.payload.file === FILES[fileId]!.text)
+// The file steps a done line lists.
+const FILE_STEPS = ['getFile', 'download', 'transcribe']
+const fileSteps = (done: { ms: Record<string, number> }) => FILE_STEPS.filter(step => step in done.ms)
 // The reaction from the sender of a held note, and the text from another chat,
 // sent in one round at `from`: the reaction goes at once, within the clock's
 // step, and the text after its batch gap.
@@ -214,6 +227,9 @@ describe.skipIf(process.platform !== 'linux')('a message\'s file work beside the
     expect(Date.now() - t0).toBeGreaterThan(15_000)
     expect(contents(s.channel)).toEqual(['subagents test'])
     expect(doneLine(dir, 2)).toBeUndefined()
+    // Its work ended once shutdown had begun, so the stopping server kept none
+    // of it: the next server does the work.
+    expect(results(dir, 2)).toEqual([])
     const next = server(dir)
     await next.ready()
     await until(() => next.inbound().length > 0, 6000)
@@ -453,8 +469,7 @@ describe.skipIf(process.platform !== 'linux')('delivery and order across a crash
     const release = await holdLoop(dir)
     const round = [photo(1, OWNER, 'p1'), heldPress(2)]
     deliver(dir, round)
-    const inbox = join(dir, 'inbox')
-    await until(() => existsSync(inbox) && readdirSync(inbox).some(f => f.endsWith('.jpg')), 4000)
+    await until(() => results(dir, 1).length > 0, 4000)
     await wait(1)
     expect(unconfirmed(dir, 2)).toBe(true)
     await kill(channel)
@@ -467,7 +482,10 @@ describe.skipIf(process.platform !== 'linux')('delivery and order across a crash
     await until(() => !existsSync(join(dir, 'inbound.json')), 4000)
     await wait(1500)
     expect(next.inbound().map(n => n.meta.message_id)).toEqual(['101'])
-    expect(next.inbound()[0]!.meta.image_path).toBeDefined()
+    // The photo saved before the crash, from its result line: no new lookup.
+    expect(next.inbound()[0]!.meta.image_path).toBe(results(dir, 1)[0].path)
+    expect(existsSync(results(dir, 1)[0].path)).toBe(true)
+    expect(calls(dir).filter(c => c.method === 'getFile' && c.pid === next.serverPid())).toEqual([])
     await next.close()
   }, 30000)
 
@@ -534,6 +552,8 @@ describe.skipIf(process.platform !== 'linux')('delivery and order across a crash
     release()
     await until(() => channel.exited(), EXIT_MS)
     expect(channel.inbound()).toEqual([])
+    // No file work starts once shutdown has begun.
+    expect(calls(dir).filter(c => c.method === 'getFile' && c.pid === first)).toEqual([])
     // Telegram still holds every update at or above the stopping server's
     // last polled offset.
     const offset = Math.max(...calls(dir).filter(c => c.method === 'getUpdates' && c.pid === first).map(c => c.payload.offset ?? 0))
@@ -545,6 +565,7 @@ describe.skipIf(process.platform !== 'linux')('delivery and order across a crash
     await until(() => !existsSync(join(dir, 'inbound.json')), 4000)
     await wait(1500)
     expect(contents(next)).toEqual(['listen to this', heard('v1')])
+    expect(transcribed(dir, 'v1')).toHaveLength(1)
     await next.close()
   }, 30000)
 
@@ -582,5 +603,175 @@ describe.skipIf(process.platform !== 'linux')('delivery and order across a crash
     await wait(1000)
     expect(contents(next)).toEqual(['only this'])
     await next.close()
+  }, 20000)
+})
+
+describe.skipIf(process.platform !== 'linux')('what a file work made, in the record', () => {
+  test('I31 a note\'s transcript, a photo\'s saved file and each failure go into the record as a result line between the start and done lines; a text writes none', async () => {
+    const dir = state()
+    const body = '<html>\n<body class="error">Bad gateway; try again</body>\n</html>'
+    const channel = server(dir, [
+      { method: 'transcribe', has: FILES.v2!.text, error: { error_code: 502, description: 'Bad Gateway' }, body },
+      { method: 'download', has: FILES.p2!.path, error: { error_code: 404, description: 'Not Found' } },
+    ])
+    await channel.ready()
+    deliver(dir, [voice(1, OWNER, 'v1'), photo(2, OWNER, 'p1'), voice(3, OWNER, 'v2'), photo(4, OWNER, 'p2'), text(5, OWNER, 'and a text')])
+    await until(() => [1, 2, 3, 4, 5].every(id => doneLine(dir, id) !== undefined), 10_000)
+    const lines = (id: number) => record(dir).filter(l => l.update_id === id).map(l => l.line)
+    for (const id of [1, 2, 3, 4]) expect(lines(id)).toEqual(['start', 'result', 'done'])
+    expect(lines(5)).toEqual(['start', 'done'])
+
+    // The transcript: the words the session got, the recording on its tag, in
+    // the inbox, and the model the tag names.
+    const note = channel.inbound().find(n => n.meta.message_id === '101')!
+    const [said] = results(dir, 1)
+    expect(note.content).toBe(`[transcript] ${said.text}`)
+    expect(said).toEqual({ line: 'result', update_id: 1, at: said.at, outcome: 'transcribed', text: 'heard: the first note', path: note.meta.audio_path, transcribed_by: note.meta.transcribed_by })
+    expect(said.path.startsWith(join(dir, 'inbox'))).toBe(true)
+    expect(existsSync(said.path)).toBe(true)
+    expect(note.meta.transcribed_by).toBe('gpt-transcribe')
+
+    // The saved photo, as its tag names it.
+    const shot = channel.inbound().find(n => n.meta.image_path)!
+    expect(results(dir, 2)).toEqual([{ line: 'result', update_id: 2, at: results(dir, 2)[0].at, outcome: 'photo saved', path: shot.meta.image_path }])
+
+    // The refused note: its outcome, its whole reason and its saved file.
+    const refused = channel.inbound().find(n => n.meta.message_id === '103')!
+    const reason = `transcription HTTP 502: ${body}`
+    expect(results(dir, 3)).toEqual([{ line: 'result', update_id: 3, at: results(dir, 3)[0].at, outcome: 'untranscribed', reason, path: refused.meta.audio_path }])
+    expect(doneLine(dir, 3)).toMatchObject({ outcome: 'untranscribed', reason })
+
+    // The photo whose download failed: its reason, and no path.
+    expect(results(dir, 4)).toEqual([{ line: 'result', update_id: 4, at: results(dir, 4)[0].at, outcome: 'photo missing', reason: 'download HTTP 404' }])
+    expect(doneLine(dir, 4)).toMatchObject({ outcome: 'photo missing', reason: 'download HTTP 404' })
+    await channel.close()
+  }, 30000)
+
+  test('I32 a note handed on before the server closed is not handed in again, and the record still holds its words', async () => {
+    const dir = state()
+    const channel = server(dir)
+    await channel.ready()
+    deliver(dir, [voice(1, OWNER, 'v1')])
+    await until(() => doneLine(dir, 1) !== undefined, 6000)
+    expect(contents(channel)).toEqual([heard('v1')])
+    await channel.close()
+    const next = server(dir)
+    await next.ready()
+    await until(() => polledBy(dir, next), 4000)
+    await wait(1500)
+    expect(next.inbound()).toEqual([])
+    expect(transcribed(dir, 'v1')).toHaveLength(1)
+    expect(results(dir, 1).map(l => l.text)).toEqual(['heard: the first note'])
+    await next.close()
+  }, 20000)
+
+  // One sender's two notes: the first's lookup held 20 s, the second's work
+  // done while it waits in the lane behind the first; the server cut at about
+  // 10 s. The next server hands both in, in order, the second from its result
+  // line, with no file step.
+  async function cutBehindSlowNote(cut: (s: Server) => Promise<void>): Promise<void> {
+    const dir = state()
+    const channel = server(dir, [{ method: 'getFile', has: 'v1', holdMs: 20_000 }])
+    await channel.ready()
+    deliver(dir, [voice(1, OWNER, 'v1'), voice(2, OWNER, 'v2')])
+    await until(() => called(dir, 'getFile'), 4000)
+    const t0 = Date.now()
+    await until(() => results(dir, 2).length > 0, 6000)
+    await wait(Math.max(1, 10_000 - (Date.now() - t0)))
+    await cut(channel)
+    expect(channel.inbound()).toEqual([])
+    expect(results(dir, 2).map(l => l.text)).toEqual(['heard: the second note'])
+    expect(results(dir, 1)).toEqual([])
+    expect(unfinished(dir)).toEqual([1, 2])
+    const next = server(dir)
+    await next.ready()
+    await until(() => next.inbound().length === 2, 10_000)
+    await wait(1000)
+    expect(contents(next)).toEqual([heard('v1'), heard('v2')])
+    expect(fileSteps(doneLine(dir, 2))).toEqual([])
+    expect(fileSteps(doneLine(dir, 1))).toEqual(FILE_STEPS)
+    expect(transcribed(dir, 'v2')).toHaveLength(1)
+    expect(results(dir, 2)).toHaveLength(1)
+    expect(unfinished(dir)).toEqual([])
+    await next.close()
+  }
+
+  test('I33 a note transcribed while waiting behind a slower one, when the server is killed, reaches the next session once, from its result line', async () => {
+    await cutBehindSlowNote(kill)
+  }, 40000)
+
+  test('I33b a note transcribed while waiting behind a slower one, when the server\'s input ends, reaches the next session once, from its result line', async () => {
+    await cutBehindSlowNote(async s => {
+      s.child.stdin.end()
+      await until(() => s.exited(), EXIT_MS)
+    })
+  }, 40000)
+
+  test('I34 a note whose hand-on never completes, as Claude Code stopped reading, reaches the next session from its result line', async () => {
+    const dir = state()
+    const channel = server(dir, [{ method: 'transcribe', holdMs: 5000 }])
+    await channel.ready()
+    deliver(dir, [voice(1, OWNER, 'v1')])
+    await until(() => called(dir, 'transcribe'), 4000)
+    channel.child.stdout.destroy()
+    channel.child.stderr.destroy()
+    await until(() => results(dir, 1).length > 0, 8000)
+    await wait(1000)
+    expect(doneLine(dir, 1)).toBeUndefined()
+    expect(unfinished(dir)).toEqual([1])
+    channel.child.stdin.end()
+    await until(() => channel.exited(), EXIT_MS)
+    expect(doneLine(dir, 1)).toBeUndefined()
+    const next = server(dir)
+    await next.ready()
+    await until(() => next.inbound().length > 0, 6000)
+    await wait(1000)
+    expect(contents(next)).toEqual([heard('v1')])
+    expect(fileSteps(doneLine(dir, 1))).toEqual([])
+    expect(transcribed(dir, 'v1')).toHaveLength(1)
+    await next.close()
+  }, 30000)
+
+  test('I35 a held transcript and a held photo reach Claude from the record with no file call, even with speech to text off, and the replay writes no result line of its own', async () => {
+    const dir = state()
+    const inbox = join(dir, 'inbox')
+    mkdirSync(inbox)
+    const audio = join(inbox, '1-u-v1.ogg')
+    const image = join(inbox, '2-u-p1.jpg')
+    writeFileSync(audio, FILES.v1!.text)
+    writeFileSync(image, FILES.p1!.text)
+    const said = { line: 'result', update_id: 1, at: Date.now(), outcome: 'transcribed', text: 'heard: the first note', path: audio, transcribed_by: 'a-model-from-before' }
+    const saved = { line: 'result', update_id: 2, at: Date.now(), outcome: 'photo saved', path: image }
+    writeRecord(dir, [startLine(voice(1, OWNER, 'v1')), said, startLine(photo(2, OWNER, 'p1')), saved])
+    const channel = server(dir, [], { TELEGRAM_STT_OPENAI_KEY: '' })
+    await channel.ready()
+    await until(() => channel.inbound().length === 2, 6000)
+    await wait(1000)
+    const [note, shot] = channel.inbound()
+    expect(note.content).toBe(heard('v1'))
+    expect(note.meta).toMatchObject({ transcribed_by: 'a-model-from-before', audio_path: audio, attachment_kind: 'voice' })
+    expect(note.meta.attachment_file_id).toBeUndefined()
+    expect(shot.meta.image_path).toBe(image)
+    expect(FILE_STEPS.filter(method => called(dir, method))).toEqual([])
+    expect(record(dir).filter(l => l.line === 'result')).toEqual([said, saved])
+    expect(doneLine(dir, 1)).toMatchObject({ outcome: 'transcribed' })
+    expect(doneLine(dir, 2)).toMatchObject({ outcome: 'photo saved' })
+    expect(fileSteps(doneLine(dir, 1))).toEqual([])
+    expect(fileSteps(doneLine(dir, 2))).toEqual([])
+    await channel.close()
+  }, 20000)
+
+  test('I36 a held failure is tried afresh: the replay transcribes the note again', async () => {
+    const dir = state()
+    const failure = { line: 'result', update_id: 1, at: Date.now(), outcome: 'untranscribed', reason: 'transcription HTTP 502: Bad Gateway', path: join(dir, 'inbox', '1-u-v1.ogg') }
+    writeRecord(dir, [startLine(voice(1, OWNER, 'v1')), failure])
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => channel.inbound().length > 0, 6000)
+    await wait(1000)
+    expect(contents(channel)).toEqual([heard('v1')])
+    expect(transcribed(dir, 'v1')).toHaveLength(1)
+    expect(results(dir, 1).map(l => l.outcome)).toEqual(['untranscribed', 'transcribed'])
+    await channel.close()
   }, 20000)
 })

@@ -291,8 +291,10 @@ message carries.
 ### Photos and files
 
 Photos download on arrival to the inbox, `inbox/` in the state directory, and
-`image_path` on the tag gives Claude the file to `Read`. A photo's download,
-like a voice message's, runs beside the server's handling of other updates,
+`image_path` on the tag gives Claude the file to `Read`. The saved photo's path
+goes into the [record of arrivals](#record-of-arrivals) as soon as its download
+ends, so a photo saved before a crash or a restart cut it off is not downloaded
+again by the next server. A photo's download, like a voice message's, runs beside the server's handling of other updates,
 with 300 seconds from the photo's arrival (see
 [Voice messages](#voice-messages)), and the reason a download failed goes into
 the [record of arrivals](#record-of-arrivals). Telegram compresses
@@ -309,8 +311,15 @@ With `TELEGRAM_STT_OPENAI_KEY` set, voice notes, audio files and video notes
 reach Claude as text. The server downloads the recording to the inbox, sends it
 to OpenAI's `/v1/audio/transcriptions`, and delivers the transcript as the
 message, marked `[transcript]` after any caption, with `transcribed_by` and
-`audio_path` on the tag. `TELEGRAM_STT_LANGUAGES` keeps a short clip from being
-heard as a language outside the ones you speak.
+`audio_path` on the tag. The transcript, the model that made it and the
+recording's path go into the [record of arrivals](#record-of-arrivals) as soon
+as transcription ends, before the transcript goes on to Claude. So the words
+stay on disk when the session hangs or restarts before taking them in, and a
+note whose transcript had been made when a crash or a restart cut it off
+reaches Claude from the next server with them, with no second download or
+transcription, even if speech to text was turned off meanwhile.
+`TELEGRAM_STT_LANGUAGES` keeps a short clip from being heard as a language
+outside the ones you speak.
 
 A message's file work, a photo's download or a recording's download and
 transcription, runs beside the server's handling of other updates, so other
@@ -1051,25 +1060,34 @@ the process; the server never reads it.
 
 `arrivals.jsonl` in the state directory keeps every message the server admits
 until it has reached Claude. Before Telegram counts a message delivered, the
-server writes a line with its raw update; once Claude Code has taken the
-message, a second line with each step's time in milliseconds (`queued`,
+server writes a first line with its raw update. When a photo's download or a
+recording's transcription ends, and before Claude is handed what the work made,
+a result line holds it: the transcript, the model that made it and the
+recording's path, or the saved photo's path, or the reason it failed, with the
+recording's path when it was saved. Once the pipe to Claude Code has taken the
+message, a closing line holds each step's time in milliseconds (`queued`,
 `getFile`, `download`, `transcribe`, `batched` and `total`) and the outcome
 (`transcribed`, `untranscribed`, `photo saved`, `photo missing`, `delivered`)
 or the reason. The file survives restarts, so the reason a voice note went
 untranscribed stays readable afterwards.
 
-When the polling server starts, it hands every message whose newest line is
-still the first, and which is under 24 hours old, the time Telegram keeps an
-update, back through the access check and its sender's order, so a message a
-crash, a restart or a shutdown cut off still reaches the next session, a voice
-note transcribed. An older one gets a second line saying why it was not
-replayed. A message Telegram sends again that the file already holds from the
-last 24 hours is skipped. After a rare crash a message can arrive twice; it is
-never lost. Once the file passes 1 MiB, it is copied to `arrivals.jsonl.1`, and
-the file keeps only the messages still on their way; the next copy waits until
-the file has grown by another 1 MiB. The file holds the messages' text, under
-the state directory's owner-only permissions. A failure to read or write it
-goes to the [server's log](#server-log), and the message carries on to Claude.
+When the polling server starts, it hands every message with no closing line
+yet, and which is under 24 hours old, the time Telegram keeps an update, back
+through the access check and its sender's order, so a message a crash, a
+restart or a shutdown cut off still reaches the next session, a voice note
+transcribed: from its result line when its transcript had been made, with no
+second download or transcription, and afresh otherwise, a failed try included.
+An older one gets a closing line saying why it was not replayed. A message
+Telegram sends again that the file already holds from the last 24 hours is
+skipped. After a rare crash a message can arrive twice; it is never lost. Once
+the file passes 1 MiB, it is copied to `arrivals.jsonl.1`, and the file keeps
+only the messages still on their way; the next copy waits until the file has
+grown by another 1 MiB. The file holds the messages' text and transcripts,
+under the state directory's owner-only permissions; a note's transcript stays
+in it, or in `arrivals.jsonl.1`, as long as the note's first line does, so a
+note a session got but never read can still be read back. A failure to read or
+write it goes to the [server's log](#server-log), and the message carries on to
+Claude.
 
 ## Server log
 

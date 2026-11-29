@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { ARRIVALS_BOUND, createArrivals, KEPT_MS, type ArrivalsIo, type DoneSeed } from './arrivals.ts'
+import { ARRIVALS_BOUND, createArrivals, KEPT_MS, TOO_OLD, type ArrivalsIo, type DoneSeed } from './arrivals.ts'
 
 const T = 1_800_000_000_000
 // Each test's folders go when it ends.
@@ -16,6 +16,19 @@ const seed = (id: number): DoneSeed => ({ update_id: id, chat_id: '1', message_i
 // The update id and kind of each line, in order.
 const kinds = (path: string) => lines(path).map(l => `${l.line}:${l.update_id}`)
 const start = (rec: ReturnType<typeof createArrivals>, id: number, pad = 0) => rec.start(update(id, pad), T, T)
+// Lines as the record writes them, for a file a test builds whole.
+const startRec = (id: number, sent = T) => ({ line: 'start', update_id: id, sent, arrived: T, at: T, update: update(id) })
+const resultRec = (id: number, rest: object) => ({ line: 'result', update_id: id, at: T, ...rest })
+const doneRec = (id: number) => ({ line: 'done', update_id: id, at: T, outcome: 'delivered' })
+const replayedRec = (id: number) => ({ line: 'replayed', update_id: id, at: T })
+const words = (id: number) => ({ outcome: 'transcribed', text: `the words of ${id}`, path: `/inbox/${id}.ogg`, transcribed_by: 'model-a' })
+const unheard = (id: number) => ({ outcome: 'untranscribed', reason: 'transcription HTTP 502: Bad Gateway', path: `/inbox/${id}.ogg` })
+const build = (path: string, recs: (object | string)[]) =>
+  writeFileSync(path, recs.map(r => `${typeof r === 'string' ? r : JSON.stringify(r)}\n`).join(''))
+// What the record hands in for each unfinished entry: its id, and the result
+// line beside it, if any.
+const handed = (path: string) => createArrivals(path, { now: () => T, log: () => {} }).open().replay
+  .map(e => ({ id: e.update_id, result: e.result }))
 // Finished entries from id 1 on, until the file is within 40 KB of the bound;
 // returns the next free id.
 function fillUnder(rec: ReturnType<typeof createArrivals>, path: string): number {
@@ -188,6 +201,163 @@ describe('the record of arrivals', () => {
     start(cutRec, 1)
     start(cutRec, 2)
     expect(createArrivals(cut, { now: () => T, log: () => {} }).open().replay.map(e => e.update_id)).toEqual([2])
+  })
+
+  test('R9 a result line holds what the work made, and an entry holding one with no done or replayed line is handed in with it', () => {
+    const path = file()
+    const reports: string[] = []
+    const rec = createArrivals(path, { now: () => T, log: l => reports.push(l) })
+    start(rec, 1)
+    rec.result({ update_id: 1, ...words(1) })
+    start(rec, 2)
+    rec.result({ update_id: 2, ...unheard(2) })
+    start(rec, 3)
+    rec.result({ update_id: 3, outcome: 'photo missing', reason: 'download HTTP 404' })
+    expect(lines(path).filter(l => l.line === 'result')).toEqual([
+      { line: 'result', update_id: 1, at: T, ...words(1) },
+      { line: 'result', update_id: 2, at: T, ...unheard(2) },
+      { line: 'result', update_id: 3, at: T, outcome: 'photo missing', reason: 'download HTTP 404' },
+    ])
+    const { replay } = rec.open()
+    expect(reports).toEqual([])
+    expect(replay.map(e => e.update_id)).toEqual([1, 2, 3])
+    expect(replay[0]!.result).toEqual({ line: 'result', update_id: 1, at: T, ...words(1) })
+    expect(replay[0]!.update).toEqual(update(1))
+
+    // Each ordered case: start then result is unfinished, a done or replayed
+    // line finishes it, a replay cut again keeps the held result, and a held
+    // failure tried afresh leaves the newest result line the one that counts.
+    const cases = file()
+    build(cases, [
+      startRec(10), resultRec(10, words(10)),
+      startRec(11), resultRec(11, { outcome: 'photo saved', path: '/inbox/11.jpg' }), doneRec(11),
+      startRec(12), resultRec(12, words(12)), replayedRec(12),
+      startRec(13), resultRec(13, words(13)), startRec(13),
+      startRec(14), resultRec(14, unheard(14)), startRec(14), resultRec(14, words(14)),
+      startRec(15), resultRec(15, unheard(15)), startRec(15), resultRec(15, words(15)), doneRec(15),
+    ])
+    expect(handed(cases)).toEqual([
+      { id: 10, result: resultRec(10, words(10)) },
+      { id: 13, result: resultRec(13, words(13)) },
+      { id: 14, result: resultRec(14, words(14)) },
+    ])
+
+    // A start line cut short by a failed append, as R6 cuts it, then the
+    // result line of the same update and no done line: nothing to hand in.
+    const cut = file()
+    let first = true
+    const cutRec = createArrivals(cut, { now: () => T, log: () => {}, io: {
+      append: (p, data) => {
+        if (!first) return appendFileSync(p, data)
+        first = false
+        appendFileSync(p, data.slice(0, data.length / 2))
+        throw new Error('ENOSPC: no space left on device')
+      },
+    } })
+    start(cutRec, 20)
+    cutRec.result({ update_id: 20, ...words(20) })
+    const raw = readFileSync(cut, 'utf8').split('\n').filter(Boolean)
+    expect(raw).toHaveLength(2)
+    expect(() => JSON.parse(raw[0]!)).toThrow()
+    expect(JSON.parse(raw[1]!)).toMatchObject({ line: 'result', update_id: 20 })
+    expect(handed(cut)).toEqual([])
+  })
+
+  test('R10 a compaction keeps each unfinished entry\'s newest start and result lines in the file\'s order, and moves finished entries and lone result lines to the copy whole', () => {
+    const path = file()
+    const rec = createArrivals(path, { now: () => T, log: () => {} })
+    // Finished entries, each with a result line, just under the bound.
+    let id = 1
+    do {
+      start(rec, id, 30_000)
+      rec.result({ update_id: id, outcome: 'photo saved', path: `/inbox/${id}.jpg` })
+      rec.done(seed(id))
+      id++
+    } while (readFileSync(path, 'utf8').length < ARRIVALS_BOUND - 40_000)
+    const finished = id - 1
+    // 900: made, not handed. 901: a held failure, its replay cut again. 902:
+    // a result line whose start line was lost.
+    start(rec, 900)
+    rec.result({ update_id: 900, ...words(900) })
+    start(rec, 901)
+    rec.result({ update_id: 901, ...unheard(901) })
+    start(rec, 901)
+    rec.result({ update_id: 902, ...words(902) })
+    expect(existsSync(`${path}.1`)).toBe(false)
+    const before = readFileSync(path, 'utf8')
+    // 903's start line is the append that crosses the bound.
+    start(rec, 903, 60_000)
+    expect(existsSync(`${path}.1`)).toBe(true)
+    expect(readFileSync(`${path}.1`, 'utf8').startsWith(before)).toBe(true)
+    expect(kinds(`${path}.1`).filter(k => k.endsWith(':1'))).toEqual(['start:1', 'result:1', 'done:1'])
+    expect(kinds(`${path}.1`)).toContain('result:902')
+    expect(kinds(path)).toEqual(['start:900', 'result:900', 'result:901', 'start:901', 'start:903'])
+    expect(readFileSync(path, 'utf8').length).toBeLessThan(ARRIVALS_BOUND)
+    const { replay, skip } = createArrivals(path, { now: () => T, log: () => {} }).open()
+    expect(replay.map(e => [e.update_id, e.result?.outcome])).toEqual([[900, 'transcribed'], [901, 'untranscribed'], [903, undefined]])
+    for (let n = 1; n <= finished; n++) expect(skip.has(n)).toBe(true)
+  })
+
+  test('R11 every sequence today\'s code writes gives today\'s replay and skip answers, and an unfinished entry with a result line 24 h old is closed, not replayed', async () => {
+    // Today's rule: an entry whose newest line is a start line is unfinished.
+    const today = (recs: (object | string)[]) => {
+      const newest = new Map<number, string>()
+      for (const r of recs) {
+        if (typeof r === 'string') continue
+        const l = r as { line: string; update_id: number }
+        newest.set(l.update_id, l.line)
+      }
+      return [...newest].filter(([, line]) => line === 'start').map(([n]) => n).sort((a, b) => a - b)
+    }
+    const torn = '{"line":"done","upda'
+    const tornStart = JSON.stringify(startRec(1)).slice(0, 40)
+    const sequences: Record<string, (object | string)[]> = {
+      R2: [startRec(1), doneRec(1), startRec(2), doneRec(2), startRec(500), startRec(501)],
+      R3: [startRec(1), startRec(2), replayedRec(1), startRec(2)],
+      R3compacted: [startRec(999), startRec(999)],
+      R4: [startRec(1), { line: 'done', update_id: 1, at: T, outcome: 'not delivered', reason: 'replay failed: boom' }],
+      R5: [startRec(1), startRec(2), startRec(3), doneRec(3), startRec(4), doneRec(4)],
+      R5inFlight: [startRec(900), startRec(901), doneRec(901), doneRec(900)],
+      R6torn: [startRec(1), torn],
+      R6cut: [tornStart, startRec(2)],
+      day: [startRec(1, T - KEPT_MS - 1), startRec(2, T - KEPT_MS + 60_000)],
+      dayClosed: [startRec(1, T - KEPT_MS - 1), { line: 'done', update_id: 1, at: T, outcome: 'not replayed', reason: TOO_OLD }],
+    }
+    for (const [name, recs] of Object.entries(sequences)) {
+      const path = file()
+      build(path, recs)
+      const { replay, skip } = createArrivals(path, { now: () => T, log: () => {} }).open()
+      const young = [...new Set(recs.flatMap(r => typeof r !== 'string' && (r as { line: string }).line === 'start' && T - (r as { sent: number }).sent < KEPT_MS ? [(r as { update_id: number }).update_id] : []))]
+      expect({ name, replay: replay.map(e => e.update_id) }).toEqual({ name, replay: today(recs) })
+      expect({ name, skip: [...skip].sort((a, b) => a - b) }).toEqual({ name, skip: young.sort((a, b) => a - b) })
+    }
+
+    const path = file()
+    build(path, [startRec(1, T - KEPT_MS - 1), resultRec(1, words(1))])
+    const rec = createArrivals(path, { now: () => T, log: () => {} })
+    const { replay } = rec.open()
+    expect(replay.map(e => e.update_id)).toEqual([1])
+    const handled: number[] = []
+    await rec.replay(replay, async u => { handled.push((u as { update_id: number }).update_id) })
+    expect(handled).toEqual([])
+    expect(lines(path).at(-1)).toMatchObject({ line: 'done', update_id: 1, outcome: 'not replayed', reason: TOO_OLD })
+    expect(handed(path)).toEqual([])
+  })
+
+  test('R12 a result line that cannot be written is reported once and never throws, and its entry is handed in with no result', () => {
+    const path = file()
+    const reports: string[] = []
+    const rec = createArrivals(path, { now: () => T, log: l => reports.push(l), io: {
+      append: (p, data) => {
+        if (data.includes('"line":"result"')) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+        appendFileSync(p, data)
+      },
+    } })
+    start(rec, 1)
+    expect(() => rec.result({ update_id: 1, ...words(1) })).not.toThrow()
+    expect(reports.filter(r => r.includes('not written'))).toHaveLength(1)
+    expect(kinds(path)).toEqual(['start:1'])
+    expect(handed(path)).toEqual([{ id: 1, result: undefined }])
   })
 
   test('an entry over 24 h old gets a done line and is not handed in, and only younger ids are skipped', async () => {
