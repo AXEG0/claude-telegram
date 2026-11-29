@@ -2022,7 +2022,7 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     }
   }, 15000)
 
-  test('a file Telegram refuses for a moved group stops the reply with its stop text, then names the new id', async () => {
+  test('a file Telegram refuses for a moved group stops the reply with its stop text, then names the new id, a reply of the file alone with no text too', async () => {
     const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: MOVED_GROUPS })
     mkdirSync(join(dir, 'inbox'))
     writeFileSync(join(dir, 'inbox', 'chart.png'), 'png')
@@ -2031,6 +2031,12 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     const words = failure(await toolCall(sender, 'reply', { chat_id: '-100', text: 'with a photo', files: [join(dir, 'inbox', 'chart.png')] }))
     const text = calls(dir).find(c => c.method === 'sendMessage' && c.message_id !== undefined)!.message_id
     expect(words).toBe(`reply failed: part 2 of 2: not sent (Telegram answered 400: ${UPGRADED}); sent so far: 1 message(s) (ids: ${text}); never tried: none${MOVED_100}`)
+    // A reply of the photo alone, with no text, makes one call, the photo,
+    // and its result is that one send's stop text, then the new id.
+    const before = calls(dir).length
+    const alone = failure(await toolCall(sender, 'reply', { chat_id: '-100', files: [join(dir, 'inbox', 'chart.png')] }))
+    expect(alone).toBe(TODAY.reply + MOVED_100)
+    expect(calls(dir).slice(before).filter(c => c.method.startsWith('send')).map(c => c.method)).toEqual(['sendPhoto'])
     await sender.close()
   }, 15000)
 })
