@@ -1199,8 +1199,12 @@ The tests answer the plugin's Bot API calls with a stand-in for Telegram,
 plugin's own caption rule in `bots.ts`. `live-check.ts` runs every rule the
 stand-in keeps for them against Telegram itself and against the stand-in, and
 names each case where the two differ, so a case that differs in what is kept is
-a place where the plugin's rule and Telegram part. It covers plain texts and captions;
-rich messages, whose answers the stand-in also shapes, are not covered:
+a place where the plugin's rule and Telegram part. It covers plain texts and
+captions, the pieces a long reply to another bot goes in, a text holding half
+of a surrogate pair, each character Telegram finds blank at both ends of a
+text, a text starting with a combining accent or a variation selector, and a
+text and a caption holding U+200E then U+200F; rich messages, whose answers
+the stand-in also shapes, are not covered:
 
     TELEGRAM_LIVE_CHECK_TOKEN=<bot token> bun live-check.ts --chat <chat id>
 

@@ -386,7 +386,9 @@ const SENDS = ['sendMessage', 'sendPhoto', 'sendDocument', 'sendRichMessage', 's
 // a surrogate pair, is refused, so any cut that splits a pair fails the
 // suite: grammY sends the lone half as a JSON escape, the Bot API server
 // decodes it into bytes UTF-8 forbids, and TDLib refuses the text
-// (MessageEntity.cpp:4566-4568 at f10611ee; code, no read).
+// (MessageEntity.cpp:4566-4568 at f10611ee). Read: a text ending in U+D83D
+// and one starting with U+DE00, each refused in these words (the live check,
+// 2026-11-29).
 const EMPTY_TEXT = { error_code: 400, description: 'Bad Request: message text is empty' }
 const BLANK_TEXT = { error_code: 400, description: 'Bad Request: text must be non-empty' }
 const NOT_UTF8_TEXT = { error_code: 400, description: 'Bad Request: strings must be encoded in UTF-8' }
