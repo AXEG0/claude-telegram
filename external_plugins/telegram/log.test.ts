@@ -319,11 +319,12 @@ describe('the words lines', () => {
     plant(a, { 'calls-5.jsonl': [wordsLine(iso(0), 5, '1', 44, 'kept across the rotation')] })
     const listed = readWords(a, '1', 44, { list: d => { const names = readdirSync(d); rotate(a); return names } })
     expect(listed).toEqual({ words: 'kept across the rotation' })
-    // Renamed after the first file read, before the second.
+    // Renamed after the first file read, found or not, before the second.
     const b = fresh()
     plant(b, { 'calls-5.jsonl': [wordsLine(iso(0), 5, '1', 44, 'kept across the rotation')] })
     let reads = 0
-    const between = readWords(b, '1', 44, { read: f => { const body = readFileSync(f, 'utf8'); if (++reads === 1) rotate(b); return body } })
+    const between = readWords(b, '1', 44, { read: f => { if (++reads === 2) rotate(b); return readFileSync(f, 'utf8') } })
+    expect(reads).toBe(2)
     expect(between).toEqual({ words: 'kept across the rotation' })
   })
 })
