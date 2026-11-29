@@ -3,12 +3,12 @@
 // pair of files read as it stood at one moment while a server rotates or
 // compacts beside it.
 import { afterEach, describe, expect, test } from 'bun:test'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type Stats } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { arrivalEntries, createArrivals, parseArrivals } from './arrivals.ts'
 import { appender } from './log.ts'
-import { readArrivals, readLogs, type CallLine, type LogLine, type RecordsIo } from './records.ts'
+import { fileId, readArrivals, readLogs, type CallLine, type LogLine, type RecordsIo } from './records.ts'
 import { timeline } from './timeline.ts'
 
 const S = 1000
@@ -77,6 +77,24 @@ describe('the files', () => {
     expect(a.files.map(f => [f.name, f.lines, f.skipped])).toEqual([['arrivals.jsonl.1', 3, 0], ['arrivals.jsonl', 2, 1]])
     // The carried start line of update 2 is read once.
     expect(a.lines.map(l => `${l.line} ${l.update_id}`)).toEqual(['start 1', 'done 1', 'start 2', 'done 2'])
+  })
+
+  test("E1: a folder at a file's name whose size reads 0, as some file systems give one, is listed as unreadable by the reader calls.ts reads through and in the timeline's head", () => {
+    const dir = folder()
+    mkdirSync(join(dir, 'logs', 'calls-5.jsonl'))
+    mkdirSync(join(dir, 'arrivals.jsonl.1'))
+    put(dir, 'calls-1.jsonl', [call(1, D)])
+    put(dir, 'arrivals.jsonl', [start(1, D), done(1, D + S)])
+    // fstat and stat as the reader's own, the kind they give kept, but a
+    // folder's size read as 0.
+    const fs = require('fs')
+    const zero = (s: Stats) => ({ ...fileId(s), ...(s.isDirectory() ? { size: 0 } : {}) })
+    const io: Partial<RecordsIo> = { fstat: fd => zero(fs.fstatSync(fd)), stat: path => zero(fs.statSync(path)) }
+    expect(readAll(dir, { io }).files.map(f => [f.name, f.lines, f.unreadable])).toEqual([['calls-1.jsonl', 1, undefined], ['calls-5.jsonl', 0, true]])
+    expect(readArrivals(dir, { io }).files.map(f => [f.name, f.lines, f.unreadable])).toEqual([['arrivals.jsonl.1', 0, true], ['arrivals.jsonl', 2, undefined]])
+    const out = timeline(dir, { from: D, to: D + M, now: D + M, io })
+    expect(out).toContain('\n  calls-5.jsonl: unreadable, skipped\n')
+    expect(out).toContain('\n  arrivals.jsonl.1: unreadable, skipped\n')
   })
 
   test('E2: the streaming read: a line and a four-byte character cut by a chunk read whole, a torn last line counted and the next file read, blank lines left out', () => {

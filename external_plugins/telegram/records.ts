@@ -21,12 +21,14 @@
 //   between the two reads holds every line the first read took. A copy
 //   rewritten during its own read differs afterwards, by inode, size or
 //   modification time, from the one its handle opened, and is read again.
-import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync } from 'fs'
+import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync, type Stats } from 'fs'
 import { join } from 'path'
 import { arrivalEntries, parseArrivals, type ArrivalEntry, type ArrivalLine } from './arrivals.ts'
 
-// The file calls a read makes, so a test can act between two of them.
-export type FileId = { dev: number; ino: number; size: number; mtimeMs: number }
+// The file calls a read makes, so a test can act between two of them. A
+// file's id names it by device and inode, with its size, its modification
+// time and whether it is a regular file.
+export type FileId = { dev: number; ino: number; size: number; mtimeMs: number; file: boolean }
 export type RecordsIo = {
   readdir: (dir: string) => string[]
   open: (path: string) => number
@@ -35,11 +37,13 @@ export type RecordsIo = {
   read: (fd: number, buf: Uint8Array, position: number) => number
   close: (fd: number) => void
 }
+// What fstat or stat gives, as a file's id.
+export const fileId = (s: Stats): FileId => ({ dev: s.dev, ino: s.ino, size: s.size, mtimeMs: s.mtimeMs, file: s.isFile() })
 const realIo: RecordsIo = {
   readdir: dir => readdirSync(dir),
   open: path => openSync(path, 'r'),
-  fstat: fd => fstatSync(fd),
-  stat: path => statSync(path),
+  fstat: fd => fileId(fstatSync(fd)),
+  stat: path => fileId(statSync(path)),
   read: (fd, buf, position) => readSync(fd, buf, 0, buf.length, position),
   close: fd => closeSync(fd),
 }
@@ -151,6 +155,7 @@ export function readLogs(dir: string, o: {
     for (const f of opened) {
       const info: FileInfo = { name: f.name, kind, pid, lines: 0, skipped: 0, lost: 0 }
       try {
+        if (!f.id.file) throw new Error('no regular file')
         eachLine(io, f.fd, f.id.size, o.chunk ?? CHUNK, text => {
           const l = parseLine(kind, text, f.name)
           if (!l) { info.skipped++; return }
@@ -167,7 +172,9 @@ export function readLogs(dir: string, o: {
           } else o.onLog?.(l as LogLine)
         })
       } catch {
-        // A folder at a file's name opens, and fails as it is read.
+        // A handle that is no regular file, such as a folder at a file's
+        // name, is unreadable whatever size it reports, and so is a file
+        // whose read fails.
         files.push({ name: f.name, kind, pid, lines: 0, skipped: 0, lost: 0, unreadable: true })
         continue
       } finally {
@@ -198,6 +205,9 @@ function readWhole(io: RecordsIo, path: string): { text?: string; id?: FileId; a
   try { fd = io.open(path) } catch (err) { return errCode(err) === 'ENOENT' ? { absent: true } : { unreadable: true } }
   try {
     const id = io.fstat(fd)
+    // A handle that is no regular file, such as a folder at the file's name,
+    // is unreadable whatever size it reports.
+    if (!id.file) return { unreadable: true }
     const parts: Uint8Array[] = []
     let pos = 0
     // Up to its size at its open: the file as it stood then.
