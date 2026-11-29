@@ -321,7 +321,7 @@ describe('the summary', () => {
     expect(rowsOf(one).filter(r => r.includes(' chat 1'))).toHaveLength(2)
   })
 
-  test('T6: failed polls, conflicts and polling errors apart; stalls paired per server, closed, not handed, ended with their server or still open; each kind of line the timeline marks carrying its mark, a 429 line among them; a log line outside the window neither counted nor listed', () => {
+  test('T6: failed polls, conflicts and polling errors apart; stalls paired per server, closed, not handed, ended with their own server or still open after another server shuts down; each kind of line the timeline marks carrying its mark, a 429 line among them; a log line outside the window neither counted nor listed', () => {
     const dir = folder()
     const entry = { tool: 'reply', chat: '1', began: at(D), ended: at(D), words: 'odd ): { words' }
     const closeObj = (since: number, until: number, by: string) => ({ since: at(since), until: at(until), closed_by: by, probe: by === 'setMyCommands', entries: [entry, entry] })
@@ -348,6 +348,9 @@ describe('the summary', () => {
     put(dir, 'calls-4.jsonl', [call(4, D + H - 10 * S, { call: 'sendChatAction', chat: '1', ok: true })])
     put(dir, 'server-5.jsonl', [log(5, D + 45 * M, stallLine('opened', { since: at(D + 44 * M), by: entry }))])
     put(dir, 'calls-5.jsonl', [call(5, D + H - 30 * S, { call: 'setMyCommands', ok: null, error: 'HttpError/AbortError' })])
+    // Another server's shutdown after server 5's stall opened: server 5's stall
+    // stays open.
+    put(dir, 'server-6.jsonl', [log(6, D + 50 * M, SHUTTING_DOWN)])
     const out = run(dir)
     expect(out).toContain(`failed polls: 2, first ${at(D + M)}, last ${at(D + 2 * M)}; conflicts: 1, first ${at(D + 3 * M)}, last ${at(D + 3 * M)}; polling errors: 1, first ${at(D + 4 * M)}, last ${at(D + 4 * M)}\n`)
     expect(out).toContain(`  server 1: since ${at(D + 9 * M)}, opened ${at(D + 10 * M)}; closed ${at(D + 20 * M)}, until ${at(D + 20 * M)}, by setMyCommands, the probe; 2 sends\n`)
