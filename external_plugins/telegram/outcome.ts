@@ -11,7 +11,9 @@
 //   button lock that gave up waiting.
 //
 // Any other error did not come from the call to Telegram, and is left as it
-// is. Nothing here sends again.
+// is. Nothing here sends again: a photo Telegram refused with a 400
+// (photoRefused) goes once more as a document through a new call the reply
+// makes, never one made here.
 
 import { GrammyError, HttpError } from 'grammy'
 import { GaveUp } from './buttons.ts'
@@ -72,6 +74,18 @@ export function outcomeOf(err: unknown): Outcome | undefined {
   return undefined
 }
 
+// Telegram's words for a photo it refused with a 400, which a document of the
+// same file can still take: every photo refusal Telegram names comes as a 400
+// (its size, its width and height, a format or a rule it never publishes, a
+// group's ban on photos), and the Bot API documents no error text, so the
+// status alone decides. Undefined for any other error: a 429 asks the bot to
+// wait, any other 4xx concerns the chat, which a document would meet too, and
+// a photo of unknown fate may still arrive, so a document would be a second
+// copy.
+export function photoRefused(err: unknown): string | undefined {
+  return err instanceof GrammyError && err.error_code === 400 ? err.description : undefined
+}
+
 // The verdict alone: not sent (and the wait asked for), or unknown.
 export function outcomeText(o: Outcome, edit = false): string {
   if (o.sent === 'unknown') return edit ? UNKNOWN_EDIT : UNKNOWN_SEND
@@ -95,7 +109,9 @@ export class SendOutcome extends Error {
 // or to another bot an album): the part, how it ended, the messages already
 // sent and the parts never tried. A reply of one part says only how it ended.
 // kept: the part carried the reply's buttons, whose record is kept, since the
-// message may still arrive with them.
+// message may still arrive with them. note: the reply's own words on the
+// messages already sent, such as the images that went as documents, at the
+// end of the text.
 export function stopped(p: {
   outcome: Outcome
   part: number
@@ -103,6 +119,7 @@ export function stopped(p: {
   sent: number[]
   what?: string
   kept?: boolean
+  note?: string
 }): SendOutcome {
   const { outcome, part, total, sent } = p
   const head = total > 1 ? `part ${part} of ${total}${p.what ? ` (${p.what})` : ''}: ` : ''
@@ -111,5 +128,5 @@ export function stopped(p: {
   const never = left === 'none' ? left : `${part + 1 === total ? 'part' : 'parts'} ${left}`
   const tail = total > 1 ? `; sent so far: ${so}; never tried: ${never}` : ''
   const buttons = p.kept ? '; its buttons are kept, so a press on them counts if it arrives' : ''
-  return new SendOutcome(`${head}${outcomeText(outcome)} (${outcome.cause})${tail}${buttons}`, outcome, { part, total, never: left, kept: p.kept === true })
+  return new SendOutcome(`${head}${outcomeText(outcome)} (${outcome.cause})${tail}${buttons}${p.note ?? ''}`, outcome, { part, total, never: left, kept: p.kept === true })
 }

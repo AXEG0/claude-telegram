@@ -1300,6 +1300,19 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await t.sender.close()
   }, 15000)
 
+  test('to a bot, a lone image goes as a document with Telegram\'s content type detection as it was, and an empty file is refused naming it, before any call', async () => {
+    const t = await toPeerBot()
+    expect((await t.reply({ text: 'the chart', files: [t.file('chart.png')] })).isError).not.toBe(true)
+    expect(sends(t.dir).map(c => [c.method, c.payload.document, c.payload.disable_content_type_detection])).toEqual([['sendDocument', 'file:chart.png', undefined]])
+    const empty = t.file('empty.txt')
+    writeFileSync(empty, '')
+    const before = calls(t.dir).length
+    expect(failure(await t.reply({ text: 'an empty file', files: [empty] }))).toBe(`reply failed: file is empty: ${empty}`)
+    await wait(500)
+    expect(calls(t.dir).length).toBe(before)
+    await t.sender.close()
+  }, 15000)
+
   test('to a bot, a photo goes as a document, and a text empty once trimmed sends no text message, while an empty text alone is still refused', async () => {
     const t = await toPeerBot()
     for (const text of ['', ' \n ']) {
@@ -2026,17 +2039,21 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: MOVED_GROUPS })
     mkdirSync(join(dir, 'inbox'))
     writeFileSync(join(dir, 'inbox', 'chart.png'), 'png')
-    const sender = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_TEST_RULES: JSON.stringify([upgraded({ method: 'sendPhoto' })]) })
+    // The photo refused with a 400 goes once more as a document, which the
+    // moved group refuses the same way, so the stop names both refusals.
+    const sender = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_TEST_RULES: JSON.stringify([upgraded({ method: 'sendPhoto' }), upgraded({ method: 'sendDocument' })]) })
     await sender.ready()
+    const refusals = `as a photo, Telegram answered 400: ${UPGRADED}; as a document, Telegram answered 400: ${UPGRADED}`
     const words = failure(await toolCall(sender, 'reply', { chat_id: '-100', text: 'with a photo', files: [join(dir, 'inbox', 'chart.png')] }))
     const text = calls(dir).find(c => c.method === 'sendMessage' && c.message_id !== undefined)!.message_id
-    expect(words).toBe(`reply failed: part 2 of 2: not sent (Telegram answered 400: ${UPGRADED}); sent so far: 1 message(s) (ids: ${text}); never tried: none${MOVED_100}`)
-    // A reply of the photo alone, with no text, makes one call, the photo,
-    // and its result is that one send's stop text, then the new id.
+    expect(words).toBe(`reply failed: part 2 of 2: not sent (${refusals}); sent so far: 1 message(s) (ids: ${text}); never tried: none${MOVED_100}`)
+    // A reply of the photo alone, with no text, makes two calls, the photo
+    // and the document in its place, and its result is that one part's stop
+    // text, then the new id.
     const before = calls(dir).length
     const alone = failure(await toolCall(sender, 'reply', { chat_id: '-100', files: [join(dir, 'inbox', 'chart.png')] }))
-    expect(alone).toBe(TODAY.reply + MOVED_100)
-    expect(calls(dir).slice(before).filter(c => c.method.startsWith('send')).map(c => c.method)).toEqual(['sendPhoto'])
+    expect(alone).toBe(`reply failed: not sent (${refusals})${MOVED_100}`)
+    expect(calls(dir).slice(before).filter(c => c.method.startsWith('send')).map(c => c.method)).toEqual(['sendPhoto', 'sendDocument'])
     await sender.close()
   }, 15000)
 })
