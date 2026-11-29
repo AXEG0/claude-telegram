@@ -274,9 +274,9 @@ test('a 429 waits out its retry_after and sends the call again', async () => {
 }, BOUND)
 
 // Telegram's answer to each case in the live check's last run against Telegram
-// itself (2026-11-29, every case agreeing with the stand-in, on 1aaf08d8 with
-// the text cases for cuts between whole characters added), as the check read
-// it, by case name.
+// itself (2026-11-29, every case agreeing with the stand-in, on 8715eb7e with
+// the two GIF cases sent as animations added), as the check read it, by case
+// name.
 // Replayed offline as the check's Telegram (fixtures/live-check-replay.ts),
 // it holds the stand-in to those answers in every run of the suite, where the
 // check itself needs a token: a stand-in that keeps or refuses any case
