@@ -3064,6 +3064,22 @@ describe('createAgentStream', () => {
       }
     })
 
+    test('after an edit that got a server error, a "message is not modified" answer to the next frame records what the message shows, so no call goes until the next minute change', async () => {
+      const h = harness('1001')
+      const { t0, refused } = await refusedStep(h, { error_code: 502, description: 'Bad Gateway' })
+      // Telegram had not applied the failed edit, so the next frame, which
+      // reads as the message shows, is answered "message is not modified".
+      h.failEditWith({ error_code: 400, description: 'Bad Request: message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message' })
+      await tickTo(h, t0 + HOUR + 58_000)
+      h.failEditWith(undefined)
+      await tickTo(h, t0 + HOUR + 75_000)
+      const next = h.attempts.filter(a => a.at > refused.at)
+      expect(next.map(a => a.at)).toEqual([refused.at + CHAT_GAP_MS, t0 + HOUR + 61_000])
+      expect(String((next[0]!.error as { description: string }).description)).toContain('message is not modified')
+      expect(next[0]!.text).toBe(`🤖 Subagents\n1. ⏳ general-purpose · ${THINKING} · 1h 0m · 85.4k tokens`)
+      expect(next[1]!.text).toBe(`🤖 Subagents\n1. ⏳ general-purpose · ${THINKING} · 1h 1m · 85.4k tokens`)
+    })
+
     test('the closing edit is not made when the message already shows the closing frame, and its record went at the answer that showed it', async () => {
       const h = harness('1001')
       await h.tick()
