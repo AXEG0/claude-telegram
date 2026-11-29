@@ -29,6 +29,7 @@
 import { Bot, InputFile } from 'grammy'
 import { spawnSync } from 'child_process'
 import { join } from 'path'
+import { botTextPieces, telegramClean, telegramTrim } from './bots.ts'
 
 type Method = 'sendMessage' | 'sendDocument' | 'sendMediaGroup' | 'editMessageText' | 'editMessageCaption'
 // A case sends its value as a text, a document's caption or the first
@@ -60,6 +61,16 @@ const ALONE: [string, string][] = [
   ['ue0020', '\u{e0020}'], ['ue0041', '\u{e0041}'], ['ue007f', '\u{e007f}'], ['ue0080', '\u{e0080}'],
   ['u0085-u009f', '\x85\x9f'], ['u200b-tab-u200b', '\u200b\t\u200b'],
 ]
+// A long reply to another bot goes in the pieces botTextPieces cuts from the
+// text as the rule keeps it: here a text with a tab at its first cut, which
+// moves back off the space the tab becomes, and a carriage return at its
+// second, each piece sent as a text of its own, which Telegram must keep as
+// sent: 4,094, 4,096 and 100 characters.
+const PIECES = botTextPieces(telegramTrim(x(4095) + '\t' + 'y'.repeat(4094) + '\r' + 'z'.repeat(100)))
+// Each one-character entry of ALONE that is one of the rule's blank
+// characters, which a bot's piece can start or end with: each at both ends of
+// 'x', as text-nbsp-ends reads the no-break space.
+const BLANK_ENDS = ALONE.filter(([name, value]) => name !== 'nbsp' && [...value].length === 1 && telegramClean(value) === value && telegramTrim(value) === '')
 
 // The stand-in's rules for a text are the plugin's rule for a caption
 // (telegramTrim in bots.ts): what it keeps of a text message, and its refusal
@@ -87,9 +98,19 @@ export const CASES: Case[] = [
   text('text-tabs-cr-only', ' \t\r '),
   text('text-nbsp-only', '\u00a0'),
   text('text-u200b-only', '\u200b'),
+  ...PIECES.map((piece, i) => text(`text-bot-piece-${i + 1}`, piece)),
+  text('text-lone-high-end', 'x\ud83d'),
+  text('text-lone-low-start', '\ude00x'),
+  ...BLANK_ENDS.map(([name, value]) => text(`text-${name}-ends`, value + 'x' + value)),
+  text('text-u0301-start', '\u0301x'),
+  text('text-ufe0f-start', '\ufe0fx'),
+  text('text-u200e-u200f', 'a\u200e\u200fb'),
+  text('text-u200e-cr-u200f', 'a\u200e\r\u200fb'),
   textEdit('text-edit-ends', ' \n edited \n '),
   textEdit('text-edit-spaces-only', ' \n '),
   textEdit('text-edit-tabs-cr-only', ' \t\r '),
+  textEdit('text-edit-nbsp-only', '\u00a0'),
+  textEdit('text-edit-u200b-only', '\u200b'),
   textEdit('text-edit-of-file', 'edited', 'file'),
   captionEdit('caption-edit-of-text', 'edited', 'text'),
   caption('caption-ends', ' \n x \n '),
@@ -118,6 +139,8 @@ export const CASES: Case[] = [
   caption('caption-u0333', 'a\u0333b'),
   caption('caption-u033f', 'a\u033fb'),
   caption('caption-u200b', 'a\u200bb'),
+  caption('caption-u200e-u200f', 'a\u200e\u200fb'),
+  caption('caption-u200e-cr-u200f', 'a\u200e\r\u200fb'),
   caption('caption-nbsp-ends', '\u00a0x\u00a0'),
   // Response.formData() drops a U+FEFF at a field's start, so the stand-in reads
   // an upload's fields as their bytes are, keeping this whole as Telegram does.

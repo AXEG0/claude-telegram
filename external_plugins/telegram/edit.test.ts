@@ -43,6 +43,24 @@ describe('editEvent', () => {
     expect(editEvent(edited({ poll: { id: 'p', question: 'q', options: [] } }))).toBeUndefined()
   })
 
+  test('a rich edit carries its new Markdown form, marked rich, with its files', () => {
+    const rich_message = { blocks: [
+      { type: 'heading', text: 'Plan', size: 2 },
+      { type: 'document', document: { file_id: 'd', file_unique_id: 'v', file_name: 'a.pdf' } },
+    ] }
+    const e = editEvent(edited({ rich_message }))!
+    expect(e.text).toBe('## Plan\n\n(file 1: document a.pdf)')
+    expect(e.item).toEqual({
+      content: '## Plan\n\n(file 1: document a.pdf)',
+      meta: {
+        chat_id: '1', message_id: '50', edited: 'true', user: 'owner', user_id: '1', ts: new Date(EDITED * 1000).toISOString(),
+        rich: 'true', attachment_kind: 'document', attachment_file_id: 'd', attachment_name: 'a.pdf',
+      },
+    })
+    // A live location moving is still no event.
+    expect(editEvent(edited({ location: { latitude: 41.7, longitude: 44.8, live_period: 900 } }))).toBeUndefined()
+  })
+
   test('an edit with no sender is no event', () => {
     expect(editEvent(edited({ text: 'x', from: undefined }))).toBeUndefined()
   })
@@ -51,6 +69,14 @@ describe('editEvent', () => {
     const bot = { id: 7, is_bot: true, first_name: 'Helper', username: 'helper_bot' }
     const e = editEvent(edited({ text: 'no, the second', reply_to_message: { message_id: 40, date: 0, chat, from: bot, text: 'Which one?' } }), 'helper_bot')!
     expect(e.item.meta).toMatchObject({ reply_to_message_id: '40', reply_to_user: 'this bot', reply_to_text: 'Which one?' })
+  })
+
+  test('an edited reply that quotes part of a rich message keeps the words quoted', () => {
+    const bot = { id: 7, is_bot: true, first_name: 'Helper', username: 'helper_bot' }
+    const rich = { blocks: [{ type: 'paragraph', text: 'Two options. Ship it today.' }] }
+    const quote = { text: '', rich_texts: [['Ship it ', { type: 'bold', text: 'today' }, '.']], position: 13, is_manual: true }
+    const e = editEvent(edited({ text: 'this, but tomorrow', reply_to_message: { message_id: 40, date: 0, chat, from: bot, rich_message: rich }, quote }), 'helper_bot')!
+    expect(e.item.meta).toMatchObject({ reply_to_message_id: '40', reply_to_user: 'this bot', reply_to_text: 'Two options. Ship it today.', reply_quote: 'Ship it today.' })
   })
 
   test('a sender without a username goes by id; ts falls back to the send time', () => {

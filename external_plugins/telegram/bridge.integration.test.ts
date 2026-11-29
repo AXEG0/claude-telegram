@@ -32,7 +32,8 @@ const SETTLE_MS = BOT_FILE_GAP_MS + 1000
 async function bridged(access: object = {}) {
   const receiverDir = state({ dmPolicy: 'allowlist', allowFrom: ['1', '123'] })
   const bridge = join(receiverDir, 'bridge')
-  const receiver = start(receiverDir, fixture.argv, { TELEGRAM_TEST_BRIDGE: JSON.stringify({ dir: bridge }) })
+  // The receiver knows itself as RECEIVER, as Telegram tells each bot.
+  const receiver = start(receiverDir, fixture.argv, { TELEGRAM_TEST_BRIDGE: JSON.stringify({ dir: bridge, me: RECEIVER }) })
   await receiver.ready()
   await until(() => receiver.stderr().includes('polling as '), 6000)
   const senderDir = state({ dmPolicy: 'allowlist', allowFrom: ['1', String(RECEIVER.id)], ...access })

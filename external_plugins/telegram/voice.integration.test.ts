@@ -3,12 +3,13 @@
 // in the running server. Only Telegram's HTTP, its file host and the
 // transcription endpoint are fake (fixtures/telegram-preload.ts).
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import fixture from './fixtures/channel-argv.json'
 import { calls, cleanup, CONFLICT, deliver, driveClock, EXIT_MS, start, state, STEP_MS, until, wait, type Server } from './fixtures/harness.ts'
 import { TEXT_GAP_MS } from './batch.ts'
-import { buttonData, lock } from './buttons.ts'
+import { buttonData, CLOSED, lock, PRESS_AGAIN } from './buttons.ts'
+import { PERMISSION_NOT_REPLAYED } from './arrivals.ts'
 import { row, session } from './fixtures/session.ts'
 import { metaText } from './reply.ts'
 
@@ -30,6 +31,9 @@ const FILES: Record<string, { path: string; text: string }> = {
   v2: { path: 'voice/file_2.oga', text: 'the second note' },
   v3: { path: 'voice/file_3.oga', text: 'the third note' },
   p1: { path: 'photos/file_4.jpg', text: 'jpeg bytes' },
+  p2: { path: 'photos/file_5.jpg', text: 'more jpeg bytes' },
+  a1: { path: 'music/file_6.mp3', text: 'an audio file' },
+  n1: { path: 'video_notes/file_7.mp4', text: 'a video note' },
 }
 const heard = (fileId: string) => `[transcript] heard: ${FILES[fileId]!.text}`
 
@@ -39,8 +43,12 @@ const message = (update_id: number, from: { id: number }, extra: object, chat: o
 const text = (id: number, from: { id: number }, t: string, chat?: object) => message(id, from, { text: t }, chat)
 const voice = (id: number, from: { id: number }, fileId: string, date?: number) =>
   message(id, from, { voice: { file_id: fileId, file_unique_id: `u-${fileId}`, duration: 3, mime_type: 'audio/ogg', file_size: FILES[fileId]!.text.length } }, undefined, date)
-const photo = (id: number, from: { id: number }, fileId: string) =>
-  message(id, from, { photo: [{ file_id: fileId, file_unique_id: `u-${fileId}`, width: 1, height: 1, file_size: 10 }] })
+const photo = (id: number, from: { id: number }, fileId: string, date?: number) =>
+  message(id, from, { photo: [{ file_id: fileId, file_unique_id: `u-${fileId}`, width: 1, height: 1, file_size: 10 }] }, undefined, date)
+const audio = (id: number, from: { id: number }, fileId: string) =>
+  message(id, from, { audio: { file_id: fileId, file_unique_id: `u-${fileId}`, duration: 3, mime_type: 'audio/mpeg', file_name: 'song.mp3', file_size: FILES[fileId]!.text.length } })
+const videoNote = (id: number, from: { id: number }, fileId: string) =>
+  message(id, from, { video_note: { file_id: fileId, file_unique_id: `u-${fileId}`, length: 240, duration: 3, file_size: FILES[fileId]!.text.length } })
 const reaction = (id: number, from: { id: number }, message_id: number, emoji: string): Update =>
   ({ update_id: id, message_reaction: { chat: dmOf(from), message_id, user: from, date: seconds(), old_reaction: [], new_reaction: [{ type: 'emoji', emoji }] } })
 
@@ -87,12 +95,25 @@ async function kill(s: Server): Promise<void> {
   await until(() => s.exited(), 4000)
 }
 const polledBy = (dir: string, s: Server) => calls(dir).some(c => c.method === 'getUpdates' && c.pid === s.serverPid())
-// The updates whose newest line in the record is a start line.
+// The updates the record holds unfinished: a start line, and no done or
+// replayed line after it, whatever result lines they hold. A start line after a
+// done or replayed line is a new entry, as a new update with an old id makes.
 const unfinished = (dir: string) => {
-  const newest = new Map<number, string>()
-  for (const l of record(dir)) newest.set(l.update_id, l.line)
-  return [...newest].filter(([, line]) => line === 'start').map(([id]) => id)
+  const started = new Set<number>()
+  const finished = new Set<number>()
+  for (const l of record(dir)) {
+    if (l.line === 'start') { started.add(l.update_id); finished.delete(l.update_id) }
+    if (l.line === 'done' || l.line === 'replayed') finished.add(l.update_id)
+  }
+  return [...started].filter(id => !finished.has(id))
 }
+// Each result line the record holds for an update.
+const results = (dir: string, id: number) => record(dir).filter(l => l.line === 'result' && l.update_id === id)
+// The fake transcription endpoint's calls for one file, by every server.
+const transcribed = (dir: string, fileId: string) => calls(dir).filter(c => c.method === 'transcribe' && c.payload.file === FILES[fileId]!.text)
+// The file steps a done line lists.
+const FILE_STEPS = ['getFile', 'download', 'transcribe']
+const fileSteps = (done: { ms: Record<string, number> }) => FILE_STEPS.filter(step => step in done.ms)
 // The reaction from the sender of a held note, and the text from another chat,
 // sent in one round at `from`: the reaction goes at once, within the clock's
 // step, and the text after its batch gap.
@@ -214,6 +235,9 @@ describe.skipIf(process.platform !== 'linux')('a message\'s file work beside the
     expect(Date.now() - t0).toBeGreaterThan(15_000)
     expect(contents(s.channel)).toEqual(['subagents test'])
     expect(doneLine(dir, 2)).toBeUndefined()
+    // Its work ended once shutdown had begun, so the stopping server kept none
+    // of it: the next server does the work.
+    expect(results(dir, 2)).toEqual([])
     const next = server(dir)
     await next.ready()
     await until(() => next.inbound().length > 0, 6000)
@@ -406,6 +430,26 @@ describe.skipIf(process.platform !== 'linux')('the replay of the record at start
     await channel.close()
   }, 20000)
 
+  test('I13b a recorded text quoting part of a rich reply, its entry unfinished, reaches the next server once with the words quoted', async () => {
+    const dir = state()
+    const replied = {
+      message_id: 90, date: seconds(), chat: dmOf(OWNER), from: { id: 123, is_bot: true, first_name: 'Test', username: BOT },
+      rich_message: { blocks: [{ type: 'paragraph', text: ['Two ways on. ', { type: 'bold', text: 'Roll back first.' }] }] },
+    }
+    const quote = { text: '', rich_texts: [{ type: 'bold', text: 'Roll back first.' }], position: 13, is_manual: true }
+    writeRecord(dir, [startLine(message(1, OWNER, { text: 'why this one?', reply_to_message: replied, quote }))])
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => channel.inbound().length > 0, 6000)
+    await until(() => doneLine(dir, 1) !== undefined, 4000)
+    await wait(500)
+    expect(channel.inbound().map(n => [n.content, n.meta.reply_to_message_id, n.meta.reply_to_user, n.meta.reply_quote])).toEqual([
+      ['why this one?', '90', 'this bot', 'Roll back first.'],
+    ])
+    expect(doneLine(dir, 1)).toMatchObject({ outcome: 'delivered' })
+    await channel.close()
+  }, 20000)
+
   test('I14 entries over 24 h old are closed, not replayed, while a younger one is, and an old finished id never drops a new update', async () => {
     const dir = state()
     const now = Date.now()
@@ -432,6 +476,70 @@ describe.skipIf(process.platform !== 'linux')('the replay of the record at start
     await channel.close()
   }, 20000)
 
+  test('I14b a new update with an old finished id, cut off before its done line, reaches the next session with its own words, never the old entry\'s', async () => {
+    const dir = state()
+    // An eight-day-old note under update id 4, transcribed and delivered, then
+    // a new note Telegram gave the same id, cut off with its start line alone.
+    const week = Date.now() - 8 * 24 * HOUR
+    writeRecord(dir, [
+      startLine(voice(4, OWNER, 'v2', Math.floor(week / 1000)), week, week),
+      { line: 'result', update_id: 4, at: week, outcome: 'transcribed', text: 'heard: the second note', path: join(dir, 'inbox', '4-u-v2.ogg'), transcribed_by: 'a-model-from-before' },
+      { line: 'done', update_id: 4, at: week, outcome: 'transcribed' },
+      startLine(voice(4, OWNER, 'v1')),
+    ])
+    expect(unfinished(dir)).toEqual([4])
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => channel.inbound().length > 0, 6000)
+    await wait(1000)
+    expect(contents(channel)).toEqual([heard('v1')])
+    expect(transcribed(dir, 'v1')).toHaveLength(1)
+    expect(results(dir, 4).map(l => l.text)).toEqual(['heard: the second note', 'heard: the first note'])
+    expect(unfinished(dir)).toEqual([])
+    await channel.close()
+  }, 20000)
+
+  test('I14c a new update under the id of an entry left unfinished, or of a result line with no start line, reaches the next session with its own file\'s work, never the other file\'s', async () => {
+    const dir = state()
+    const inbox = join(dir, 'inbox')
+    // Under update ids 4 and 5, an eight-day-old note, transcribed, and an
+    // eight-day-old photo, saved, whose hand-on never completed in a server
+    // that ran on; under id 6, a result line another note left with no start
+    // line before it. Telegram then gave each id to a new message, cut off
+    // with its start line alone.
+    const week = Date.now() - 8 * 24 * HOUR
+    const old = Math.floor(week / 1000)
+    const oldShot = join(inbox, '5-u-p2.jpg')
+    writeRecord(dir, [
+      startLine(voice(4, OWNER, 'v2', old), week, week),
+      { line: 'result', update_id: 4, at: week, outcome: 'transcribed', text: 'heard: the second note', path: join(inbox, '4-u-v2.ogg'), transcribed_by: 'a-model-from-before' },
+      startLine(photo(5, OWNER, 'p2', old), week, week),
+      { line: 'result', update_id: 5, at: week, outcome: 'photo saved', path: oldShot },
+      { line: 'result', update_id: 6, at: week, outcome: 'transcribed', text: 'heard: the second note', path: join(inbox, '6-u-v2.ogg'), transcribed_by: 'a-model-from-before' },
+      startLine(voice(4, OWNER, 'v1')),
+      startLine(photo(5, OWNER, 'p1')),
+      startLine(voice(6, OWNER, 'v3')),
+    ])
+    expect(unfinished(dir)).toEqual([4, 5, 6])
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => channel.inbound().length === 3, 6000)
+    await wait(1000)
+    expect(contents(channel)).toEqual([heard('v1'), '(photo)', heard('v3')])
+    expect(transcribed(dir, 'v1')).toHaveLength(1)
+    expect(transcribed(dir, 'v3')).toHaveLength(1)
+    const shot = channel.inbound()[1]!.meta.image_path
+    expect(calls(dir).filter(c => c.method === 'getFile' && c.payload.file_id === 'p1')).toHaveLength(1)
+    expect(shot).not.toBe(oldShot)
+    expect(shot).toMatch(/-u-p1\.jpg$/)
+    expect(existsSync(shot)).toBe(true)
+    expect(results(dir, 4).map(l => l.text)).toEqual(['heard: the second note', 'heard: the first note'])
+    expect(results(dir, 5).map(l => l.path)).toEqual([oldShot, shot])
+    expect(results(dir, 6).map(l => l.text)).toEqual(['heard: the second note', 'heard: the third note'])
+    expect(unfinished(dir)).toEqual([])
+    await channel.close()
+  }, 20000)
+
   test('I15 a replayed note counts its limit from the replay, not from its first arrival', async () => {
     const dir = state()
     const tenMinutes = 10 * 60 * 1000
@@ -453,8 +561,7 @@ describe.skipIf(process.platform !== 'linux')('delivery and order across a crash
     const release = await holdLoop(dir)
     const round = [photo(1, OWNER, 'p1'), heldPress(2)]
     deliver(dir, round)
-    const inbox = join(dir, 'inbox')
-    await until(() => existsSync(inbox) && readdirSync(inbox).some(f => f.endsWith('.jpg')), 4000)
+    await until(() => results(dir, 1).length > 0, 4000)
     await wait(1)
     expect(unconfirmed(dir, 2)).toBe(true)
     await kill(channel)
@@ -467,7 +574,10 @@ describe.skipIf(process.platform !== 'linux')('delivery and order across a crash
     await until(() => !existsSync(join(dir, 'inbound.json')), 4000)
     await wait(1500)
     expect(next.inbound().map(n => n.meta.message_id)).toEqual(['101'])
-    expect(next.inbound()[0]!.meta.image_path).toBeDefined()
+    // The photo saved before the crash, from its result line: no new lookup.
+    expect(next.inbound()[0]!.meta.image_path).toBe(results(dir, 1)[0].path)
+    expect(existsSync(results(dir, 1)[0].path)).toBe(true)
+    expect(calls(dir).filter(c => c.method === 'getFile' && c.pid === next.serverPid())).toEqual([])
     await next.close()
   }, 30000)
 
@@ -534,6 +644,8 @@ describe.skipIf(process.platform !== 'linux')('delivery and order across a crash
     release()
     await until(() => channel.exited(), EXIT_MS)
     expect(channel.inbound()).toEqual([])
+    // No file work starts once shutdown has begun.
+    expect(calls(dir).filter(c => c.method === 'getFile' && c.pid === first)).toEqual([])
     // Telegram still holds every update at or above the stopping server's
     // last polled offset.
     const offset = Math.max(...calls(dir).filter(c => c.method === 'getUpdates' && c.pid === first).map(c => c.payload.offset ?? 0))
@@ -545,6 +657,7 @@ describe.skipIf(process.platform !== 'linux')('delivery and order across a crash
     await until(() => !existsSync(join(dir, 'inbound.json')), 4000)
     await wait(1500)
     expect(contents(next)).toEqual(['listen to this', heard('v1')])
+    expect(transcribed(dir, 'v1')).toHaveLength(1)
     await next.close()
   }, 30000)
 
@@ -582,5 +695,525 @@ describe.skipIf(process.platform !== 'linux')('delivery and order across a crash
     await wait(1000)
     expect(contents(next)).toEqual(['only this'])
     await next.close()
+  }, 20000)
+})
+
+// A card the bot sent, message 77 with Yes and No under keyboard 40, and the
+// owner's press on it as Telegram returns it.
+const CARD_KEYBOARD = 40
+const CARD_MARKUP = { inline_keyboard: [[{ text: 'Yes', callback_data: buttonData(CARD_KEYBOARD, 0) }, { text: 'No', callback_data: buttonData(CARD_KEYBOARD, 1) }]] }
+const cardPress = (update_id: number, label: 'Yes' | 'No' = 'Yes'): Update => ({ update_id, callback_query: {
+  id: `cb${update_id}`, chat_instance: 'c', data: buttonData(CARD_KEYBOARD, label === 'Yes' ? 0 : 1), from: OWNER,
+  message: { message_id: 77, date: seconds() - 600, chat: dmOf(OWNER), text: 'Merge now?', reply_markup: CARD_MARKUP },
+} })
+// The record of buttons, holding the card's entry with entry's fields, or none.
+const cardEntry = (dir: string, entry: object | undefined) =>
+  writeFileSync(join(dir, 'buttons.json'), JSON.stringify({ next: 50, entries: entry ? [{ chat: '1', message: 77, keyboard: CARD_KEYBOARD, ...entry }] : [] }))
+const buttonsRecord = (dir: string) => JSON.parse(readFileSync(join(dir, 'buttons.json'), 'utf8'))
+// Each answer to a press, its notice or null for none, refused ones included.
+const answersTo = (dir: string, id: string) =>
+  calls(dir).filter(c => c.method === 'answerCallbackQuery' && c.payload.callback_query_id === id).map(c => c.payload.text ?? null)
+const cardSwaps = (dir: string) => calls(dir).filter(c => c.method === 'editMessageReplyMarkup' && c.payload.message_id === 77).map(c => c.payload.reply_markup)
+const chosen = (label: string) => ({ inline_keyboard: [[{ text: label, disabled: {} }]] })
+const pressEvents = (s: Server) => s.inbound().filter(n => n.meta.button !== undefined)
+const startLines = (dir: string, id: number) => record(dir).filter(l => l.line === 'start' && l.update_id === id)
+const NOT_WRITTEN = /^its take in buttons\.json was not written: /
+const verdicts = (s: Server) => s.notifications.filter(n => n.method === 'notifications/claude/channel/permission')
+
+describe.skipIf(process.platform !== 'linux')('reactions, presses and permission answers in the record of arrivals', () => {
+  test('I23 a reaction the record holds unfinished, which the first poll brings again, reaches Claude once, by its number alone', async () => {
+    const dir = state()
+    const r = reaction(5, OWNER, 77, '👍')
+    writeRecord(dir, [startLine(r)])
+    deliver(dir, [r])
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => channel.inbound().length > 0, 6000)
+    await until(() => !existsSync(join(dir, 'inbound.json')), 4000)
+    await wait(1000)
+    expect(contents(channel)).toEqual(['👍 on message 77'])
+    expect(doneLine(dir, 5)).toMatchObject({ chat_id: '1', message_id: '77', kind: 'reaction', outcome: 'delivered' })
+    await channel.close()
+  }, 20000)
+
+  test('I24 a reaction from a sender since taken off the allowlist gets a replayed line and reaches nothing', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'] })
+    writeRecord(dir, [startLine(reaction(5, OTHER, 77, '👍'))])
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => record(dir).some(l => l.line === 'replayed' && l.update_id === 5), 6000)
+    await wait(1000)
+    expect(channel.inbound()).toEqual([])
+    expect(record(dir).map(l => l.line)).toEqual(['start', 'replayed'])
+    await channel.close()
+  }, 20000)
+
+  test('I25 a reaction handled once a clean close began reaches the next session once, not the stopping one', async () => {
+    const dir = state()
+    const channel = server(dir)
+    await channel.ready()
+    const first = channel.serverPid()
+    const release = await holdLoop(dir)
+    const round = [heldPress(1), reaction(2, OWNER, 77, '👍')]
+    deliver(dir, round)
+    await until(() => !existsSync(join(dir, 'inbound.json')), 4000)
+    await wait(1000)
+    // The loop waits on the press: the reaction behind it is not handled yet.
+    expect(startedLine(dir, 2)).toBe(false)
+    channel.child.stdin.end()
+    await until(() => channel.stderr().includes('shutting down'), 4000)
+    release()
+    await until(() => channel.exited(), EXIT_MS)
+    expect(channel.inbound()).toEqual([])
+    expect(unfinished(dir)).toEqual([2])
+    // Telegram still holds every update at or above the stopping server's
+    // last polled offset.
+    const offset = Math.max(...calls(dir).filter(c => c.method === 'getUpdates' && c.pid === first).map(c => c.payload.offset ?? 0))
+    expect(offset).toBeLessThanOrEqual(2)
+    deliver(dir, round.filter(u => u.update_id >= offset))
+    const next = server(dir)
+    await next.ready()
+    await until(() => next.inbound().length > 0, 6000)
+    await until(() => !existsSync(join(dir, 'inbound.json')), 4000)
+    await wait(1500)
+    expect(contents(next)).toEqual(['👍 on message 77'])
+    await next.close()
+  }, 30000)
+
+  test('I26 a press the record holds unfinished reaches Claude once with its label, message id, opening words and first arrival time, its entry still taken, already swapped and gone, or its answer refused as too old, and is never answered closed; the first poll\'s repeat of it gets no answer, no edit and no event', async () => {
+    const tooOld = { method: 'answerCallbackQuery', error: { error_code: 400, description: 'Bad Request: query is too old and response timeout expired or query ID is invalid' } }
+    const cases: [object | undefined, object[]][] = [[{ taken: 'Yes' }, []], [undefined, []], [{ taken: 'Yes' }, [tooOld]]]
+    for (const [entry, rules] of cases) {
+      const dir = state()
+      cardEntry(dir, entry)
+      const first = Date.now() - 60_000
+      const p = cardPress(5)
+      writeRecord(dir, [startLine(p, first, first)])
+      deliver(dir, [p])
+      const channel = server(dir, rules)
+      await channel.ready()
+      await until(() => pressEvents(channel).length > 0, 6000)
+      await until(() => !existsSync(join(dir, 'inbound.json')), 4000)
+      await wait(1000)
+      expect(pressEvents(channel)).toEqual([{
+        content: 'Pressed "Yes" on message 77: "Merge now?"',
+        meta: { chat_id: '1', message_id: '77', button: 'Yes', user: 'owner', user_id: '1', ts: new Date(first).toISOString() },
+      }])
+      // One answer, the replay's, and never the closed notice.
+      expect(answersTo(dir, 'cb5')).toEqual([null])
+      // A taken entry gets its one swap; a gone one none.
+      expect(cardSwaps(dir)).toEqual(entry ? [chosen('Yes')] : [])
+      expect(startLines(dir, 5).map(l => l.sent)).toEqual([first, first])
+      expect(doneLine(dir, 5)).toMatchObject({ message_id: '77', kind: 'press', outcome: 'delivered' })
+      await channel.close()
+    }
+  }, 45000)
+
+  test('I27 a press the record holds unfinished whose take never landed takes its keyboard to its label before the first poll, so a second press on it waiting for that poll gets the closed notice and exactly one press reaches Claude', async () => {
+    const dir = state()
+    cardEntry(dir, {})
+    const first = Date.now() - 60_000
+    writeRecord(dir, [startLine(cardPress(5), first, first)])
+    deliver(dir, [cardPress(6, 'No')])
+    // The lock is held as the server starts, as a pending swap would hold it.
+    const release = await holdLoop(dir)
+    const channel = server(dir)
+    await channel.ready()
+    // The replay has written its fresh start line and waits for the lock,
+    // and so does the first poll.
+    await until(() => startLines(dir, 5).length === 2, 6000)
+    await wait(1000)
+    expect(pressEvents(channel)).toEqual([])
+    expect(called(dir, 'getUpdates')).toBe(false)
+    release()
+    await until(() => answersTo(dir, 'cb6').length > 0, 6000)
+    await until(() => cardSwaps(dir).length > 0, 4000)
+    await wait(1000)
+    expect(answersTo(dir, 'cb6')).toEqual([CLOSED])
+    expect(answersTo(dir, 'cb5')).toEqual([null])
+    expect(pressEvents(channel).map(n => n.meta.button)).toEqual(['Yes'])
+    expect(cardSwaps(dir)).toEqual([chosen('Yes')])
+    await channel.close()
+  }, 30000)
+
+  test('I27b a replayed press whose take cannot be written, the folder turning read-only while it waits for the lock, is handed on nowhere, its start line closed not delivered and the press answered press-again; the first poll\'s repeat handles nothing, and a later press on its live buttons delivers once', async () => {
+    const dir = state()
+    cardEntry(dir, {})
+    const first = Date.now() - 60_000
+    const p = cardPress(5)
+    writeRecord(dir, [startLine(p, first, first)])
+    deliver(dir, [p])
+    const release = await holdLoop(dir)
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => startLines(dir, 5).length === 2, 6000)
+    // The start line's append and the lock's file work in a read-only
+    // folder; the take's temporary file and rename do not.
+    chmodSync(dir, 0o500)
+    try {
+      release()
+      await until(() => doneLine(dir, 5) !== undefined, 6000)
+    } finally {
+      chmodSync(dir, 0o700)
+    }
+    expect(doneLine(dir, 5)).toEqual({ line: 'done', update_id: 5, at: expect.any(Number), outcome: 'not delivered', reason: expect.stringMatching(NOT_WRITTEN) })
+    await until(() => answersTo(dir, 'cb5').length > 0, 4000)
+    // The first poll brings the press again, once the folder is writable.
+    await until(() => !existsSync(join(dir, 'inbound.json')), 4000)
+    await wait(1000)
+    expect(answersTo(dir, 'cb5')).toEqual([PRESS_AGAIN])
+    expect(pressEvents(channel)).toEqual([])
+    expect(cardSwaps(dir)).toEqual([])
+    expect(buttonsRecord(dir).entries).toEqual([{ chat: '1', message: 77, keyboard: CARD_KEYBOARD }])
+    deliver(dir, [cardPress(7, 'No')])
+    await until(() => pressEvents(channel).length > 0, 4000)
+    await until(() => cardSwaps(dir).length > 0, 4000)
+    expect(pressEvents(channel).map(n => n.meta.button)).toEqual(['No'])
+    expect(cardSwaps(dir)).toEqual([chosen('No')])
+    await channel.close()
+  }, 30000)
+
+  test('I27c a replayed press whose take already landed, its entry still taken or swapped and gone, reaches Claude once with its label in a read-only folder, with no not delivered line and no press-again notice', async () => {
+    for (const entry of [{ taken: 'Yes' }, undefined]) {
+      const dir = state()
+      cardEntry(dir, entry)
+      const first = Date.now() - 60_000
+      writeRecord(dir, [startLine(cardPress(5), first, first)])
+      const release = await holdLoop(dir)
+      const channel = server(dir)
+      await channel.ready()
+      await until(() => startLines(dir, 5).length === 2, 6000)
+      chmodSync(dir, 0o500)
+      try {
+        release()
+        await until(() => doneLine(dir, 5) !== undefined, 6000)
+      } finally {
+        chmodSync(dir, 0o700)
+      }
+      await until(() => answersTo(dir, 'cb5').length > 0, 4000)
+      expect(doneLine(dir, 5)).toMatchObject({ kind: 'press', outcome: 'delivered' })
+      expect(pressEvents(channel).map(n => n.meta.button)).toEqual(['Yes'])
+      expect(answersTo(dir, 'cb5')).toEqual([null])
+      await channel.close()
+    }
+  }, 40000)
+
+  test('I27d a replayed press waiting for the lock when the server\'s input closes is handed on nowhere and gets no press-again notice, its keyboard taken to its label and its fresh start line its newest line, and the next server delivers it once with no closed notice', async () => {
+    const dir = state()
+    cardEntry(dir, {})
+    const first = Date.now() - 60_000
+    writeRecord(dir, [startLine(cardPress(5), first, first)])
+    const release = await holdLoop(dir)
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => startLines(dir, 5).length === 2, 6000)
+    channel.child.stdin.end()
+    await until(() => channel.stderr().includes('shutting down'), 4000)
+    release()
+    await until(() => channel.exited(), EXIT_MS)
+    expect(channel.inbound()).toEqual([])
+    // The answer a delivered press gets, read before the next server's replay
+    // answers it again: the stopping server waits for it before it exits.
+    expect(answersTo(dir, 'cb5')).toEqual([null])
+    // Taken to its label, or already swapped to it.
+    const entries = buttonsRecord(dir).entries
+    if (entries.length) expect(entries).toEqual([{ chat: '1', message: 77, keyboard: CARD_KEYBOARD, taken: 'Yes' }])
+    else expect(cardSwaps(dir)).toEqual([chosen('Yes')])
+    expect(unfinished(dir)).toEqual([5])
+    const next = server(dir)
+    await next.ready()
+    await until(() => pressEvents(next).length > 0, 6000)
+    await wait(1000)
+    expect(pressEvents(next).map(n => [n.meta.button, n.meta.ts])).toEqual([['Yes', new Date(first).toISOString()]])
+    expect(answersTo(dir, 'cb5')).not.toContain(CLOSED)
+    await next.close()
+  }, 40000)
+
+  test('I28 a press first stored more than 24 hours ago is closed not replayed and reaches nothing, though a replay wrote its newest start line an hour ago', async () => {
+    const dir = state()
+    cardEntry(dir, {})
+    const p = cardPress(5)
+    const first = Date.now() - 25 * HOUR
+    writeRecord(dir, [startLine(p, first, first), startLine(p, first, Date.now() - HOUR)])
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => doneLine(dir, 5) !== undefined, 6000)
+    await wait(1000)
+    expect(doneLine(dir, 5)).toMatchObject({ outcome: 'not replayed', reason: 'older than 24 h, the time Telegram keeps an update' })
+    expect(pressEvents(channel)).toEqual([])
+    expect(answersTo(dir, 'cb5')).toEqual([])
+    expect(buttonsRecord(dir).entries).toEqual([{ chat: '1', message: 77, keyboard: CARD_KEYBOARD }])
+    await channel.close()
+  }, 20000)
+
+  test('I29 an Allow tap and a typed yes <code> the record holds unfinished are closed not replayed, with no verdict, answer, edit or reaction, and so is the first poll\'s repeat of them; another person\'s typed yes abcde replays as an ordinary message', async () => {
+    const dir = state(PEOPLE)
+    const keyboard = { inline_keyboard: [[
+      { text: 'See more', callback_data: 'perm:more:abcde' },
+      { text: '✅ Allow', callback_data: 'perm:allow:abcde' },
+      { text: '❌ Deny', callback_data: 'perm:deny:abcde' },
+    ]] }
+    const tap: Update = { update_id: 1, callback_query: { id: 'cb1', chat_instance: 'c', data: 'perm:allow:abcde', from: OWNER,
+      message: { message_id: 91, date: seconds(), chat: dmOf(OWNER), text: '🔐 Permission: Write', reply_markup: keyboard } } }
+    const typed = text(2, OWNER, 'yes fghij')
+    writeRecord(dir, [startLine(tap), startLine(typed), startLine(text(3, OTHER, 'yes abcde'))])
+    deliver(dir, [tap, typed])
+    const channel = server(dir, [], { TELEGRAM_ALERT_CHAT: '1' })
+    await channel.ready()
+    await until(() => contents(channel).includes('yes abcde'), 6000)
+    await until(() => !existsSync(join(dir, 'inbound.json')), 4000)
+    await wait(1000)
+    expect(verdicts(channel)).toEqual([])
+    for (const method of ['answerCallbackQuery', 'editMessageText', 'setMessageReaction']) expect(called(dir, method)).toBe(false)
+    for (const id of [1, 2]) {
+      expect(record(dir).filter(l => l.update_id === id)).toEqual([
+        expect.objectContaining({ line: 'start' }),
+        { line: 'done', update_id: id, at: expect.any(Number), outcome: 'not replayed', reason: PERMISSION_NOT_REPLAYED },
+      ])
+    }
+    expect(channel.inbound().map(n => [n.meta.user_id, n.content])).toEqual([['2', 'yes abcde']])
+    await channel.close()
+  }, 20000)
+
+  test('I30 in one session, a text, an edit, a reaction, a press, an Allow tap and a typed answer each leave exactly one start line and one done line of their kind, and a restart brought the round again delivers nothing', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'] })
+    const env = { TELEGRAM_ALERT_CHAT: '1', TELEGRAM_TEST_CHATS: JSON.stringify({ ids: 100 }) }
+    const channel = server(dir, [], env)
+    await channel.ready()
+    await until(() => channel.stderr().includes('polling as '), 6000)
+    const sent = (await channel.request('tools/call', { name: 'reply', arguments: { chat_id: '1', text: 'Merge now?', buttons: [['Yes', 'No']] } })).result
+    const asked = Number(/; buttons on message (\d+)$/.exec(sent.content[0].text)![1])
+    const card = calls(dir).find(c => c.method === 'sendMessage' && c.message_id === asked)!
+    const markup = typeof card.payload.reply_markup === 'string' ? JSON.parse(card.payload.reply_markup) : card.payload.reply_markup
+    const yes = markup.inline_keyboard.flat().find((b: { text: string }) => b.text === 'Yes').callback_data
+    const ask = { request_id: 'abcde', tool_name: 'Write', description: 'Write a file', input_preview: '{"file_path":"/w/a.txt"}' }
+    channel.notify('notifications/claude/channel/permission_request', ask)
+    channel.notify('notifications/claude/channel/permission_request', { ...ask, request_id: 'fghij' })
+    const promptOf = (id: string) => calls(dir).find(c => c.method === 'sendMessage' && JSON.stringify(c.payload.reply_markup ?? '').includes(`perm:allow:${id}`))
+    await until(() => promptOf('abcde') !== undefined && promptOf('fghij') !== undefined, 4000)
+    const prompt = promptOf('abcde')!
+    const round: Update[] = [
+      text(1, OWNER, 'first words'),
+      { update_id: 2, edited_message: { message_id: 101, date: seconds(), edit_date: seconds(), from: OWNER, chat: dmOf(OWNER), text: 'first words, edited' } },
+      reaction(3, OWNER, asked, '👍'),
+      { update_id: 4, callback_query: { id: 'cb4', chat_instance: 'c', data: yes, from: OWNER, message: { message_id: asked, date: seconds(), chat: dmOf(OWNER), text: 'Merge now?', reply_markup: markup } } },
+      { update_id: 5, callback_query: { id: 'cb5', chat_instance: 'c', data: 'perm:allow:abcde', from: OWNER, message: { message_id: prompt.message_id, date: seconds(), chat: dmOf(OWNER), text: prompt.payload.text, reply_markup: prompt.payload.reply_markup } } },
+      text(6, OWNER, 'no fghij'),
+    ]
+    deliver(dir, round)
+    await until(() => channel.inbound().length === 4 && verdicts(channel).length === 2, 6000)
+    await until(() => record(dir).filter(l => l.line === 'done').length === 6, 4000)
+    expect(channel.inbound().map(n => n.meta.edited ? 'edit' : n.meta.reaction ? 'reaction' : n.meta.button ? 'press' : n.content)).toEqual(['first words', 'edit', 'reaction', 'press'])
+    expect(verdicts(channel).map(n => n.params)).toEqual([{ request_id: 'abcde', behavior: 'allow' }, { request_id: 'fghij', behavior: 'deny' }])
+    expect(round.map(u => record(dir).filter(l => l.update_id === u.update_id).map(l => l.line === 'done' ? `done:${l.kind}` : l.line))).toEqual([
+      ['start', 'done:text'], ['start', 'done:edit'], ['start', 'done:reaction'], ['start', 'done:press'], ['start', 'done:permission'], ['start', 'done:permission'],
+    ])
+    await channel.close()
+    // Telegram brings the whole round again, as for a round left unconfirmed.
+    deliver(dir, round)
+    const next = server(dir, [], env)
+    await next.ready()
+    await until(() => !existsSync(join(dir, 'inbound.json')), 6000)
+    await wait(1500)
+    expect(next.inbound()).toEqual([])
+    expect(verdicts(next)).toEqual([])
+    await next.close()
+  }, 30000)
+})
+
+describe.skipIf(process.platform !== 'linux')('what a file work made, in the record', () => {
+  test('I31 a note\'s transcript, a photo\'s saved file and each failure go into the record as a result line between the start and done lines; a text writes none', async () => {
+    const dir = state()
+    const body = '<html>\n<body class="error">Bad gateway; try again</body>\n</html>'
+    const channel = server(dir, [
+      { method: 'transcribe', has: FILES.v2!.text, error: { error_code: 502, description: 'Bad Gateway' }, body },
+      { method: 'download', has: FILES.p2!.path, error: { error_code: 404, description: 'Not Found' } },
+    ])
+    await channel.ready()
+    deliver(dir, [voice(1, OWNER, 'v1'), photo(2, OWNER, 'p1'), voice(3, OWNER, 'v2'), photo(4, OWNER, 'p2'), text(5, OWNER, 'and a text')])
+    await until(() => [1, 2, 3, 4, 5].every(id => doneLine(dir, id) !== undefined), 10_000)
+    const lines = (id: number) => record(dir).filter(l => l.update_id === id).map(l => l.line)
+    for (const id of [1, 2, 3, 4]) expect(lines(id)).toEqual(['start', 'result', 'done'])
+    expect(lines(5)).toEqual(['start', 'done'])
+
+    // The transcript: the words the session got, the recording on its tag, in
+    // the inbox, and the model the tag names.
+    const note = channel.inbound().find(n => n.meta.message_id === '101')!
+    const [said] = results(dir, 1)
+    expect(note.content).toBe(`[transcript] ${said.text}`)
+    expect(said).toEqual({ line: 'result', update_id: 1, at: said.at, outcome: 'transcribed', text: 'heard: the first note', path: note.meta.audio_path, transcribed_by: note.meta.transcribed_by })
+    expect(said.path.startsWith(join(dir, 'inbox'))).toBe(true)
+    expect(existsSync(said.path)).toBe(true)
+    expect(note.meta.transcribed_by).toBe('gpt-transcribe')
+
+    // The saved photo, as its tag names it.
+    const shot = channel.inbound().find(n => n.meta.image_path)!
+    expect(results(dir, 2)).toEqual([{ line: 'result', update_id: 2, at: results(dir, 2)[0].at, outcome: 'photo saved', path: shot.meta.image_path }])
+
+    // The refused note: its outcome, its whole reason and its saved file.
+    const refused = channel.inbound().find(n => n.meta.message_id === '103')!
+    const reason = `transcription HTTP 502: ${body}`
+    expect(results(dir, 3)).toEqual([{ line: 'result', update_id: 3, at: results(dir, 3)[0].at, outcome: 'untranscribed', reason, path: refused.meta.audio_path }])
+    expect(doneLine(dir, 3)).toMatchObject({ outcome: 'untranscribed', reason })
+
+    // The photo whose download failed: its reason, and no path.
+    expect(results(dir, 4)).toEqual([{ line: 'result', update_id: 4, at: results(dir, 4)[0].at, outcome: 'photo missing', reason: 'download HTTP 404' }])
+    expect(doneLine(dir, 4)).toMatchObject({ outcome: 'photo missing', reason: 'download HTTP 404' })
+    await channel.close()
+  }, 30000)
+
+  test('I32 a note handed on before the server closed is not handed in again, and the record still holds its words', async () => {
+    const dir = state()
+    const channel = server(dir)
+    await channel.ready()
+    deliver(dir, [voice(1, OWNER, 'v1')])
+    await until(() => doneLine(dir, 1) !== undefined, 6000)
+    expect(contents(channel)).toEqual([heard('v1')])
+    await channel.close()
+    const next = server(dir)
+    await next.ready()
+    await until(() => polledBy(dir, next), 4000)
+    await wait(1500)
+    expect(next.inbound()).toEqual([])
+    expect(transcribed(dir, 'v1')).toHaveLength(1)
+    expect(results(dir, 1).map(l => l.text)).toEqual(['heard: the first note'])
+    await next.close()
+  }, 20000)
+
+  // One sender's two notes: the first's lookup held 20 s, the second's work
+  // done while it waits in the lane behind the first; the server cut at about
+  // 10 s. The next server hands both in, in order, the second from its result
+  // line, with no file step.
+  async function cutBehindSlowNote(cut: (s: Server) => Promise<void>): Promise<void> {
+    const dir = state()
+    const channel = server(dir, [{ method: 'getFile', has: 'v1', holdMs: 20_000 }])
+    await channel.ready()
+    deliver(dir, [voice(1, OWNER, 'v1'), voice(2, OWNER, 'v2')])
+    await until(() => called(dir, 'getFile'), 4000)
+    const t0 = Date.now()
+    await until(() => results(dir, 2).length > 0, 6000)
+    await wait(Math.max(1, 10_000 - (Date.now() - t0)))
+    await cut(channel)
+    expect(channel.inbound()).toEqual([])
+    expect(results(dir, 2).map(l => l.text)).toEqual(['heard: the second note'])
+    expect(results(dir, 1)).toEqual([])
+    expect(unfinished(dir)).toEqual([1, 2])
+    const next = server(dir)
+    await next.ready()
+    await until(() => next.inbound().length === 2, 10_000)
+    await wait(1000)
+    expect(contents(next)).toEqual([heard('v1'), heard('v2')])
+    expect(fileSteps(doneLine(dir, 2))).toEqual([])
+    expect(fileSteps(doneLine(dir, 1))).toEqual(FILE_STEPS)
+    expect(transcribed(dir, 'v2')).toHaveLength(1)
+    expect(results(dir, 2)).toHaveLength(1)
+    expect(unfinished(dir)).toEqual([])
+    await next.close()
+  }
+
+  test('I33 a note transcribed while waiting behind a slower one, when the server is killed, reaches the next session once, from its result line', async () => {
+    await cutBehindSlowNote(kill)
+  }, 40000)
+
+  test('I33b a note transcribed while waiting behind a slower one, when the server\'s input ends, reaches the next session once, from its result line', async () => {
+    await cutBehindSlowNote(async s => {
+      s.child.stdin.end()
+      await until(() => s.exited(), EXIT_MS)
+    })
+  }, 40000)
+
+  test('I34 a note whose hand-on never completes, as Claude Code stopped reading, reaches the next session from its result line', async () => {
+    const dir = state()
+    const channel = server(dir, [{ method: 'transcribe', holdMs: 5000 }])
+    await channel.ready()
+    deliver(dir, [voice(1, OWNER, 'v1')])
+    await until(() => called(dir, 'transcribe'), 4000)
+    channel.child.stdout.destroy()
+    channel.child.stderr.destroy()
+    await until(() => results(dir, 1).length > 0, 8000)
+    await wait(1000)
+    expect(doneLine(dir, 1)).toBeUndefined()
+    expect(unfinished(dir)).toEqual([1])
+    channel.child.stdin.end()
+    await until(() => channel.exited(), EXIT_MS)
+    expect(doneLine(dir, 1)).toBeUndefined()
+    const next = server(dir)
+    await next.ready()
+    await until(() => next.inbound().length > 0, 6000)
+    await wait(1000)
+    expect(contents(next)).toEqual([heard('v1')])
+    expect(fileSteps(doneLine(dir, 1))).toEqual([])
+    expect(transcribed(dir, 'v1')).toHaveLength(1)
+    await next.close()
+  }, 30000)
+
+  test('I35 a held transcript and a held photo reach Claude from the record with no file call, even with speech to text off, and the replay writes no result line of its own', async () => {
+    const dir = state()
+    const inbox = join(dir, 'inbox')
+    mkdirSync(inbox)
+    const audio = join(inbox, '1-u-v1.ogg')
+    const image = join(inbox, '2-u-p1.jpg')
+    writeFileSync(audio, FILES.v1!.text)
+    writeFileSync(image, FILES.p1!.text)
+    const said = { line: 'result', update_id: 1, at: Date.now(), outcome: 'transcribed', text: 'heard: the first note', path: audio, transcribed_by: 'a-model-from-before' }
+    const saved = { line: 'result', update_id: 2, at: Date.now(), outcome: 'photo saved', path: image }
+    writeRecord(dir, [startLine(voice(1, OWNER, 'v1')), said, startLine(photo(2, OWNER, 'p1')), saved])
+    const channel = server(dir, [], { TELEGRAM_STT_OPENAI_KEY: '' })
+    await channel.ready()
+    await until(() => channel.inbound().length === 2, 6000)
+    await wait(1000)
+    const [note, shot] = channel.inbound()
+    expect(note.content).toBe(heard('v1'))
+    expect(note.meta).toMatchObject({ transcribed_by: 'a-model-from-before', audio_path: audio, attachment_kind: 'voice' })
+    expect(note.meta.attachment_file_id).toBeUndefined()
+    expect(shot.meta.image_path).toBe(image)
+    expect(FILE_STEPS.filter(method => called(dir, method))).toEqual([])
+    expect(record(dir).filter(l => l.line === 'result')).toEqual([said, saved])
+    expect(doneLine(dir, 1)).toMatchObject({ outcome: 'transcribed' })
+    expect(doneLine(dir, 2)).toMatchObject({ outcome: 'photo saved' })
+    expect(fileSteps(doneLine(dir, 1))).toEqual([])
+    expect(fileSteps(doneLine(dir, 2))).toEqual([])
+    await channel.close()
+  }, 20000)
+
+  test('I35b a held transcript of an audio file and of a video note reaches Claude from the record with no file call, even with speech to text off', async () => {
+    const dir = state()
+    const inbox = join(dir, 'inbox')
+    mkdirSync(inbox)
+    const song = join(inbox, '1-u-a1.mp3')
+    const clip = join(inbox, '2-u-n1.mp4')
+    writeFileSync(song, FILES.a1!.text)
+    writeFileSync(clip, FILES.n1!.text)
+    const heardSong = { line: 'result', update_id: 1, at: Date.now(), outcome: 'transcribed', text: 'heard: an audio file', path: song, transcribed_by: 'a-model-from-before' }
+    const heardClip = { line: 'result', update_id: 2, at: Date.now(), outcome: 'transcribed', text: 'heard: a video note', path: clip, transcribed_by: 'a-model-from-before' }
+    writeRecord(dir, [startLine(audio(1, OWNER, 'a1')), heardSong, startLine(videoNote(2, OWNER, 'n1')), heardClip])
+    const channel = server(dir, [], { TELEGRAM_STT_OPENAI_KEY: '' })
+    await channel.ready()
+    await until(() => channel.inbound().length === 2, 6000)
+    await wait(1000)
+    const [fromSong, fromClip] = channel.inbound()
+    expect(fromSong.content).toBe(heard('a1'))
+    expect(fromSong.meta).toMatchObject({ transcribed_by: 'a-model-from-before', audio_path: song, attachment_kind: 'audio' })
+    expect(fromClip.content).toBe(heard('n1'))
+    expect(fromClip.meta).toMatchObject({ transcribed_by: 'a-model-from-before', audio_path: clip, attachment_kind: 'video_note' })
+    expect(FILE_STEPS.filter(method => called(dir, method))).toEqual([])
+    expect(record(dir).filter(l => l.line === 'result')).toEqual([heardSong, heardClip])
+    expect(doneLine(dir, 1)).toMatchObject({ outcome: 'transcribed' })
+    expect(doneLine(dir, 2)).toMatchObject({ outcome: 'transcribed' })
+    await channel.close()
+  }, 20000)
+
+  test('I36 a held failure is tried afresh: the replay transcribes the note again', async () => {
+    const dir = state()
+    const failure = { line: 'result', update_id: 1, at: Date.now(), outcome: 'untranscribed', reason: 'transcription HTTP 502: Bad Gateway', path: join(dir, 'inbox', '1-u-v1.ogg') }
+    writeRecord(dir, [startLine(voice(1, OWNER, 'v1')), failure])
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => channel.inbound().length > 0, 6000)
+    await wait(1000)
+    expect(contents(channel)).toEqual([heard('v1')])
+    expect(transcribed(dir, 'v1')).toHaveLength(1)
+    expect(results(dir, 1).map(l => l.outcome)).toEqual(['untranscribed', 'transcribed'])
+    await channel.close()
   }, 20000)
 })

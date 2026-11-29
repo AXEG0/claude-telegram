@@ -24,13 +24,14 @@ import { homedir } from 'os'
 import { execFileSync } from 'child_process'
 import { basename, join, extname } from 'path'
 import { ancestorPids, busyFiles, createTyping, markerFiles, readBusyAt, readTurnEnd, REFRESH_MS, subagentFiles } from './typing.ts'
-import { fetchPhoto, STT_KINDS, sttConfig, transcribeTelegramFile, type FileWork } from './stt.ts'
-import { createArrivals, type DoneSeed, type StartLine } from './arrivals.ts'
+import { fetchPhoto, inboxId, STT_KINDS, sttConfig, transcribeTelegramFile, type FileWork } from './stt.ts'
+import { createArrivals, PERMISSION_NOT_REPLAYED, type DoneSeed, type ReplayEntry, type ResultLine, type ResultSeed } from './arrivals.ts'
 import { AGENT_TICK_MS, agentEventFile, CHAT_GAP_MS, CLOSING_EDIT_MS, createAgentStream, createEventReader } from './agents.ts'
 import { createPanelStore } from './panels.ts'
 import { createCopy, logCall, setupLog, type Copy, type CopyLine } from './log.ts'
 import { editRichParsed, formatOf, formatSchema, paragraphsText, plainFallback, RICH_INSTRUCTIONS, RICH_PART_BYTES, richEditParse, richEnabled, sendRich, type RawApi } from './rich.ts'
-import { metaText, replyMeta, richText } from './reply.ts'
+import { metaText, replyMeta } from './reply.ts'
+import { messageKind, readRich, richFileMeta, richOf, safeName } from './received.ts'
 import { heartbeatTransformer } from './heartbeat.ts'
 import { deadlineTransformer, pollFetch } from './deadline.ts'
 import { createHolds, floodTransformer } from './flood.ts'
@@ -42,7 +43,7 @@ import { opening, reactionEvent } from './reaction.ts'
 import { channelMode, UPDATE_KINDS } from './polling.ts'
 import { alertConfig, createIdleAlarm, idleText, NO_OWNER, RECOVERED_TEXT, stuckText } from './alerts.ts'
 import { channelState, filesLine, readTextFiles, stateRefusal, textArgument, TEXT_FILES_MAX, type FileText } from './textfiles.ts'
-import { BOT_CAPTION_MAX, botReply, captionLength, CHAT_ID, createBotLookup, createConfirm, createPeers, listed, noticeChat, plainObject, sendStyle, telegramTrim } from './bots.ts'
+import { BOT_CAPTION_MAX, botReply, captionLength, CHAT_ID, chunk, createBotLookup, createConfirm, createPeers, listed, noticeChat, plainObject, sendStyle, telegramTrim } from './bots.ts'
 import { cleanFiles, createFailureWatch, failureFiles, HOLD_MS } from './failures.ts'
 import { askOwner, NO_ASKS, ownerAnswers } from './asks.ts'
 import { createPermitReader, permitDetail, permitFile, permitText, type PermitEvent } from './permit.ts'
@@ -155,6 +156,9 @@ const PERMISSION_REPLY_RE = /^\s*(y|yes|n|no)\s+([a-km-z]{5})\s*$/i
 // grammY's own fetch, each poll on a connection of its own. See deadline.ts.
 const bot = new Bot(TOKEN, { client: { fetch: pollFetch } })
 let botUsername = ''
+// The bot's own user id, from getMe at start: a message it sent itself, such as
+// Telegram's notice of a pin it made, is never admitted and never paired.
+let botId: number | undefined
 const arrivals = createArrivals(ARRIVALS_FILE)
 // The update ids the record holds from the last 24 hours, filled once the
 // replay at start has handed in every unfinished entry. A poll that brings one
@@ -183,6 +187,13 @@ let conflicted = false
 // The time each update arrived, for a press: grammY handles a round's updates
 // one by one, so a press can wait behind another's swap before its handler runs.
 const arrived = new WeakMap<object, number>()
+// The replay mark: the stored entry of each update the replay at start hands
+// in, with the result line the record holds beside it, keyed by the update
+// object it hands to bot.handleUpdate, as it sets arrived. A handler reads it
+// to learn that it runs on a replay, and the entry's stored sent: a press then
+// skips the judgement, a permission answer is closed, never sent again, and a
+// message takes its held result. See arrivals.ts.
+const replaying = new WeakMap<object, ReplayEntry>()
 bot.api.config.use(async (prev, method, payload, signal) => {
   const res = await prev(method, payload, signal)
   if (method === 'getUpdates' && !res.ok && res.error_code === 409) conflicted = true
@@ -589,6 +600,8 @@ function admitted(access: Access, ctx: Context, mention = true): boolean {
   if (access.dmPolicy === 'disabled') return false
   const from = ctx.from
   if (!from) return false
+  // The bot's own message, under every policy and in groups too.
+  if (from.id === botId) return false
   const senderId = String(from.id)
   const chatType = ctx.chat?.type
 
@@ -620,6 +633,8 @@ function gate(ctx: Context): GateResult {
   // Only an unknown sender's DM in pairing mode goes on, to pairing.
   if (access.dmPolicy === 'disabled' || access.dmPolicy === 'allowlist') return { action: 'drop' }
   if (!ctx.from || ctx.chat?.type !== 'private') return { action: 'drop' }
+  // The bot's own message never pairs: no code is sent or stored.
+  if (ctx.from.id === botId) return { action: 'drop' }
   const senderId = String(ctx.from.id)
 
   // pairing mode — check for existing non-expired code for this sender
@@ -664,7 +679,10 @@ function dmCommandGate(ctx: Context): { access: Access; senderId: string } | nul
 function isMentioned(ctx: Context, extraPatterns?: string[]): boolean {
   // ctx.msg is the message, or the edited message for an edit.
   const entities = ctx.msg?.entities ?? ctx.msg?.caption_entities ?? []
-  const text = ctx.msg?.text ?? ctx.msg?.caption ?? ''
+  // A rich message carries no text: its plain form, and its mention pieces,
+  // each naming its user in a field of its own (see received.ts).
+  const rich = ctx.msg?.text === undefined && ctx.msg?.caption === undefined ? richOf(ctx.msg) : undefined
+  const text = ctx.msg?.text ?? ctx.msg?.caption ?? rich?.plain ?? ''
   for (const e of entities) {
     if (e.type === 'mention') {
       const mentioned = text.slice(e.offset, e.offset + e.length)
@@ -673,6 +691,10 @@ function isMentioned(ctx: Context, extraPatterns?: string[]): boolean {
     if (e.type === 'text_mention' && e.user?.is_bot && e.user.username === botUsername) {
       return true
     }
+  }
+  for (const m of rich?.mentions ?? []) {
+    if (m.type === 'mention' && m.username.replace(/^@/, '').toLowerCase() === botUsername.toLowerCase()) return true
+    if (m.type === 'text_mention' && m.user?.is_bot && m.user.username === botUsername) return true
   }
 
   // Reply to one of our messages counts as an implicit mention.
@@ -716,36 +738,15 @@ function checkApprovals(): void {
 
 if (!STATIC) setInterval(checkApprovals, 5000).unref()
 
-// Telegram caps messages at 4096 chars. Split long replies, preferring
-// paragraph boundaries when chunkMode is 'newline'.
-
-function chunk(text: string, limit: number, mode: 'length' | 'newline'): string[] {
-  if (text.length <= limit) return [text]
-  const out: string[] = []
-  let rest = text
-  while (rest.length > limit) {
-    let cut = limit
-    if (mode === 'newline') {
-      // Prefer the last double-newline (paragraph), then single newline,
-      // then space. Fall back to hard cut.
-      const para = rest.lastIndexOf('\n\n', limit)
-      const line = rest.lastIndexOf('\n', limit)
-      const space = rest.lastIndexOf(' ', limit)
-      cut = para > limit / 2 ? para : line > limit / 2 ? line : space > 0 ? space : limit
-    }
-    out.push(rest.slice(0, cut))
-    rest = rest.slice(cut).replace(/^\n+/, '')
-  }
-  if (rest) out.push(rest)
-  return out
-}
+// Telegram caps messages at 4096 chars: a long reply to a person or a group
+// is split by chunk, in bots.ts, and one to another bot by botReply there.
 
 // .jpg/.jpeg/.png/.gif/.webp go as photos (Telegram compresses + shows inline);
 // everything else goes as documents (raw file, no compression).
 const PHOTO_EXTS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp'])
 
 // A message of a reply to a bot that Telegram says went to another chat. Its
-// text is final: the chunk loop passes it on as it is.
+// text is final: the bot path throws it out of the reply as it is.
 class WentElsewhere extends Error {}
 
 // The opening words of each recent message the bot sent through reply, or
@@ -785,6 +786,8 @@ const mcp = new Server(
       'A message already written to a Markdown file goes by the text_files argument of reply and edit_message, never typed again.',
       '',
       'Messages from Telegram arrive as <channel source="plugin:telegram:telegram" chat_id="..." message_id="..." user="..." ts="...">. If the tag has an image_path attribute, Read that file — it is a photo the sender attached; a burst arrives as one message, all photos in image_paths, all ids in message_ids. If the tag has attachment_file_id, call download_attachment with that file_id, then Read the returned path. With edited="true", the sender edited message message_id: the content is its new text or caption, replacing the old. With reaction="…", the sender reacted with that emoji to message message_id: a reaction, not typed text. With button="…", the sender pressed that button under message message_id: a press, not typed text. Reply with the reply tool — pass chat_id back. Pass reply_to (a message_id) only to answer an earlier message; omit it for the latest.',
+      '',
+      'With rich="true", the content is a rich message read as Markdown; file N is the Nth of attachment_file_ids, or attachment_file_id alone. With unsupported="…", the message is of that kind, which this server cannot show: the content is its caption, if any, and that notice.',
       '',
       "Telegram's Bot API exposes no history or search — you only see messages as they arrive. If you need earlier context, ask the user to paste it or summarize.",
       '',
@@ -1269,11 +1272,17 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         const limit = Math.max(1, Math.min(access.textChunkLimit ?? MAX_CHUNK_LIMIT, MAX_CHUNK_LIMIT))
         const mode = access.chunkMode ?? 'length'
         const replyMode = access.replyToMode ?? 'first'
-        const chunks = chunk(text, limit, mode)
-        // A reply with files to another bot goes files first. See bots.ts.
-        const toBotPlan = toBot && files.length > 0 ? botReply(text, files) : undefined
+        // A text Telegram would find blank never goes as a rich message, and
+        // with files it sends no text message at all: the files go alone, as
+        // to another bot. With none it goes as its first plain chunk, so
+        // Telegram refuses it in its own words. See chunk in bots.ts.
+        const blank = telegramTrim(text) === ''
+        const chunks = blank && files.length > 0 ? [] : chunk(text, limit, mode)
+        // A reply to another bot, with files or none, goes as botReply cuts
+        // it, textChunkLimit and chunkMode aside. See bots.ts.
+        const toBotPlan = toBot ? botReply(text, files) : undefined
         const sentIds: number[] = []
-        const rich = RICH && style === 'rich' ? { ids: sentIds, done: 0, total: 0, carrying: false } : undefined
+        const rich = RICH && style === 'rich' && !blank ? { ids: sentIds, done: 0, total: 0, carrying: false } : undefined
         // Each message to a bot takes the bot's @username from the cache right
         // before it goes, and Telegram's answer must name the bot's chat: else
         // nothing more goes, and the next message to the bot waits for its
@@ -1304,7 +1313,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           throw new WentElsewhere(line)
         }
 
-        // To another bot: the files, then the text unless it rode as the first
+        // To another bot: any files, then the text unless it rode as the first
         // file's caption. Every file message and album carries the reply
         // target, as the files below do, and the text's pieces as the text
         // chunks below do. A bot's chat carries no buttons, so nothing is
@@ -1428,7 +1437,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
               if (withKeyboard) carrier = sent.message_id
             }
           } catch (err) {
-            if (err instanceof WentElsewhere || err instanceof SendOutcome) throw err
+            if (err instanceof SendOutcome) throw err
             throw textFailed(err)
           }
 
@@ -1659,6 +1668,22 @@ const batcher = createBatcher({
   }),
 })
 
+// A permission verdict, tapped or typed, goes to Claude Code at once, at
+// shutdown too, after its start line. Its done line follows once the write
+// resolves; a write that fails leaves the entry unfinished, and the next
+// server closes it without sending it again. See arrivals.ts.
+function sendVerdict(request_id: string, behavior: string, seed: { update_id: number; chat_id: string; message_id?: string; arrived: number }): void {
+  const handed = Date.now()
+  void mcp.notification({
+    method: 'notifications/claude/channel/permission',
+    params: { request_id, behavior },
+  }).then(() => {
+    arrivals.done({ ...seed, kind: 'permission', queued: 0, handed, outcome: 'delivered' })
+  }, err => {
+    process.stderr.write(`telegram channel: permission answer not written to Claude Code: ${err}\n`)
+  })
+}
+
 // The text Claude last got for each recent message, so an edit that leaves it
 // unchanged sends nothing. See edit.ts.
 const texts = createTextMemory()
@@ -1761,21 +1786,32 @@ bot.command('status', async ctx => {
   beside('/status reply', () => ctx.reply(`Not paired. Send me a message to get a pairing code.`))
 })
 
+// Why a press's start line closes with nothing handed over: the record of
+// buttons no longer lets it count, or its take could not be written.
+const TAKE_REFUSED = 'the record of buttons no longer lets the press count'
+const TAKE_UNWRITTEN = 'its take in buttons.json was not written'
+
 // A press on an answer button. It counts only when its data is on the
 // message's own keyboard, from a sender the chat admits as it would a new
 // message with no mention needed, never a bot, and when the record holds its
 // message with that keyboard current and untaken, or a reservation for its
-// chat with that keyboard, which the press joins. The take is recorded before
-// the press is handed to the session, in one step with nothing awaited
-// between, and both before the next poll confirms the press to Telegram. The
-// answer and the swap to one disabled button showing the choice then run
-// beside polling, the swap under the lock taken again, as the retry of
-// pending swaps does. A press never pairs, writes access.json, answers a
-// permission prompt or joins a batch. See buttons.ts.
+// chat with that keyboard, which the press joins. Its start line in the record
+// of arrivals, the take and the hand-over follow one another with nothing
+// awaited between, all before the next poll confirms the press to Telegram; a
+// take refused or not written closes that start line `not delivered` and
+// hands nothing over. A press the replay hands in skips the judgement: it
+// takes its keyboard if still open, then goes on, or, while the server shuts
+// down, stays in the record for the next server with its take, and gets no
+// notice to press again. The answer and the swap to one disabled button
+// showing the choice then run beside polling, the swap under the lock taken
+// again, as the retry of pending swaps does. A press never pairs, writes
+// access.json, answers a permission prompt or joins a batch. See buttons.ts.
 async function press(ctx: Context): Promise<void> {
   // The time the server got the press, before any wait behind other updates
   // or for the lock.
   const at = arrived.get(ctx.update) ?? Date.now()
+  // The stored entry, when the replay at start hands the press in.
+  const stored = replaying.get(ctx.update)
   const q = ctx.callbackQuery!
   const data = q.data!
   let answered = false
@@ -1794,46 +1830,103 @@ async function press(ctx: Context): Promise<void> {
   if (ctx.from.is_bot || !admitted(loadAccess(), ctx, false)) return answer()
   const chat_id = String(msg.chat.id)
   const message_id = msg.message_id
+  const update_id = ctx.update.update_id
   // Whether the keyboard gets its swap once the lock is let go.
   let swapping = false
-  try {
-    await buttonStore.withLock(async held => {
-      const verdict = judge(held.read(), chat_id, message_id, button.keyboard)
-      if (verdict === 'closed') return answer(CLOSED)
-      if (verdict === 'taken') {
-        // The swap that should have shown the choice, again.
-        answer(CLOSED)
-        swapping = true
-        return
-      }
-      // From here to the hand-over, nothing is awaited.
-      if (!inputOpen()) return answer(PRESS_AGAIN)
-      try {
-        if (!held.update(rec => take(rec, chat_id, message_id, button.keyboard, label))) return answer(CLOSED)
-      } catch (err) {
-        logButtons(`press on message ${message_id} in chat ${chat_id} not recorded: ${reason(err)}`)
-        return answer(PRESS_AGAIN)
-      }
-      const words = msg.text ?? msg.caption ?? richText(msg)
-      const item = pressEvent({
-        chat_id,
-        message_id,
-        label,
-        from: ctx.from,
-        words: words?.trim() ? opening(words) : sentWords.get(chat_id, message_id),
-        at,
-      })
-      // Like a reaction, it goes alone, after every batch waiting in the chat.
-      batcher.flushChat(chat_id)
-      batcher.flush(`${chat_id}:${ctx.from.id}`, item)
-      answer()
+  // When the press's start line was written.
+  let startedAt = Date.now()
+  // Hands the press over, its start line and its take written, in one step
+  // with nothing awaited. Once shutdown has begun the batcher hands nothing
+  // on: the start line and the take stand for the next server, and the press
+  // gets the answer a delivered one gets, never the notice to press again.
+  const handOver = () => {
+    const words = msg.text ?? msg.caption ?? richOf(msg)?.plain
+    const item = pressEvent({
+      chat_id,
+      message_id,
+      label,
+      from: ctx.from,
+      words: words?.trim() ? opening(words) : sentWords.get(chat_id, message_id),
+      // A replayed press keeps the time the server first got it.
+      at: stored?.sent ?? at,
+    })
+    const done: DoneSeed = {
+      update_id, chat_id, message_id: String(message_id), kind: 'press',
+      arrived: at, queued: Date.now() - startedAt, handed: Date.now(), outcome: 'delivered',
+    }
+    // Like a reaction, it goes alone, after every batch waiting in the chat.
+    const handed = batcher.handOn(`${chat_id}:${ctx.from.id}`, chat_id, { ...item, done: [done] }, undefined, true)
+    answer()
+    if (handed) {
       typing.start(chat_id)
       if (msg.chat.type === 'private') lastChat = chat_id
-      swapping = true
-    })
-  } catch (err) {
-    logButtons(`press on message ${message_id} in chat ${chat_id} not judged: ${reason(err)}`)
-    answer(PRESS_AGAIN)
+    }
+    swapping = true
+  }
+  if (stored) {
+    // Its fresh start line keeps the stored time, so its 24 hours count from
+    // its first arrival. Under the lock, before the hand-over and so before
+    // the first poll, the take for its label, when the record still holds the
+    // keyboard open or reserved; a take already written or an entry gone
+    // writes nothing, and the press goes on. A lock, a read or a write that
+    // fails hands nothing over: the start line closes `not delivered`, the
+    // buttons stay live, and the press is answered press-again.
+    arrivals.start(ctx.update, stored.sent, at)
+    startedAt = Date.now()
+    let locked = false
+    let failure: { err: unknown } | undefined
+    try {
+      await buttonStore.withLock(held => {
+        locked = true
+        try {
+          const verdict = judge(held.read(), chat_id, message_id, button.keyboard)
+          if (verdict === 'open' || verdict === 'reserved') held.update(rec => take(rec, chat_id, message_id, button.keyboard, label))
+        } catch (err) {
+          failure = { err }
+          return
+        }
+        handOver()
+      })
+    } catch (err) {
+      if (locked) throw err
+      failure = { err }
+    }
+    if (failure !== undefined) {
+      logButtons(`replayed press on message ${message_id} in chat ${chat_id} not recorded: ${reason(failure.err)}`)
+      arrivals.close(update_id, 'not delivered', `${TAKE_UNWRITTEN}: ${reason(failure.err)}`)
+      answer(PRESS_AGAIN)
+    }
+  } else {
+    try {
+      await buttonStore.withLock(async held => {
+        const verdict = judge(held.read(), chat_id, message_id, button.keyboard)
+        if (verdict === 'closed') return answer(CLOSED)
+        if (verdict === 'taken') {
+          // The swap that should have shown the choice, again.
+          answer(CLOSED)
+          swapping = true
+          return
+        }
+        // From the start line to the hand-over, nothing is awaited.
+        if (!inputOpen()) return answer(PRESS_AGAIN)
+        arrivals.start(ctx.update, at, at)
+        startedAt = Date.now()
+        try {
+          if (!held.update(rec => take(rec, chat_id, message_id, button.keyboard, label))) {
+            arrivals.close(update_id, 'not delivered', TAKE_REFUSED)
+            return answer(CLOSED)
+          }
+        } catch (err) {
+          logButtons(`press on message ${message_id} in chat ${chat_id} not recorded: ${reason(err)}`)
+          arrivals.close(update_id, 'not delivered', `${TAKE_UNWRITTEN}: ${reason(err)}`)
+          return answer(PRESS_AGAIN)
+        }
+        handOver()
+      })
+    } catch (err) {
+      logButtons(`press on message ${message_id} in chat ${chat_id} not judged: ${reason(err)}`)
+      answer(PRESS_AGAIN)
+    }
   }
   if (swapping) {
     void tracked(buttonStore.withLock(held => swap(held, chat_id, message_id, button.keyboard)).catch(err => {
@@ -1901,14 +1994,20 @@ bot.on('callback_query:data', async ctx => {
     return answer()
   }
 
+  // A permission answer the replay hands in is never sent again, since it
+  // answers only the prompt open when it was given: no verdict, no answer and
+  // no edit, and its entry in the record is closed.
+  if (replaying.has(ctx.update)) return arrivals.close(ctx.update.update_id, 'not replayed', PERMISSION_NOT_REPLAYED)
+  // The start line, at the time the server got the tap, before the verdict.
+  const at = arrived.get(ctx.update) ?? Date.now()
+  arrivals.start(ctx.update, at, at)
   typing.resume()
   idle?.resume()
   // Text batched before the answer reaches Claude before it; text still
   // waiting behind a slow file of its sender's does not hold the answer.
   if (ctx.chat) batcher.flushChat(String(ctx.chat.id))
-  void mcp.notification({
-    method: 'notifications/claude/channel/permission',
-    params: { request_id, behavior },
+  sendVerdict(request_id, behavior, {
+    update_id: ctx.update.update_id, chat_id: String(tapped!.chat.id), message_id: String(tapped!.message_id), arrived: at,
   })
   pendingPermissions.delete(request_id)
   const label = behavior === 'allow' ? '✅ Allowed' : '❌ Denied'
@@ -1936,6 +2035,7 @@ bot.on('message:photo', async ctx => {
   await handleInbound(ctx, caption, true, {
     kind: 'photo',
     file_id: best.file_id,
+    unique_id: best.file_unique_id,
     size: best.file_size,
   })
 })
@@ -1959,6 +2059,7 @@ bot.on('message:voice', async ctx => {
   await handleInbound(ctx, text, false, {
     kind: 'voice',
     file_id: voice.file_id,
+    unique_id: voice.file_unique_id,
     size: voice.file_size,
     mime: voice.mime_type,
   })
@@ -1971,6 +2072,7 @@ bot.on('message:audio', async ctx => {
   await handleInbound(ctx, text, false, {
     kind: 'audio',
     file_id: audio.file_id,
+    unique_id: audio.file_unique_id,
     size: audio.file_size,
     mime: audio.mime_type,
     name,
@@ -1994,6 +2096,7 @@ bot.on('message:video_note', async ctx => {
   await handleInbound(ctx, '(video note)', false, {
     kind: 'video_note',
     file_id: vn.file_id,
+    unique_id: vn.file_unique_id,
     size: vn.file_size,
   })
 })
@@ -2005,6 +2108,35 @@ bot.on('message:sticker', async ctx => {
     kind: 'sticker',
     file_id: sticker.file_id,
     size: sticker.file_size,
+  })
+})
+
+// A rich message, sent or forwarded, whatever TELEGRAM_RICH_MESSAGES says: its
+// Markdown form, marked rich="true", its files numbered in the text and on the
+// tag for download_attachment, nothing downloaded on arrival. See received.ts.
+bot.on('message:rich_message', async ctx => {
+  const reading = readRich(ctx.message.rich_message)
+  await handleInbound(ctx, reading.markdown, false, undefined, {
+    kind: 'rich_message',
+    outcome: 'delivered',
+    meta: { rich: 'true', ...richFileMeta(reading.files) },
+    remember: reading.markdown,
+  })
+})
+
+// Every other message, a service message such as a pin included, registered
+// last of the message handlers: its caption, if any, and a notice naming its
+// kind, marked unsupported="<kind>", so nothing the gate admits ends without a
+// word. No list of kinds to skip, which would grow with every Bot API.
+bot.on('message', async ctx => {
+  const kind = messageKind(ctx.message)
+  const caption = ctx.message.caption
+  const notice = `(unsupported message: ${kind})`
+  await handleInbound(ctx, caption ? `${caption}\n${notice}` : notice, false, undefined, {
+    kind,
+    outcome: 'unsupported',
+    meta: { unsupported: kind },
+    remember: caption ?? '',
   })
 })
 
@@ -2039,10 +2171,11 @@ bot.on('edited_message', async ctx => {
 })
 
 // A reaction the sender adds to a message the bot sent reaches Claude at once,
-// as its own event, marked reaction="<emoji>". See reaction.ts. Only a private
-// chat counts, and the sender passes the same check as a new message there,
-// read-only: a reaction never pairs, never writes access.json, and a stranger
-// gets no answer. Telegram sends no reactions set by bots.
+// as its own event, marked reaction="<emoji>", or, when the server is shutting
+// down, through the next server. See reaction.ts. Only a private chat counts,
+// and the sender passes the same check as a new message there, read-only: a
+// reaction never pairs, never writes access.json, and a stranger gets no
+// answer. Telegram sends no reactions set by bots.
 bot.on('message_reaction', async ctx => {
   const r = ctx.messageReaction
   if (r.chat.type !== 'private') return
@@ -2050,26 +2183,63 @@ bot.on('message_reaction', async ctx => {
   const item = reactionEvent(r, ctx.reactions().emojiAdded, texts, sentWords)
   if (!item) return
   const chat_id = String(r.chat.id)
+  // The start line, with the reaction's own date, before the handler returns
+  // and so before the next poll confirms the update to Telegram; the done line
+  // once the event is written. See arrivals.ts.
+  const arrivedAt = arrived.get(ctx.update) ?? Date.now()
+  arrivals.start(ctx.update, r.date * 1000, arrivedAt)
+  const done: DoneSeed = {
+    update_id: ctx.update.update_id, chat_id, message_id: String(r.message_id), kind: 'reaction',
+    arrived: arrivedAt, queued: 0, handed: Date.now(), outcome: 'delivered',
+  }
+  // Like an edit, it goes alone, after every batch waiting in the chat. Once
+  // shutdown has begun nothing goes, and the next server replays it.
+  if (!batcher.handOn(`${chat_id}:${r.user!.id}`, chat_id, { ...item, done: [done] }, undefined, true)) return
   typing.start(chat_id)
   lastChat = chat_id
-  // Like an edit, it goes alone, after every batch waiting in the chat.
-  batcher.flushChat(chat_id)
-  batcher.flush(`${chat_id}:${r.user!.id}`, item)
 })
 
 type AttachmentMeta = {
   kind: string
   file_id: string
+  // The file's file_unique_id, the same for one file in every message.
+  unique_id?: string
   size?: number
   mime?: string
   name?: string
 }
 
-// Filenames and titles are uploader-controlled. They land inside the <channel>
-// notification — delimiter chars would let the uploader break out of the tag
-// or forge a second meta entry.
-function safeName(s: string | undefined): string | undefined {
-  return s?.replace(/[<>\[\]\r\n;]/g, '_')
+// A rich message's or a notice's own reading, from its handler: the done
+// line's kind and outcome, the tag's further attributes, and the text a later
+// edit is compared with. Such a message goes alone, after the sender's batch,
+// and starts no download.
+type Reading = { kind: string; outcome: string; meta: Record<string, string>; remember: string }
+
+// What a message's file work made, with the model that made a transcript.
+type Made = FileWork & { model?: string }
+
+// The work's result a replayed message's result line holds, when it is final:
+// a recording's transcript, or a photo's saved file. A failure is not final,
+// and a line that does not fit the message's kind is ignored, so the work
+// runs as for any message. So is a line whose path is not this message's own
+// file, as the saved file's name, <time>-<id>.<ext>, tells: an entry left
+// unfinished, or a result line with no start line before it, can stay under
+// the id Telegram later gives a new update, and a line another message under
+// that id left is never handed in as this one's.
+function heldResult(line: ResultLine | undefined, photo: boolean, attachment: AttachmentMeta | undefined): Made | undefined {
+  if (!line || !attachment) return undefined
+  const str = (v: unknown) => (typeof v === 'string' ? v : undefined)
+  const path = str(line.path)
+  if (path === undefined || !attachment.unique_id
+    || basename(path).replace(/^\d+-/, '').replace(/\.[^.]*$/, '') !== inboxId(attachment.unique_id)) return undefined
+  if (photo) return line.outcome === 'photo saved' ? { path, steps: {} } : undefined
+  if (!STT_KINDS.has(attachment.kind) || line.outcome !== 'transcribed' || str(line.text) === undefined) return undefined
+  return {
+    text: line.text,
+    path,
+    ...(str(line.transcribed_by) !== undefined ? { model: line.transcribed_by } : {}),
+    steps: {},
+  }
 }
 
 async function handleInbound(
@@ -2077,6 +2247,7 @@ async function handleInbound(
   text: string,
   photo: boolean,
   attachment?: AttachmentMeta,
+  reading?: Reading,
 ): Promise<void> {
   const result = gate(ctx)
 
@@ -2099,26 +2270,32 @@ async function handleInbound(
   const chat_id = String(ctx.chat!.id)
   const msgId = ctx.message?.message_id
   const batchKey = `${chat_id}:${from.id}`
-  if (msgId != null) texts.remember(chat_id, msgId, ctx.message?.text ?? ctx.message?.caption ?? '')
+  if (msgId != null) texts.remember(chat_id, msgId, reading?.remember ?? ctx.message?.text ?? ctx.message?.caption ?? '')
 
   // Permission-reply intercept: if this looks like "yes xxxxx" for a
   // pending permission request, emit the structured event instead of
   // relaying as chat. Only the owner's reply does; the sender is also
   // gate()-approved at this point. Anyone else's goes on as an ordinary
-  // message. See asks.ts.
-  const permMatch = ownerAnswers(OWNER, from) ? PERMISSION_REPLY_RE.exec(text) : null
+  // message. See asks.ts. It reads the message's own text or caption, so a
+  // rich message's reading or a notice never answers a prompt, while a
+  // caption beside a notice answers one as a photo's caption does.
+  const own = ctx.message?.text ?? ctx.message?.caption
+  const permMatch = own !== undefined && ownerAnswers(OWNER, from) ? PERMISSION_REPLY_RE.exec(own) : null
   if (permMatch) {
+    // A permission answer the replay hands in is never sent again, since it
+    // answers only the prompt open when it was given: no verdict and no
+    // reaction, and its entry in the record is closed.
+    if (replaying.has(ctx.update)) return arrivals.close(ctx.update.update_id, 'not replayed', PERMISSION_NOT_REPLAYED)
+    // The start line, with the message's own date, before the verdict.
+    const arrivedAt = arrived.get(ctx.update) ?? Date.now()
+    arrivals.start(ctx.update, (ctx.message?.date ?? 0) * 1000, arrivedAt)
     // Text batched before the answer reaches Claude before it; text still
     // waiting behind a slow file of its sender's does not hold the answer.
     batcher.flushChat(chat_id)
     typing.resume()
     idle?.resume()
-    void mcp.notification({
-      method: 'notifications/claude/channel/permission',
-      params: {
-        request_id: permMatch[2]!.toLowerCase(),
-        behavior: permMatch[1]!.toLowerCase().startsWith('y') ? 'allow' : 'deny',
-      },
+    sendVerdict(permMatch[2]!.toLowerCase(), permMatch[1]!.toLowerCase().startsWith('y') ? 'allow' : 'deny', {
+      update_id: ctx.update.update_id, chat_id, ...(msgId != null ? { message_id: String(msgId) } : {}), arrived: arrivedAt,
     })
     if (msgId != null) {
       const emoji = permMatch[1]!.toLowerCase().startsWith('y') ? '✅' : '❌'
@@ -2151,12 +2328,19 @@ async function handleInbound(
       .catch(() => {})
   }
 
+  // A transcript or a saved photo the record held for a replayed message: it
+  // goes in as the work's result, with no lookup, download or transcription,
+  // even with speech to text off since. A failure it held is tried afresh.
+  const held = heldResult(replaying.get(ctx.update)?.result, photo, attachment)
+
   // The message's file work starts now, beside the update loop, under the
   // limit counted from its arrival or its replay: other chats, reactions and
   // presses never wait for it. Only its delivery waits, in the sender's lane.
-  const speaking = STT !== undefined && attachment !== undefined && STT_KINDS.has(attachment.kind)
+  // Once shutdown has begun none starts: the closing batcher hands the
+  // message on nowhere, and the next server replays it.
+  const speaking = attachment !== undefined && STT_KINDS.has(attachment.kind) && (STT !== undefined || held !== undefined)
   const fileOpts = { api: bot.api, token: TOKEN!, inboxDir: INBOX_DIR, from: arrivedAt }
-  const work: Promise<FileWork> | undefined = photo && attachment
+  const fileWork = (): Promise<FileWork> | undefined => photo && attachment
     ? fetchPhoto({ ...fileOpts, fileId: attachment.file_id })
     : speaking
       ? transcribeTelegramFile({ ...fileOpts, cfg: STT!, fileId: attachment!.file_id, mime: attachment!.mime, size: attachment!.size })
@@ -2164,6 +2348,21 @@ async function handleInbound(
 
   // A step that throws still hands its message on, with the reason.
   const failed = (err: unknown): FileWork => ({ reason: `${err}`, steps: {} })
+  // What the work made goes into the record as it ends, before the lane can
+  // hand the message on, and while it still waits behind a slower file of its
+  // sender's; a work that ends once shutdown has begun writes nothing, and
+  // the next server does the work again. A held result is in the record
+  // already.
+  const work: Promise<Made> | undefined = shuttingDown
+    ? undefined
+    : held
+      ? Promise.resolve(held)
+      : fileWork()?.catch(failed).then(done => {
+        const made: Made = { ...done, ...(speaking && done.text !== undefined ? { model: STT!.model } : {}) }
+        if (!shuttingDown) arrivals.result(resultOf(made))
+        return made
+      })
+
   batcher.inOrder(batchKey, () => {
     const queued = Date.now() - startedAt
     // The sender's batch waits while this message's photo or audio is fetched.
@@ -2172,8 +2371,22 @@ async function handleInbound(
     return work.catch(failed).then(done => handOn(done, queued))
   })
 
+  // The result line for what the work made.
+  function resultOf(made: Made): ResultSeed {
+    const update_id = ctx.update.update_id
+    if (photo) return made.path !== undefined
+      ? { update_id, outcome: 'photo saved', path: made.path }
+      : { update_id, outcome: 'photo missing', ...(made.reason !== undefined ? { reason: made.reason } : {}) }
+    if (made.text !== undefined) return { update_id, outcome: 'transcribed', text: made.text, path: made.path, transcribed_by: made.model }
+    return {
+      update_id, outcome: 'untranscribed',
+      ...(made.reason !== undefined ? { reason: made.reason } : {}),
+      ...(made.path !== undefined ? { path: made.path } : {}),
+    }
+  }
+
   // Builds the item and hands it on, in one step with nothing awaited.
-  function handOn(done: FileWork | undefined, queued: number): void {
+  function handOn(done: Made | undefined, queued: number): void {
     const imagePath = photo ? done?.path : undefined
     const speech = speaking && done?.text !== undefined ? done : undefined
     const unheard = speaking && done?.text === undefined ? done : undefined
@@ -2191,7 +2404,11 @@ async function handleInbound(
         ts: new Date((ctx.message?.date ?? 0) * 1000).toISOString(),
         ...replyMeta(ctx.message, botUsername),
         ...(imagePath ? { image_path: imagePath } : {}),
-        ...(speech ? { transcribed_by: STT!.model, audio_path: speech.path!, attachment_kind: attachment!.kind } : {}),
+        ...(speech ? {
+          ...(speech.model !== undefined ? { transcribed_by: speech.model } : {}),
+          ...(speech.path !== undefined ? { audio_path: speech.path } : {}),
+          attachment_kind: attachment!.kind,
+        } : {}),
         ...(attachment && !speech && !imagePath ? {
           attachment_kind: attachment.kind,
           attachment_file_id: attachment.file_id,
@@ -2205,24 +2422,26 @@ async function handleInbound(
           transcript_error: metaText(unheard.reason ?? 'unknown', 300),
           ...(unheard.path ? { audio_path: unheard.path } : {}),
         } : {}),
+        ...reading?.meta,
       } as Record<string, string>,
       done: [{
         update_id: ctx.update.update_id,
         chat_id,
         ...(msgId != null ? { message_id: String(msgId) } : {}),
-        kind: attachment?.kind ?? 'text',
+        kind: reading?.kind ?? attachment?.kind ?? 'text',
         ...(attachment?.size != null ? { size: attachment.size } : {}),
         arrived: arrivedAt,
         queued,
         ...done?.steps,
         handed: Date.now(),
-        outcome: photo ? (imagePath ? 'photo saved' : 'photo missing') : speaking ? (speech ? 'transcribed' : 'untranscribed') : 'delivered',
+        outcome: reading?.outcome ?? (photo ? (imagePath ? 'photo saved' : 'photo missing') : speaking ? (speech ? 'transcribed' : 'untranscribed') : 'delivered'),
         ...(done?.reason !== undefined ? { reason: done.reason } : {}),
       } satisfies DoneSeed],
     }
-    // A photo or a document joins the sender's batch; any other file goes alone.
+    // A photo or a document joins the sender's batch; any other file, a rich
+    // message and a notice go alone.
     const file = photo || attachment?.kind === 'document'
-    const gap = batchGap({ text, file, other: !file && attachment != null, bot: from.is_bot })
+    const gap = batchGap({ text, file, other: reading !== undefined || (!file && attachment != null), bot: from.is_bot })
     batcher.handOn(batchKey, chat_id, item, gap)
   }
 }
@@ -2233,19 +2452,25 @@ bot.catch(err => {
   process.stderr.write(`telegram channel: handler error (polling continues): ${err.error}\n`)
 })
 
-// The replay at start: every message the record holds that never reached
-// Claude, cut by a crash, a restart or a shutdown, goes through the gate and
-// its sender's lane like a new arrival, its limit counted from now. Once per
-// process: onStart runs again on every poll retry. Nothing in it throws out
-// of onStart. See arrivals.ts.
+// The replay at start: every message, edit, reaction and press the record
+// holds that never reached Claude, cut by a crash, a restart or a shutdown,
+// goes back through its handler, marked in `replaying` with its stored entry:
+// a message or an edit through the gate and its sender's lane like a new
+// arrival, its limit counted from now; a press takes its buttons if still
+// open and skips the judgement (see `press`); a permission answer is closed,
+// never sent again. Once per process: onStart runs again on every poll retry.
+// Nothing in it throws out of onStart. See arrivals.ts.
 let replayed = false
 async function replayArrivals(): Promise<void> {
   if (replayed) return
   replayed = true
   try {
     const { replay, skip } = arrivals.open()
-    await arrivals.replay(replay, async (update: unknown, _entry: StartLine) => {
-      if (update && typeof update === 'object') arrived.set(update, Date.now())
+    await arrivals.replay(replay, async (update: unknown, entry: ReplayEntry) => {
+      if (update && typeof update === 'object') {
+        arrived.set(update, Date.now())
+        replaying.set(update, entry)
+      }
       try {
         await bot.handleUpdate(update as Parameters<typeof bot.handleUpdate>[0])
       } catch (err) {
@@ -2280,9 +2505,11 @@ if (POLLING) pollLoop = (async () => {
           // A swap left pending by a 429 or a restart lands now.
           void retryPendingSwaps()
           botUsername = info.username
+          botId = info.id
           process.stderr.write(`telegram channel: polling as @${info.username}\n`)
           void bot.api.setMyCommands(COMMANDS, COMMAND_SCOPE).catch(() => {})
-          // After botUsername, which the gate reads; before the first poll.
+          // After botUsername and botId, which the gate reads; before the
+          // first poll.
           await replayArrivals()
         },
       })
