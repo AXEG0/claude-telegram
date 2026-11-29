@@ -20,7 +20,7 @@ const MEMBER = { id: 5, is_bot: false, first_name: 'Member', username: 'member' 
 const SELF = { id: 123, is_bot: true, first_name: 'Test', username: 'test_bot' }
 const HANDLE = `@${SELF.username}`
 const SHOUTED = HANDLE.toUpperCase()
-// Another bot whose rich reply the owner forwards.
+// Another bot, whose rich reply the owner forwards, and which writes to the bot itself.
 const OTHER_BOT = { id: 7090, is_bot: true, first_name: 'Other', username: 'other_bot' }
 const DM = { id: 1, type: 'private' }
 const dmOf = (u: { id: number }) => ({ id: u.id, type: 'private' })
@@ -138,6 +138,27 @@ describe.skipIf(process.platform !== 'linux')('every message the gate admits rea
       expect(readFileSync(result.content[0].text, 'utf8')).toBe(file.text)
     }
     expect(calls(dir).filter(c => c.method === 'getFile').map(c => c.payload.file_id)).toEqual(['doc-1', 'photo-big'])
+    await channel.close()
+  }, 20000)
+
+  test('a rich message from another bot reaches Claude once as its Markdown form, alone between the texts that bot sends before and after it, its done line delivered', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1', String(OTHER_BOT.id)] })
+    const channel = server(dir)
+    await channel.ready()
+    const chat = dmOf(OTHER_BOT)
+    deliver(dir, [text(1, OTHER_BOT, 'before', chat), rich(2, OTHER_BOT, REPORT, chat), text(3, OTHER_BOT, 'after', chat)])
+    await until(() => contents(channel).some(c => c.endsWith('after')), 6000)
+    await wait(500)
+    expect(channel.inbound().map(n => [n.content, n.meta.message_id, n.meta.rich])).toEqual([
+      ['before', '101', undefined],
+      [REPORT_MD, '102', 'true'],
+      ['after', '103', undefined],
+    ])
+    for (const n of channel.inbound()) {
+      expect(n.meta).toMatchObject({ chat_id: String(OTHER_BOT.id), user: OTHER_BOT.username, user_id: String(OTHER_BOT.id) })
+      expect(n.meta.message_ids).toBeUndefined()
+    }
+    expect(doneLine(dir, 2)).toMatchObject({ chat_id: String(OTHER_BOT.id), message_id: '102', kind: 'rich_message', outcome: 'delivered' })
     await channel.close()
   }, 20000)
 
