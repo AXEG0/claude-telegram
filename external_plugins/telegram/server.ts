@@ -881,7 +881,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
           files: {
             type: 'array',
             items: { type: 'string' },
-            description: 'Absolute file paths to attach. Images (.jpg, .jpeg, .png, .webp) send as photos (inline preview). A .gif sends as an animation, which plays in the chat; one Telegram refuses as an animation, such as in a group that keeps out GIFs, goes once more as the images above do, and the answer names it. Other types go as documents. To a bot, every file goes as a document, before the text. Max 50MB each.',
+            description: 'Absolute file paths to attach. Images (.jpg, .jpeg, .png, .webp) send as photos (inline preview). A .gif sends as an animation, which plays in the chat; one Telegram does not take as moving, such as a GIF of one picture, arrives as a GIF file instead, and one Telegram refuses as an animation, such as in a group that keeps out GIFs, goes once more as the images above do, and the answer names it. Other types go as documents. To a bot, every file goes as a document, before the text. Max 50MB each.',
           },
           format: formatSchema(RICH),
           buttons: {

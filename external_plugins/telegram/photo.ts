@@ -4,8 +4,10 @@
 //
 // .jpg/.jpeg/.png/.webp go as photos (Telegram compresses + shows inline); a
 // .gif goes as an animation, which Telegram plays, where a photo of it shows
-// its first frame alone; everything else goes as a document (raw file, no
-// compression). To another bot every file goes as a document.
+// its first frame alone, though one Telegram does not take as moving, such as
+// a GIF of one picture, arrives as a GIF file; everything else goes as a
+// document (raw file, no compression). To another bot every file goes as a
+// document.
 //
 // Node's imports alone, as typing.ts and textfiles.ts keep.
 import { basename, extname } from 'node:path'
