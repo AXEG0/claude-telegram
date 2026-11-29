@@ -46,7 +46,6 @@ const message = (chat: number | string, id: number, sent: number, from: object =
   ({ message: { message_id: id, chat: { id: Number(chat), type: Number(chat) > 0 ? 'private' : 'group' }, date: sent / 1000, from, text: 'hello' } })
 const run = (dir: string, o: { from?: number; to?: number; chats?: string[]; now?: number } = {}) =>
   timeline(dir, { from: o.from ?? D, to: o.to ?? D + H, now: o.now ?? D + H, chats: o.chats })
-const part = (out: string, head: string) => out.split('\n').filter(l => l.startsWith(head) || false)
 const rowsOf = (out: string) => out.split('timeline:\n')[1]!.trimEnd().split('\n')
 const summaryOf = (out: string) => out.split('timeline:\n')[0]!
 
