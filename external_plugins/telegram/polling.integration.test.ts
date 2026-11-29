@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { spawn } from 'child_process'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
 import { join } from 'path'
 import { asSeconds, calls, children, cleanup, CONFLICT, conflicts, deliver, driveClock, pollGaps, stamp, start, state, until, wait } from './fixtures/harness.ts'
 import fixture from './fixtures/channel-argv.json'
@@ -1988,6 +1989,27 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     const first = calls(dir).find(c => c.method === 'sendMessage' && c.message_id !== undefined)!.message_id
     expect(words).toBe(`reply failed: part 2 of 2: not sent (Telegram answered 400: ${UPGRADED}); sent so far: 1 message(s) (ids: ${first}); never tried: none${MOVED_100}`)
     await sender.close()
+  }, 15000)
+
+  test('a reply through text_files to a moved group that stops after its first part names the new id before the saved copy\'s note, which ends the result', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: MOVED_GROUPS })
+    // The words come from a file outside the channel's state folder.
+    const words = mkdtempSync(join(tmpdir(), 'tg-text-files-'))
+    try {
+      writeFileSync(join(words, 'body.md'), 'chunk-test '.repeat(400))
+      // Two chunks; Telegram takes the first, which the copy notes, and refuses the second.
+      const sender = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_TEST_RULES: JSON.stringify([upgraded({ method: 'sendMessage', has: 'chunk-test', skip: 1 })]) })
+      await sender.ready()
+      const text = failure(await toolCall(sender, 'reply', { chat_id: '-100', text_files: [join(words, 'body.md')] }))
+      const first = calls(dir).find(c => c.method === 'sendMessage' && c.message_id !== undefined)!.message_id
+      // The saved copy's note ends the result, as it ends every result that carries one.
+      const saved = /; the words sent are saved in (\/\S+\.jsonl)$/.exec(text)
+      expect(saved).not.toBeNull()
+      expect(text.slice(0, saved!.index)).toBe(`reply failed: part 2 of 2: not sent (Telegram answered 400: ${UPGRADED}); sent so far: 1 message(s) (ids: ${first}); never tried: none${MOVED_100}`)
+      await sender.close()
+    } finally {
+      rmSync(words, { recursive: true, force: true })
+    }
   }, 15000)
 
   test('a file Telegram refuses for a moved group stops the reply with its stop text, then names the new id', async () => {
