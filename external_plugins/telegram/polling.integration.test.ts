@@ -1708,7 +1708,7 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await channel.close()
   }, 30000)
 
-  test('P6 edit_message with text on a file whose caption holds another session\'s reply edits that caption', async () => {
+  test('P6 edit_message with text on a file whose caption holds another session\'s reply edits that caption and leaves a words line of the new caption', async () => {
     const t = await toPeerBot()
     await t.reply({ text: 'the report', files: [t.file('report.pdf')] })
     const id = sends(t.dir)[0]!.message_id!
@@ -1720,6 +1720,9 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     const from = calls(t.dir).length
     expect((await toolCall(second, 'edit_message', { chat_id: '7080', message_id: String(id), text: 'corrected note' })).content[0].text).toBe(`edited (id: ${id}); its caption holds the new text`)
     expect(editsSince(t.dir, from).map(c => [c.method, c.payload.caption])).toEqual([['editMessageCaption', 'corrected note']])
+    // The caption edit leaves its own words line, the chat as text and, as
+    // every edit's line, no holds.
+    expect(wordsLines(t.dir).filter(l => l.words === 'corrected note')).toEqual([{ at: expect.any(String), pid: expect.any(Number), version: expect.any(String), chat: '7080', message_id: id, words: 'corrected note' }])
     await second.close()
   }, 20000)
 
