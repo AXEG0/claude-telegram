@@ -232,35 +232,64 @@ describe.skipIf(process.platform !== 'linux')('every message the gate admits rea
     await channel.close()
   }, 20000)
 
-  test('in a group that needs a mention, a rich message is admitted by a mention piece of the bot, a text mention of the bot or a mention pattern, and dropped without one', async () => {
-    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: { '-100': { requireMention: true, allowFrom: [] } }, mentionPatterns: ['\\bclaude\\b'] })
+  // Each case that expects nothing is a test of its own, so it passes on a
+  // server with no handler for these kinds, as it must with them.
+  const MENTION_GROUP = { dmPolicy: 'allowlist', allowFrom: ['1'], groups: { '-100': { requireMention: true, allowFrom: [] } }, mentionPatterns: ['\\bclaude\\b'] }
+
+  test('in a group that needs a mention, a rich message is admitted by a mention piece of the bot, a text mention of the bot or a mention pattern', async () => {
+    const dir = state(MENTION_GROUP)
     const channel = server(dir)
     await channel.ready()
     const g = group(-100)
     deliver(dir, [
       // A mention piece names the bot in a case of its own.
       rich(1, MEMBER, [p([{ type: 'mention', text: SHOUTED, username: SHOUTED.slice(1) }, ' check this'])], g),
-      rich(2, MEMBER, [p('nobody named here')], g),
-      rich(3, MEMBER, [p('hey claude, look')], g),
-      rich(4, MEMBER, [p([{ type: 'text_mention', text: 'Test', user: SELF }, ', are you there'])], g),
-      message(5, MEMBER, { text: `${HANDLE} sentinel`, entities: [{ type: 'mention', offset: 0, length: HANDLE.length }] }, g),
+      rich(2, MEMBER, [p('hey claude, look')], g),
+      rich(3, MEMBER, [p([{ type: 'text_mention', text: 'Test', user: SELF }, ', are you there'])], g),
+      message(4, MEMBER, { text: `${HANDLE} sentinel`, entities: [{ type: 'mention', offset: 0, length: HANDLE.length }] }, g),
     ])
     await until(() => contents(channel).includes(`${HANDLE} sentinel`), 8000)
     await wait(500)
     expect(contents(channel)).toEqual([`${SHOUTED} check this`, 'hey claude, look', 'Test, are you there', `${HANDLE} sentinel`])
-    expect(linesOf(dir, 2)).toEqual([])
     await channel.close()
   }, 20000)
 
-  test('a join and a pin write no line in a group that needs a mention, and arrive as notices in a group that takes every message', async () => {
-    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: { '-100': { requireMention: true, allowFrom: [] }, '-200': { requireMention: false, allowFrom: [] } } })
+  test('in a group that needs a mention, a rich message with no mention of the bot writes no line and sends nothing', async () => {
+    const dir = state(MENTION_GROUP)
     const channel = server(dir)
     await channel.ready()
-    const joined = { id: 6, is_bot: false, first_name: 'New' }
-    // Telegram's server writes the older names of a join before the field.
-    const join_ = (id: number, chat: object) => message(id, MEMBER, { new_chat_participant: joined, new_chat_member: joined, new_chat_members: [joined] }, chat)
-    const pin = (id: number, chat: { id: number }) => message(id, MEMBER, { pinned_message: { message_id: 80, date: seconds(), chat, text: 'rules' } }, chat)
-    deliver(dir, [join_(1, group(-100)), pin(2, group(-100)), join_(3, group(-200)), pin(4, group(-200)), sentinel(5)])
+    deliver(dir, [rich(1, MEMBER, [p('nobody named here')], group(-100)), sentinel(2)])
+    await until_sentinel(channel)
+    await wait(500)
+    expect(contents(channel)).toEqual(['sentinel'])
+    expect(linesOf(dir, 1)).toEqual([])
+    expect(sends(dir)).toEqual([])
+    await channel.close()
+  }, 20000)
+
+  const joined = { id: 6, is_bot: false, first_name: 'New' }
+  // Telegram's server writes the older names of a join before the field.
+  const join_ = (id: number, chat: object) => message(id, MEMBER, { new_chat_participant: joined, new_chat_member: joined, new_chat_members: [joined] }, chat)
+  const pin = (id: number, chat: { id: number }) => message(id, MEMBER, { pinned_message: { message_id: 80, date: seconds(), chat, text: 'rules' } }, chat)
+
+  test('in a group that needs a mention, a join and a pin write no line and send nothing', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: { '-100': { requireMention: true, allowFrom: [] } } })
+    const channel = server(dir)
+    await channel.ready()
+    deliver(dir, [join_(1, group(-100)), pin(2, group(-100)), sentinel(3)])
+    await until_sentinel(channel)
+    await wait(500)
+    expect(contents(channel)).toEqual(['sentinel'])
+    for (const id of [1, 2]) expect(linesOf(dir, id)).toEqual([])
+    expect(sends(dir)).toEqual([])
+    await channel.close()
+  }, 20000)
+
+  test('in a group that takes every message, a join and a pin arrive as notices, each with a done line of its kind', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: { '-200': { requireMention: false, allowFrom: [] } } })
+    const channel = server(dir)
+    await channel.ready()
+    deliver(dir, [join_(1, group(-200)), pin(2, group(-200)), sentinel(3)])
     await until_sentinel(channel)
     await wait(500)
     expect(channel.inbound().map(n => [n.meta.chat_id, n.meta.unsupported, n.content])).toEqual([
@@ -268,9 +297,8 @@ describe.skipIf(process.platform !== 'linux')('every message the gate admits rea
       ['-200', 'pinned_message', notice('pinned_message')],
       ['1', undefined, 'sentinel'],
     ])
-    for (const id of [1, 2]) expect(linesOf(dir, id)).toEqual([])
-    expect(doneLine(dir, 3)).toMatchObject({ kind: 'new_chat_members', outcome: 'unsupported' })
-    expect(doneLine(dir, 4)).toMatchObject({ kind: 'pinned_message', outcome: 'unsupported' })
+    expect(doneLine(dir, 1)).toMatchObject({ kind: 'new_chat_members', outcome: 'unsupported' })
+    expect(doneLine(dir, 2)).toMatchObject({ kind: 'pinned_message', outcome: 'unsupported' })
     expect(sends(dir)).toEqual([])
     await channel.close()
   }, 20000)
