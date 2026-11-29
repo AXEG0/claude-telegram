@@ -16,8 +16,10 @@
 import { GrammyError, HttpError } from 'grammy'
 import { GaveUp } from './buttons.ts'
 
+// moved: the new id Telegram gives a group it moved, as when a group becomes
+// a supergroup, from its migrate_to_chat_id on a refusal.
 export type Outcome =
-  | { sent: 'no'; wait?: number; cause: string }
+  | { sent: 'no'; wait?: number; moved?: string; cause: string }
   | { sent: 'unknown'; cause: string }
 
 // The codes of a request that never left: Bun names a refused connection
@@ -53,7 +55,10 @@ export function outcomeOf(err: unknown): Outcome | undefined {
       const wait = err.parameters?.retry_after
       return { sent: 'no', ...(typeof wait === 'number' ? { wait } : {}), cause }
     }
-    if (err.error_code >= 400 && err.error_code < 500) return { sent: 'no', cause }
+    if (err.error_code >= 400 && err.error_code < 500) {
+      const moved = err.parameters?.migrate_to_chat_id
+      return { sent: 'no', ...(Number.isInteger(moved) ? { moved: String(moved) } : {}), cause }
+    }
     return { sent: 'unknown', cause }
   }
   if (err instanceof HttpError) {
