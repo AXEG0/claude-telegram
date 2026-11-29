@@ -2,7 +2,7 @@
 // server with the offline Telegram fake. See inbound-text.ts.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'fs'
-import { dirname, join } from 'path'
+import { dirname, isAbsolute, join, relative } from 'path'
 import { calls, cleanup, deliver, driveClock, EXIT_MS, start, state, until, wait, type Server } from './fixtures/harness.ts'
 import fixture from './fixtures/channel-argv.json'
 import { failing } from './fixtures/failing.ts'
@@ -209,6 +209,27 @@ describe.skipIf(process.platform !== 'linux')('text_path', () => {
     expect(doneLine(dir, 1)).toMatchObject({ outcome: 'delivered' })
     await next.close()
   }, 30000)
+
+  // The state folder can be given as a relative path, and text_files takes
+  // only an absolute one, so the server resolves the folder of texts.
+  test('a state folder given as a relative path still gives an absolute text_path, which a reply\'s text_files sends', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'] })
+    const given = relative(process.cwd(), dir)
+    expect(isAbsolute(given)).toBe(false)
+    const srv = start(dir, fixture.argv, { TELEGRAM_STATE_DIR: given })
+    await srv.ready()
+    await until(() => srv.stderr().includes('polling as '))
+    deliver(dir, [text(100, 'said in a relative state folder')])
+    await until(() => srv.inbound().length === 1, 6000)
+    const [m] = srv.inbound()
+    const path = m!.meta.text_path!
+    expect(isAbsolute(path)).toBe(true)
+    holdsContent(dir, m!)
+    const result = (await srv.request('tools/call', { name: 'reply', arguments: { chat_id: '1', text_files: [path] } })).result
+    expect(result.isError).not.toBe(true)
+    expect(calls(dir).filter(c => c.method === 'sendMessage').map(c => c.payload.text)).toEqual(['said in a relative state folder'])
+    await srv.close()
+  }, 20000)
 })
 
 // The owner's copy at the turn's end reads his words from the server's memory,
