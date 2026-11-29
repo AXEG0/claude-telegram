@@ -24,7 +24,7 @@ import { homedir } from 'os'
 import { execFileSync } from 'child_process'
 import { basename, join, extname } from 'path'
 import { ancestorPids, busyFiles, createTyping, markerFiles, readBusyAt, readTurnEnd, REFRESH_MS, subagentFiles } from './typing.ts'
-import { fetchPhoto, STT_KINDS, sttConfig, transcribeTelegramFile, type FileWork } from './stt.ts'
+import { fetchPhoto, inboxId, STT_KINDS, sttConfig, transcribeTelegramFile, type FileWork } from './stt.ts'
 import { createArrivals, type DoneSeed, type ReplayEntry, type ResultLine, type ResultSeed } from './arrivals.ts'
 import { AGENT_TICK_MS, agentEventFile, CHAT_GAP_MS, CLOSING_EDIT_MS, createAgentStream, createEventReader } from './agents.ts'
 import { createPanelStore } from './panels.ts'
@@ -1940,6 +1940,7 @@ bot.on('message:photo', async ctx => {
   await handleInbound(ctx, caption, true, {
     kind: 'photo',
     file_id: best.file_id,
+    unique_id: best.file_unique_id,
     size: best.file_size,
   })
 })
@@ -1963,6 +1964,7 @@ bot.on('message:voice', async ctx => {
   await handleInbound(ctx, text, false, {
     kind: 'voice',
     file_id: voice.file_id,
+    unique_id: voice.file_unique_id,
     size: voice.file_size,
     mime: voice.mime_type,
   })
@@ -1975,6 +1977,7 @@ bot.on('message:audio', async ctx => {
   await handleInbound(ctx, text, false, {
     kind: 'audio',
     file_id: audio.file_id,
+    unique_id: audio.file_unique_id,
     size: audio.file_size,
     mime: audio.mime_type,
     name,
@@ -1998,6 +2001,7 @@ bot.on('message:video_note', async ctx => {
   await handleInbound(ctx, '(video note)', false, {
     kind: 'video_note',
     file_id: vn.file_id,
+    unique_id: vn.file_unique_id,
     size: vn.file_size,
   })
 })
@@ -2064,6 +2068,8 @@ bot.on('message_reaction', async ctx => {
 type AttachmentMeta = {
   kind: string
   file_id: string
+  // The file's file_unique_id, the same for one file in every message.
+  unique_id?: string
   size?: number
   mime?: string
   name?: string
@@ -2075,15 +2081,22 @@ type Made = FileWork & { model?: string }
 // The work's result a replayed message's result line holds, when it is final:
 // a recording's transcript, or a photo's saved file. A failure is not final,
 // and a line that does not fit the message's kind is ignored, so the work
-// runs as for any message.
+// runs as for any message. So is a line whose path is not this message's own
+// file, as the saved file's name, <time>-<id>.<ext>, tells: an entry left
+// unfinished, or a result line with no start line before it, can stay under
+// the id Telegram later gives a new update, and a line another message under
+// that id left is never handed in as this one's.
 function heldResult(line: ResultLine | undefined, photo: boolean, attachment: AttachmentMeta | undefined): Made | undefined {
   if (!line || !attachment) return undefined
   const str = (v: unknown) => (typeof v === 'string' ? v : undefined)
-  if (photo) return line.outcome === 'photo saved' && str(line.path) ? { path: line.path, steps: {} } : undefined
+  const path = str(line.path)
+  if (path === undefined || !attachment.unique_id
+    || basename(path).replace(/^\d+-/, '').replace(/\.[^.]*$/, '') !== inboxId(attachment.unique_id)) return undefined
+  if (photo) return line.outcome === 'photo saved' ? { path, steps: {} } : undefined
   if (!STT_KINDS.has(attachment.kind) || line.outcome !== 'transcribed' || str(line.text) === undefined) return undefined
   return {
     text: line.text,
-    ...(str(line.path) !== undefined ? { path: line.path } : {}),
+    path,
     ...(str(line.transcribed_by) !== undefined ? { model: line.transcribed_by } : {}),
     steps: {},
   }

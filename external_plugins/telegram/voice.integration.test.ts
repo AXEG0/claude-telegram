@@ -31,6 +31,8 @@ const FILES: Record<string, { path: string; text: string }> = {
   v3: { path: 'voice/file_3.oga', text: 'the third note' },
   p1: { path: 'photos/file_4.jpg', text: 'jpeg bytes' },
   p2: { path: 'photos/file_5.jpg', text: 'more jpeg bytes' },
+  a1: { path: 'music/file_6.mp3', text: 'an audio file' },
+  n1: { path: 'video_notes/file_7.mp4', text: 'a video note' },
 }
 const heard = (fileId: string) => `[transcript] heard: ${FILES[fileId]!.text}`
 
@@ -40,8 +42,12 @@ const message = (update_id: number, from: { id: number }, extra: object, chat: o
 const text = (id: number, from: { id: number }, t: string, chat?: object) => message(id, from, { text: t }, chat)
 const voice = (id: number, from: { id: number }, fileId: string, date?: number) =>
   message(id, from, { voice: { file_id: fileId, file_unique_id: `u-${fileId}`, duration: 3, mime_type: 'audio/ogg', file_size: FILES[fileId]!.text.length } }, undefined, date)
-const photo = (id: number, from: { id: number }, fileId: string) =>
-  message(id, from, { photo: [{ file_id: fileId, file_unique_id: `u-${fileId}`, width: 1, height: 1, file_size: 10 }] })
+const photo = (id: number, from: { id: number }, fileId: string, date?: number) =>
+  message(id, from, { photo: [{ file_id: fileId, file_unique_id: `u-${fileId}`, width: 1, height: 1, file_size: 10 }] }, undefined, date)
+const audio = (id: number, from: { id: number }, fileId: string) =>
+  message(id, from, { audio: { file_id: fileId, file_unique_id: `u-${fileId}`, duration: 3, mime_type: 'audio/mpeg', file_name: 'song.mp3', file_size: FILES[fileId]!.text.length } })
+const videoNote = (id: number, from: { id: number }, fileId: string) =>
+  message(id, from, { video_note: { file_id: fileId, file_unique_id: `u-${fileId}`, length: 240, duration: 3, file_size: FILES[fileId]!.text.length } })
 const reaction = (id: number, from: { id: number }, message_id: number, emoji: string): Update =>
   ({ update_id: id, message_reaction: { chat: dmOf(from), message_id, user: from, date: seconds(), old_reaction: [], new_reaction: [{ type: 'emoji', emoji }] } })
 
@@ -472,6 +478,47 @@ describe.skipIf(process.platform !== 'linux')('the replay of the record at start
     await channel.close()
   }, 20000)
 
+  test('I14c a new update under the id of an entry left unfinished, or of a result line with no start line, reaches the next session with its own file\'s work, never the other file\'s', async () => {
+    const dir = state()
+    const inbox = join(dir, 'inbox')
+    // Under update ids 4 and 5, an eight-day-old note, transcribed, and an
+    // eight-day-old photo, saved, whose hand-on never completed in a server
+    // that ran on; under id 6, a result line another note left with no start
+    // line before it. Telegram then gave each id to a new message, cut off
+    // with its start line alone.
+    const week = Date.now() - 8 * 24 * HOUR
+    const old = Math.floor(week / 1000)
+    const oldShot = join(inbox, '5-u-p2.jpg')
+    writeRecord(dir, [
+      startLine(voice(4, OWNER, 'v2', old), week, week),
+      { line: 'result', update_id: 4, at: week, outcome: 'transcribed', text: 'heard: the second note', path: join(inbox, '4-u-v2.ogg'), transcribed_by: 'a-model-from-before' },
+      startLine(photo(5, OWNER, 'p2', old), week, week),
+      { line: 'result', update_id: 5, at: week, outcome: 'photo saved', path: oldShot },
+      { line: 'result', update_id: 6, at: week, outcome: 'transcribed', text: 'heard: the second note', path: join(inbox, '6-u-v2.ogg'), transcribed_by: 'a-model-from-before' },
+      startLine(voice(4, OWNER, 'v1')),
+      startLine(photo(5, OWNER, 'p1')),
+      startLine(voice(6, OWNER, 'v3')),
+    ])
+    expect(unfinished(dir)).toEqual([4, 5, 6])
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => channel.inbound().length === 3, 6000)
+    await wait(1000)
+    expect(contents(channel)).toEqual([heard('v1'), '(photo)', heard('v3')])
+    expect(transcribed(dir, 'v1')).toHaveLength(1)
+    expect(transcribed(dir, 'v3')).toHaveLength(1)
+    const shot = channel.inbound()[1]!.meta.image_path
+    expect(calls(dir).filter(c => c.method === 'getFile' && c.payload.file_id === 'p1')).toHaveLength(1)
+    expect(shot).not.toBe(oldShot)
+    expect(shot).toMatch(/-u-p1\.jpg$/)
+    expect(existsSync(shot)).toBe(true)
+    expect(results(dir, 4).map(l => l.text)).toEqual(['heard: the second note', 'heard: the first note'])
+    expect(results(dir, 5).map(l => l.path)).toEqual([oldShot, shot])
+    expect(results(dir, 6).map(l => l.text)).toEqual(['heard: the second note', 'heard: the third note'])
+    expect(unfinished(dir)).toEqual([])
+    await channel.close()
+  }, 20000)
+
   test('I15 a replayed note counts its limit from the replay, not from its first arrival', async () => {
     const dir = state()
     const tenMinutes = 10 * 60 * 1000
@@ -782,6 +829,33 @@ describe.skipIf(process.platform !== 'linux')('what a file work made, in the rec
     expect(doneLine(dir, 2)).toMatchObject({ outcome: 'photo saved' })
     expect(fileSteps(doneLine(dir, 1))).toEqual([])
     expect(fileSteps(doneLine(dir, 2))).toEqual([])
+    await channel.close()
+  }, 20000)
+
+  test('I35b a held transcript of an audio file and of a video note reaches Claude from the record with no file call, even with speech to text off', async () => {
+    const dir = state()
+    const inbox = join(dir, 'inbox')
+    mkdirSync(inbox)
+    const song = join(inbox, '1-u-a1.mp3')
+    const clip = join(inbox, '2-u-n1.mp4')
+    writeFileSync(song, FILES.a1!.text)
+    writeFileSync(clip, FILES.n1!.text)
+    const heardSong = { line: 'result', update_id: 1, at: Date.now(), outcome: 'transcribed', text: 'heard: an audio file', path: song, transcribed_by: 'a-model-from-before' }
+    const heardClip = { line: 'result', update_id: 2, at: Date.now(), outcome: 'transcribed', text: 'heard: a video note', path: clip, transcribed_by: 'a-model-from-before' }
+    writeRecord(dir, [startLine(audio(1, OWNER, 'a1')), heardSong, startLine(videoNote(2, OWNER, 'n1')), heardClip])
+    const channel = server(dir, [], { TELEGRAM_STT_OPENAI_KEY: '' })
+    await channel.ready()
+    await until(() => channel.inbound().length === 2, 6000)
+    await wait(1000)
+    const [fromSong, fromClip] = channel.inbound()
+    expect(fromSong.content).toBe(heard('a1'))
+    expect(fromSong.meta).toMatchObject({ transcribed_by: 'a-model-from-before', audio_path: song, attachment_kind: 'audio' })
+    expect(fromClip.content).toBe(heard('n1'))
+    expect(fromClip.meta).toMatchObject({ transcribed_by: 'a-model-from-before', audio_path: clip, attachment_kind: 'video_note' })
+    expect(FILE_STEPS.filter(method => called(dir, method))).toEqual([])
+    expect(record(dir).filter(l => l.line === 'result')).toEqual([heardSong, heardClip])
+    expect(doneLine(dir, 1)).toMatchObject({ outcome: 'transcribed' })
+    expect(doneLine(dir, 2)).toMatchObject({ outcome: 'transcribed' })
     await channel.close()
   }, 20000)
 
