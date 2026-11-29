@@ -156,12 +156,15 @@ describe('createBatcher', () => {
   })
 
   // Each text built from a raw message through replyMeta, as the server
-  // builds it, quoting part of a rich message: Telegram leaves the quote's
-  // text empty and sends the quoted words in rich_texts.
-  const quoting = (id: number, content: string, words: string, replied: Record<string, unknown>): Inbound => {
-    const raw = { message_id: id, date: 0, chat: { id: 1, type: 'private' }, from: { id: 1, is_bot: false, first_name: 'Owner', username: 'owner' }, text: content, quote: { text: '', rich_texts: [words], position: 0, is_manual: true }, ...replied }
+  // builds it: built for a text, and quoting for one quoting part of a rich
+  // message, whose quote's text Telegram leaves empty, sending the quoted
+  // words in rich_texts.
+  const built = (id: number, content: string, extra: Record<string, unknown> = {}): Inbound => {
+    const raw = { message_id: id, date: 0, chat: { id: 1, type: 'private' }, from: { id: 1, is_bot: false, first_name: 'Owner', username: 'owner' }, text: content, ...extra }
     return msg(id, content, replyMeta(raw as unknown as Message, 'helper_bot'))
   }
+  const quoting = (id: number, content: string, words: string, replied: Record<string, unknown>): Inbound =>
+    built(id, content, { quote: { text: '', rich_texts: [words], position: 0, is_manual: true }, ...replied })
   const richReply = { reply_to_message: { message_id: 40, date: 0, chat: { id: 1, type: 'private' }, from: { id: 7, is_bot: true, first_name: 'Helper', username: 'helper_bot' }, rich_message: { blocks: [{ type: 'paragraph', text: 'first part, second part' }] } } }
   // A message in another chat Telegram gives no id, as in a private chat.
   const farReply = { external_reply: { origin: { type: 'user', date: 0, sender_user: { id: 3, is_bot: false, first_name: 'Far', username: 'far' } } } }
@@ -169,7 +172,7 @@ describe('createBatcher', () => {
   test('a burst whose first text quotes part of a rich reply goes as one message carrying that quote', () => {
     const h = harness()
     h.b.add('k', 'c', quoting(1, 'why this?', 'second part', richReply), TEXT_GAP_MS)
-    h.b.add('k', 'c', msg(2, 'and how long?'), TEXT_GAP_MS)
+    h.b.add('k', 'c', built(2, 'and how long?'), TEXT_GAP_MS)
     h.advance(TEXT_GAP_MS)
     expect(h.out).toHaveLength(1)
     expect(h.out[0]!.content).toBe('why this?\nand how long?')
