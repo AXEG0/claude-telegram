@@ -133,27 +133,33 @@ export function readLogs(dir: string, o: {
   let lost = 0
   for (const base of bases) {
     const [, kind, pid] = NAME.exec(base)! as unknown as [string, Kind, string]
-    const opened: { name: string; fd: number; id: FileId }[] = []
+    // Each name of the pair that is there, in order, with its handle and its
+    // id, or with neither when it cannot be opened or its id read: a file
+    // that cannot be read is listed at its name's place, a live file before
+    // its .1, whatever stops its read, as calls.ts listed it.
+    const opened: { name: string; fd?: number; id?: FileId }[] = []
     for (const name of [base, `${base}.1`]) {
       let fd: number
       try {
         fd = io.open(join(logs, name))
       } catch (err) {
-        if (errCode(err) !== 'ENOENT') files.push({ name, kind, pid, lines: 0, skipped: 0, lost: 0, unreadable: true })
+        if (errCode(err) !== 'ENOENT') opened.push({ name })
         continue
       }
       let id: FileId
-      try { id = io.fstat(fd) } catch { io.close(fd); files.push({ name, kind, pid, lines: 0, skipped: 0, lost: 0, unreadable: true }); continue }
+      try { id = io.fstat(fd) } catch { io.close(fd); opened.push({ name }); continue }
       opened.push({ name, fd, id })
     }
     // A rotation between the two opens: both handles name one file, read once
     // as the .1 it now is.
-    if (opened.length === 2 && opened[0]!.id.dev === opened[1]!.id.dev && opened[0]!.id.ino === opened[1]!.id.ino) {
-      io.close(opened[0]!.fd)
+    const [live, older] = opened
+    if (live?.id && older?.id && live.id.dev === older.id.dev && live.id.ino === older.id.ino) {
+      io.close(live.fd!)
       opened.shift()
     }
     for (const f of opened) {
       const info: FileInfo = { name: f.name, kind, pid, lines: 0, skipped: 0, lost: 0 }
+      if (f.fd === undefined || f.id === undefined) { files.push({ ...info, unreadable: true }); continue }
       try {
         if (!f.id.file) throw new Error('no regular file')
         eachLine(io, f.fd, f.id.size, o.chunk ?? CHUNK, text => {

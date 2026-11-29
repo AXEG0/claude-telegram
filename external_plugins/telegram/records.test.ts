@@ -97,6 +97,33 @@ describe('the files', () => {
     expect(out).toContain('\n  arrivals.jsonl.1: unreadable, skipped\n')
   })
 
+  test("E1: a file that cannot be opened, or whose id cannot be read, is listed at its name's place, a live file before its .1, as calls.ts listed it", () => {
+    const dir = folder()
+    put(dir, 'calls-6.jsonl', [call(6, D)])
+    put(dir, 'calls-6.jsonl.1', [call(6, D - S)])
+    put(dir, 'calls-7.jsonl', [call(7, D)])
+    put(dir, 'calls-7.jsonl.1', [call(7, D - S)])
+    const fs = require('fs')
+    let held = -1
+    // calls-6.jsonl.1 as a file whose mode bars its open, calls-7.jsonl.1 as
+    // one whose id cannot be read.
+    const io: Partial<RecordsIo> = {
+      open: path => {
+        if (path.endsWith('calls-6.jsonl.1')) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+        const fd = fs.openSync(path, 'r')
+        if (path.endsWith('calls-7.jsonl.1')) held = fd
+        return fd
+      },
+      fstat: fd => {
+        if (fd === held) { held = -1; throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' }) }
+        return fileId(fs.fstatSync(fd))
+      },
+    }
+    expect(readAll(dir, { io }).files.map(f => [f.name, f.lines, f.unreadable])).toEqual([
+      ['calls-6.jsonl', 1, undefined], ['calls-6.jsonl.1', 0, true], ['calls-7.jsonl', 1, undefined], ['calls-7.jsonl.1', 0, true],
+    ])
+  })
+
   test('E2: the streaming read: a line and a four-byte character cut by a chunk read whole, a torn last line counted and the next file read, blank lines left out', () => {
     const dir = folder()
     const wide = log(1, D, 'a wide 😀 character')
