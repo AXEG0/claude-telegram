@@ -54,6 +54,17 @@ describe('server instructions', () => {
     expect(on).toContain('With button="…", the sender pressed that button under message message_id: a press, not typed text.')
   })
 
+  // A message's words reach Claude as a file too, named on its tag as
+  // text_path (see inbound-text.ts), whatever the rich setting.
+  test('hold the text_path sentence whole beside the text_files line, with rich on and off', () => {
+    const line = 'A message already written to a Markdown file goes by the text_files argument of reply and edit_message, never typed again. With text_path, that file holds the content exactly, so it needs no Read: copy it or pass it in text_files, never type it again.'
+    for (const rich of [true, false]) {
+      const text = build(rich)
+      expect(text.length).toBeLessThanOrEqual(4096)
+      expect(text).toContain(line)
+    }
+  })
+
   // A received rich message and a message the server cannot show arrive
   // whatever the rich setting, so their line is in both.
   test('hold the line on rich and unsupported messages whole, with rich on and off, after the press line', () => {

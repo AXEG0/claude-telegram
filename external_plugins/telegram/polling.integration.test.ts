@@ -3,7 +3,7 @@ import { spawn } from 'child_process'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { asSeconds, calls, children, cleanup, CONFLICT, conflicts, deliver, driveClock, pollGaps, stamp, start, state, until, wait } from './fixtures/harness.ts'
+import { asSeconds, calls, children, cleanup, CONFLICT, conflicts, deliver, driveClock, inTexts, pollGaps, stamp, start, state, until, wait } from './fixtures/harness.ts'
 import fixture from './fixtures/channel-argv.json'
 import { AGENT_TICK_MS, appendAgentEvent, agentEventFile, CHAT_GAP_MS } from './agents.ts'
 import { appendPermit, permitDetail, permitFile, permitText, type PermitEvent } from './permit.ts'
@@ -517,9 +517,10 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await channel.ready()
     await until(() => channel.inbound().some(n => n.content === 'sentinel'), 6000)
     const ts = new Date((now + 5) * 1000).toISOString()
-    const base = { chat_id: '1', edited: 'true', user: 'owner', user_id: '1', ts }
+    // Each holds words, so each tag also names its file (see inbound-text.ts).
+    const base = { chat_id: '1', edited: 'true', user: 'owner', user_id: '1', ts, text_path: inTexts(dir) }
     expect(channel.inbound()).toEqual([
-      { content: 'deploy to staging', meta: { chat_id: '1', message_id: '10', user: 'owner', user_id: '1', ts: new Date(now * 1000).toISOString() } },
+      { content: 'deploy to staging', meta: { chat_id: '1', message_id: '10', user: 'owner', user_id: '1', ts: new Date(now * 1000).toISOString(), text_path: inTexts(dir) } },
       { content: 'deploy to prod', meta: { ...base, message_id: '10' } },
       expect.objectContaining({ content: 'the left one' }),
       { content: 'the right one', meta: { ...base, message_id: '11', attachment_kind: 'photo' } },
@@ -529,6 +530,7 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
       { content: 'yes abcde', meta: { ...base, message_id: '14' } },
       expect.objectContaining({ content: 'sentinel' }),
     ])
+    for (const n of channel.inbound()) expect(readFileSync(n.meta.text_path!, 'utf8')).toBe(n.content)
     expect(channel.notifications.some(n => n.method === 'notifications/claude/channel/permission')).toBe(false)
     expect(calls(dir).some(c => c.method === 'sendMessage')).toBe(false)
     await channel.close()
@@ -1376,6 +1378,14 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     expect(sent.map(s => s.length)).toEqual([3000, 3500])
     expect(sent.join('\n')).toBe(text)
     for (const s of sent) expect(telegramTrim(s)).toBe(s)
+    await t.sender.close()
+  }, 15000)
+
+  test('to a bot, one photo and neither text nor text_files go as one document with no caption, and no text message', async () => {
+    const t = await toPeerBot()
+    const result = await t.reply({ files: [t.file('chart.png')] })
+    expect(result.content[0].text).toBe(sentAs(sends(t.dir), ['file']))
+    expect(sends(t.dir).map(c => [c.method, c.payload.chat_id, c.payload.document, c.payload.caption])).toEqual([['sendDocument', t.to, 'file:chart.png', undefined]])
     await t.sender.close()
   }, 15000)
 

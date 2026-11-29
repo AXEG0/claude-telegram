@@ -35,11 +35,24 @@ export function channelState(real: string, stateReal: string): boolean {
 
 export const stateRefusal = (path: string) => `refusing to send channel state: ${path}`
 
-// Which of text and text_files a call passed, refused unless it passed
-// exactly one where one is needed, each in its shape. An argument counts as
-// passed when its key is present at all. edit_message may pass neither when
-// it passes buttons, which its own refusal covers.
-export function textArgument(args: Record<string, unknown>, undone: string, needed: boolean): 'text' | 'text_files' | undefined {
+// The files a reply passed: absent, null, an empty list or an empty string is
+// no files, as each was before a reply could pass files alone; a list of
+// strings is the files; any other shape, such as one path in place of the
+// list, is refused, since whether a reply has files decides whether it may
+// leave out both text and text_files.
+export function filesArgument(args: Record<string, unknown>, undone: string): string[] {
+  const files = args.files
+  if (files === undefined || files === null || files === '') return []
+  if (Array.isArray(files) && files.every(f => typeof f === 'string')) return files
+  throw new Error(`files must be a list of absolute paths, such as ["/tmp/chart.png"], so ${undone}`)
+}
+
+// Which of text and text_files a call passed, each in its shape, refused when
+// it passed both, and when it passed neither where neither names that
+// refusal's words. An argument counts as passed when its key is present at
+// all. edit_message may pass neither when it passes buttons, which its own
+// refusal covers, and reply when it passes files, which then go alone.
+export function textArgument(args: Record<string, unknown>, undone: string, neither?: string): 'text' | 'text_files' | undefined {
   const hasText = 'text' in args
   const hasFiles = 'text_files' in args
   if (hasText && hasFiles) throw new Error(`pass text or text_files, not both, so ${undone}`)
@@ -54,7 +67,7 @@ export function textArgument(args: Record<string, unknown>, undone: string, need
     if (typeof args.text !== 'string') throw new Error(`text must be a string, so ${undone}`)
     return 'text'
   }
-  if (needed) throw new Error(`pass text or text_files, so ${undone}`)
+  if (neither !== undefined) throw new Error(`${neither}, so ${undone}`)
   return undefined
 }
 
