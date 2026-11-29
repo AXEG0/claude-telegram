@@ -28,7 +28,7 @@ import { fetchPhoto, inboxId, STT_KINDS, sttConfig, transcribeTelegramFile, type
 import { createArrivals, PERMISSION_NOT_REPLAYED, type DoneSeed, type ReplayEntry, type ResultLine, type ResultSeed } from './arrivals.ts'
 import { AGENT_TICK_MS, agentEventFile, CHAT_GAP_MS, CLOSING_EDIT_MS, createAgentStream, createEventReader } from './agents.ts'
 import { createPanelStore } from './panels.ts'
-import { createCopy, logCall, setupLog, type Copy, type CopyLine } from './log.ts'
+import { CONFLICT, createCopy, logCall, POLLING_ERROR, setupLog, SHUTTING_DOWN, type Copy, type CopyLine } from './log.ts'
 import { editRichParsed, formatOf, formatSchema, paragraphsText, plainFallback, RICH_INSTRUCTIONS, RICH_PART_BYTES, richEditParse, richEnabled, sendRich, type RawApi } from './rich.ts'
 import { metaText, replyMeta } from './reply.ts'
 import { messageKind, readRich, richFileMeta, richOf, safeName } from './received.ts'
@@ -1869,7 +1869,7 @@ function shutdown(): void {
   // Telegram, which keeps it for the next poller.
   if (POLLING && bot.isRunning()) void bot.stop().catch(() => {})
   stall?.stop()
-  process.stderr.write('telegram channel: shutting down\n')
+  process.stderr.write(`telegram channel: ${SHUTTING_DOWN}\n`)
   if (POLLING) {
     try {
       if (parseInt(readFileSync(PID_FILE, 'utf8'), 10) === process.pid) rmSync(PID_FILE)
@@ -2738,8 +2738,8 @@ if (POLLING) pollLoop = (async () => {
       attempt = polled ? 1 : attempt + 1
       const delay = Math.min(1000 * attempt, 15000)
       const detail = is409
-        ? `409 Conflict${attempt === 1 ? ' — another instance is polling (zombie session, or a second Claude Code running?)' : ''}`
-        : `polling error: ${err}`
+        ? `${CONFLICT}${attempt === 1 ? ' — another instance is polling (zombie session, or a second Claude Code running?)' : ''}`
+        : `${POLLING_ERROR}${err}`
       process.stderr.write(`telegram channel: ${detail}, retrying in ${delay / 1000}s\n`)
       await new Promise(r => setTimeout(r, delay))
       // A shutdown during the wait starts no further poll.

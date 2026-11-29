@@ -1312,7 +1312,9 @@ The subagents message's edits are those of a message its silent send got, by
 chat and id, while that send is still in the files; an edit of a message an
 earlier server sent counts under other edits. Another bot's chat can appear
 under its number and its `@username`; give both with `--chat` to read them
-together.
+together. To read the call record, the [server log](#server-log) and the
+[record of arrivals](#record-of-arrivals) together over a window you choose,
+run `timeline.ts` ([Records over a time window](#records-over-a-time-window)).
 
 ## Polling heartbeat
 
@@ -1362,7 +1364,9 @@ next session starts, whose buttons then stay live
 ([Button presses](#button-presses)). Read together with its copy
 `arrivals.jsonl.1` (below), the file lists every message, edit, reaction,
 button press and permission answer the server admitted since a given time,
-back to the oldest line the two still hold: each first line holds the update
+back to the first line of `arrivals.jsonl.1` that a compaction never carries
+over, today a closing or `replayed` line, or that file's last line when it
+holds neither, or to its own first line while it has no copy: each first line holds the update
 and Telegram's time for it, or, for a button press or a tapped permission
 answer, which carry no time of their own, the time the server first got it.
 Once the file passes 1 MiB, it is copied to `arrivals.jsonl.1`, and the file
@@ -1374,6 +1378,23 @@ note a session got but never read can still be read back. A failure to read or
 write it goes to the [server's log](#server-log), and the event carries on to
 Claude. A message, edit, reaction or press replayed at a server start gets no
 own-words copy.
+
+Each line is one JSON object, its times in epoch milliseconds, where the logs
+write `at` as UTC text:
+
+| Line | Fields |
+| --- | --- |
+| `start` | `line`; `update_id` (number); `sent` (number: Telegram's time for the event, or for a button press or a tapped permission answer the time the server first got it); `arrived` (number: when the poll brought it, or a replay's time); `at` (number: when the line was written); `update` (object: the raw update) |
+| `result` | `line`; `update_id`; `at`; `outcome` (text: `transcribed`, `untranscribed`, `photo saved` or `photo missing`); as the work made them, `text` (text: the transcript), `path` (text: the saved recording or photo), `transcribed_by` (text: the model) and `reason` (text: why the work failed) |
+| `done` | `line`; `update_id`; `at`; `chat_id` (text); `message_id` (text: the message, or for a reaction or a press the bot's message); `kind` (text: the event's kind, such as `text`, `photo`, `edit` or `reaction`); `size` (number: a file's, when known); `ms` (object of numbers: `queued`, `getFile`, `download`, `transcribe`, `batched` and `total`, each step that ran); `outcome` (text); `reason` (text, when there is one) |
+| `done`, closing a line with nothing handed | `line`; `update_id`; `at`; `outcome` (`not replayed` or `not delivered`); `reason` |
+| `replayed` | `line`; `update_id`; `at`: the replay handed the update in and its handler wrote no line of its own |
+
+Every outcome but `not replayed` and `not delivered` means the pipe to Claude
+Code took the event; a `replayed` line, which has no outcome, closes an entry
+whose event never reached that pipe. A compaction starts the new file with each
+unfinished entry's newest first line and result line, which `arrivals.jsonl.1`
+also holds, so a reader of both reads such a line once.
 
 ## Server log
 
@@ -1437,6 +1458,120 @@ The file does not hold Bun's own output for a crash before the log starts or a
 runtime panic, `bun install`'s output at start, which Claude Code keeps, or what
 the [rich messages](#rich-messages) parser's worker thread prints, which today
 is nothing.
+
+## Records over a time window
+
+To read, over a window of your choice and in order, every call the bot made to
+Telegram but its checks for new messages, every line the plugin logged and
+every message it recorded as it came in, run `timeline.ts` on the bot's
+machine, or ask a session there to:
+
+```
+bun "$(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/*/telegram/*/timeline.ts | sort -V | tail -n 1)" --from "2026-11-02 09:00" --to "2026-11-02 10:00"
+```
+
+It reads the state directory the server uses, or the one `--state <folder>`
+names: every server's call record and log with their `.1`, and the record of
+arrivals with its copy. `--from` and `--to` take UTC times as `calls.ts --to`
+does, the end left out; `--to` defaults to now, and `--from` to `--hours <n>`
+before it, one hour by default. `--chat <id or @name>`, given once or more,
+reads those chats. A call is listed when it was under way in the window, at the
+time it left, so a call that settled after the window's end counts here and not
+in `calls.ts`, which places a call when it settled; a log line at its time; and
+each event the [record of arrivals](#record-of-arrivals) holds, when Telegram's
+time for it or any of its record's lines falls in the window, or when the
+server got it before the window's end and its closing line came at or after the
+window's start or has not come yet, at the time the server got it. So a message
+sent during an outage and got after it shows in a window over the outage, and
+one still on its way shows in every window after it came. Another bot's chat is
+read under its number and its `@username` together once the records tie the
+two: by a message from that bot, by the log's `opened chat` line, by an outage
+line naming a reply to that bot, or by one message seen under both names in
+that private chat; the head says which.
+
+It prints the two arrivals files and each call record and log whose span meets
+the window, with their spans, versions and the lines it could not parse, the
+other files in one line with their count, each file it could not read, the
+call lines lost, and a warning when rotation, compaction or the week-old sweep
+has cut the window; then a summary: calls per kind and outcome; every send or
+edit Telegram never answered, save one that never left, its connection refused
+or its host's name not found, which its reply already called not sent, with
+typing and the subagents message's edits given per chat as a count, and
+`setMyCommands`, which the server sends when polling starts and as the outage
+probe, as one count; failed polls, conflicts and the poll loop's other errors,
+such as a refused token, each under its own name; each outage the server noted,
+one whose server stopped before it closed said so, since a restart loses that
+record; the messages the pipe to Claude Code did not take; the longest delay;
+and the bot's message ids; then every line in order. Telegram's times are whole
+seconds, so a delay can read up to a second long. A button press carries no
+time of its own, so it has no delay.
+
+Message ids in private chats and basic groups run on one sequence across all of
+the bot's chats, and each supergroup has its own, so the summary reads ids by
+sequence, whatever `--chat` names. An id counts for a window when its message
+was made in it, and is checked against every id the records hold, so one that
+only a record outside the window holds is listed as such. It gives the ids
+sent, the ids that arrived, and the ids no record accounts for, each run with
+its neighbours and the sends to that sequence's chats that Telegram left
+unanswered, with no answer or a 5xx, that left before the later one, save one
+that never left, since Telegram can take a send after its call gave up, even
+minutes later; a long list gives its count, when the earliest left, and the
+latest three. A send whose outcome Telegram never gave and that landed takes
+such an id, and so do a message Telegram still holds for the bot or dropped
+after 24 hours, a command, a pairing ask, a stranger's message, a send whose
+call line was lost, a service message, a group member's message the bot never
+gets, a send by another program with the same token, and a call under way when
+a server was forced to exit.
+
+It prints no message's text, caption, transcript or file path from the record
+of arrivals: the update id it prints finds them there. It does not read the
+[saved copies of the words sent](#the-saved-copy-of-the-words-sent). It prints
+each log line as the server wrote it, so its output carries what the server log
+does. It reads only, writes nothing, calls nothing, and prints to stdout; a
+usage error prints its usage line with exit 1.
+
+An excerpt, chats shown as `<chat>`:
+
+```
+state folder: <path>
+  arrivals.jsonl.1: 3120 lines, 0 not parsed, 2026-11-01T22:10:04.120Z to 2026-11-02T08:40:11.000Z, whole from 2026-11-01T22:10:05.300Z
+  arrivals.jsonl: 212 lines, 0 not parsed, 2026-11-02T08:40:11.300Z to 2026-11-02T10:00:01.400Z
+  calls-1234.jsonl: 2772 lines, 0 not parsed, 2026-11-02T06:50:02.000Z to 2026-11-02T10:00:04.100Z, version 0.0.7-axeg0.48
+  server-1234.jsonl: 41 lines, 0 not parsed, 2026-11-02T06:50:01.000Z to 2026-11-02T09:32:10.400Z, version 0.0.7-axeg0.48
+  other files: 16, none meeting the window, 1 line not parsed among them
+  lines not parsed: 1; call lines lost: 0
+window: 2026-11-02T09:00:00Z to 2026-11-02T10:00:00Z, chat <chat>
+chats:
+  @<bot> is <bot's chat>, by its own message, update 900101
+calls in the window, chat <chat>: accepted, refused by code, no answer
+  editMessageReplyMarkup: 1 accepted, 0 refused, 0 no answer
+  sendChatAction: 214 accepted, 0 refused, 126 no answer
+  sendMessage: 4 accepted, 0 refused, 1 no answer
+  other chats: 0 calls, 0 accepted, 0 refused, 0 no answer
+  no chat: 7 calls, 1 accepted, 0 refused, 6 no answer
+writes Telegram left unanswered:
+  2026-11-02T09:14:03.000Z sendMessage chat <chat>: no answer HttpError/AbortError, 500000 ms
+  sendChatAction chat <chat>: 126, first left 2026-11-02T09:14:05.000Z, last 2026-11-02T09:22:25.000Z
+  setMyCommands: 6, first left 2026-11-02T09:23:23.000Z, last 2026-11-02T09:30:53.000Z
+failed polls: 22, first 2026-11-02T09:14:48.000Z, last 2026-11-02T09:31:36.000Z; conflicts: 0; polling errors: 0
+stalls:
+  server 1234: since 2026-11-02T09:14:03.000Z, opened 2026-11-02T09:22:23.010Z; closed 2026-11-02T09:31:40.710Z, until 2026-11-02T09:31:40.700Z, by sendChatAction, not the probe; 1 send
+arrivals: 4, 4 taken by the pipe to Claude Code (delivered 4), 0 not
+  came in, sent in the window: 4; replayed: 0
+  longest delay: 1012.1 s, update 900122
+message ids, private chats and basic groups, one sequence: 501 to 514
+  sent: 501, 503, 512, 514
+  arrived: 502, 505, 511
+  held only by a record outside the window: 513 (came in, Telegram's time 2026-11-02T10:00:01Z)
+  accounted for by no record: 504 (after 503 sent, settled 2026-11-02T09:13:58.210Z, before 505 came in, Telegram's time 2026-11-02T09:14:48Z; sends left unanswered that left before it: 1, 2026-11-02T09:14:03.000Z sendMessage chat <chat>); 506-510 (after 505 came in, Telegram's time 2026-11-02T09:14:48Z, before 511 came in, Telegram's time 2026-11-02T09:40:02Z; sends left unanswered that left before it: 1, 2026-11-02T09:14:03.000Z sendMessage chat <chat>)
+timeline:
+2026-11-02T09:13:58.000Z call 1234 sendMessage chat <chat>: ok, message 503, 210 ms
+2026-11-02T09:14:03.000Z call 1234 sendMessage chat <chat>: no answer HttpError/AbortError, 500000 ms, settled 2026-11-02T09:22:23.000Z
+2026-11-02T09:14:48.000Z log  1234 [failed poll] telegram channel: poll failed after 45.0 s: no answer within 45 s
+2026-11-02T09:22:23.010Z log  1234 [stall opened] telegram channel: stall opened: {"since":"2026-11-02T09:14:03.000Z", ...}
+2026-11-02T09:31:40.120Z in   update 900122 chat <chat> message 505 text: sent 2026-11-02T09:14:48Z, delay 1012.1 s; handed 2026-11-02T09:31:40.400Z, delivered
+2026-11-02T09:31:41.000Z in   update 900123 chat <chat> message 503 press: no time of its own; handed 2026-11-02T09:31:41.010Z, delivered
+```
 
 ## No history or search
 

@@ -35,6 +35,7 @@
 
 import { FRAGMENT_CHARS } from './batch.ts'
 import { cutAt, splitsPair } from './cut.ts'
+import { openedChatLine } from './log.ts'
 
 export type Peer = { is_bot: boolean; username?: string }
 
@@ -271,7 +272,7 @@ export function createBotLookup(opts: {
       throw new PeerError(`could not open chat ${userId} by @${name}: ${failure('getChat', err)}${badRequest(err) ? fix(userId) : ''}`)
     }
     if (String(chat.id) !== userId) throw new PeerError(`@${name} is chat ${chat.id}, not ${userId}${fix(userId)}`)
-    opts.log(`opened chat ${userId} by @${name}`)
+    opts.log(openedChatLine(userId, name))
     let user: Peer
     try {
       user = await opts.getChatMember(userId, signal)

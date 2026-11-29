@@ -9,6 +9,26 @@ import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSyn
 import { join } from 'path'
 import { format } from 'util'
 
+// The opening words of the server log's lines that timeline.ts marks, after
+// the server's own `telegram channel: ` prefix. Each writer writes through
+// these, so the reader's words change with the writer's: deadline.ts's failed
+// polls, server.ts's poll loop and shutdown, and bots.ts's chat opened by name.
+export const POLL_FAILED = 'poll failed after '
+export const CONFLICT = '409 Conflict'
+export const POLLING_ERROR = 'polling error: '
+export const SHUTTING_DOWN = 'shutting down'
+export const OPENED_CHAT = 'opened chat '
+
+// The line bots.ts writes once another bot's chat is opened by its name, and
+// its reading: the chat's number and the name, lower-cased, or undefined for
+// any other line.
+export const openedChatLine = (id: string, name: string) => `${OPENED_CHAT}${id} by @${name}`
+export function readOpenedChat(text: string): { id: string; name: string } | undefined {
+  if (!text.startsWith(OPENED_CHAT)) return undefined
+  const m = /^(-?\d+) by @([A-Za-z0-9_]+)$/.exec(text.slice(OPENED_CHAT.length))
+  return m ? { id: m[1]!, name: `@${m[2]!.toLowerCase()}` } : undefined
+}
+
 const SERVER_BOUND = 1024 * 1024
 const CALLS_BOUND = 16 * 1024 * 1024
 const SHAPE = /\d{5,}:[A-Za-z0-9_-]{30,}/g
@@ -16,8 +36,9 @@ const SHAPE = /\d{5,}:[A-Za-z0-9_-]{30,}/g
 // One file per process and per kind: its own name, bound and ragged flag. Each
 // record gets the envelope. A failed append is dropped and marks the file
 // ragged, so the next record starts on a new line; the return says whether
-// the record landed.
-function appender(dir: string, name: string, bound: number, version: string) {
+// the record landed. Exported so a reader's tests rotate a file as the server
+// does.
+export function appender(dir: string, name: string, bound: number, version: string) {
   const file = join(dir, name)
   let ragged = false
   return (fields: object): boolean => {
