@@ -249,11 +249,14 @@ describe('the summary', () => {
     expect(list).toEqual([5, 10, 40, 50].map(m => `  ${at(D + m * M - 100)} sendMessage chat 1: no answer HttpError/AbortError, 100 ms`))
   })
 
-  test('T5: with --chat, a send left unanswered and an arrival in another chat leave the list, the arrivals and the timeline', () => {
+  test('T5: with --chat, a send left unanswered and an arrival in another chat leave the list, the arrivals and the timeline, while writes naming no chat stay in the list', () => {
     const dir = folder()
     put(dir, 'calls-1.jsonl', [
       call(1, D + M, { call: 'sendMessage', chat: '1', ok: null, error: 'HttpError/AbortError' }),
       call(1, D + 2 * M, { call: 'sendMessage', chat: '2', ok: null, error: 'HttpError/AbortError' }),
+      // Writes naming no chat: listed whatever --chat says.
+      call(1, D + 3 * M, { call: 'answerCallbackQuery', ok: null, error: 'HttpError/AbortError' }),
+      call(1, D + 4 * M, { call: 'setMyCommands', ok: null, error: 'HttpError/AbortError' }),
     ])
     put(dir, 'arrivals.jsonl', [
       start(1, D + 3 * M, D + 3 * M, message(1, 70, D + 3 * M)),
@@ -261,12 +264,17 @@ describe('the summary', () => {
     ])
     const unanswered = (out: string) => out.split('writes Telegram left unanswered:\n')[1]!.split('\nfailed polls')[0]!.split('\n')
     const sent = (m: number, chat: string) => `  ${at(D + m * M - 100)} sendMessage chat ${chat}: no answer HttpError/AbortError, 100 ms`
+    // The one-by-one lines by when they left, then the counts.
+    const noChat = [
+      `  ${at(D + 3 * M - 100)} answerCallbackQuery: no answer HttpError/AbortError, 100 ms`,
+      `  setMyCommands: 1, first left ${at(D + 4 * M - 100)}, last ${at(D + 4 * M - 100)}`,
+    ]
     const every = run(dir)
-    expect(unanswered(every)).toEqual([sent(1, '1'), sent(2, '2')])
+    expect(unanswered(every)).toEqual([sent(1, '1'), sent(2, '2'), ...noChat])
     expect(summaryOf(every)).toContain('arrivals: 2, 0 taken by the pipe to Claude Code, 2 not\n  update 1 chat 1 message 70 message: no closing line\n  update 2 chat 2 message 71 message: no closing line\n  came in')
     expect(rowsOf(every).filter(r => r.includes(' chat 2'))).toHaveLength(2)
     const one = run(dir, { chats: ['1'] })
-    expect(unanswered(one)).toEqual([sent(1, '1')])
+    expect(unanswered(one)).toEqual([sent(1, '1'), ...noChat])
     expect(summaryOf(one)).toContain('arrivals: 1, 0 taken by the pipe to Claude Code, 1 not\n  update 1 chat 1 message 70 message: no closing line\n  came in')
     expect(rowsOf(one).filter(r => r.includes(' chat 2'))).toEqual([])
     expect(rowsOf(one).filter(r => r.includes(' chat 1'))).toHaveLength(2)
