@@ -645,6 +645,8 @@ describe.skipIf(process.platform !== 'linux')('text_files: a message read from f
     expect(reply.inputSchema.required).toEqual(['chat_id'])
     expect(reply.inputSchema.properties.text_files.type).toBe('array')
     expect(edit.inputSchema.properties.text_files).toEqual(reply.inputSchema.properties.text_files)
+    // The model reads what a .gif becomes, and the photo list holds none.
+    expect(reply.inputSchema.properties.files.description).toContain('Images (.jpg, .jpeg, .png, .webp) send as photos (inline preview). A .gif sends as an animation, which plays in the chat;')
     expect(reply.description).toContain('text_files')
     expect(edit.description).toContain('text_files')
     const init = await srv.request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1' } })

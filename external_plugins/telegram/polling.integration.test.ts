@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statS
 import { join } from 'path'
 import { asSeconds, calls, children, cleanup, CONFLICT, conflicts, deliver, driveClock, pollGaps, stamp, start, state, until, wait } from './fixtures/harness.ts'
 import fixture from './fixtures/channel-argv.json'
+import { SENDS } from './fixtures/sends.ts'
 import { AGENT_TICK_MS, appendAgentEvent, agentEventFile, CHAT_GAP_MS } from './agents.ts'
 import { appendPermit, permitDetail, permitFile, permitText, type PermitEvent } from './permit.ts'
 import { idleText, NO_OWNER, RECOVERED_TEXT, stuckText } from './alerts.ts'
@@ -834,6 +835,29 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await channel.close()
   }, 15000)
 
+  // A .gif goes as an animation, and as a photo once Telegram refuses the
+  // animation with a 400; the reaction names the kind that arrived.
+  test.each([
+    ['an animation', [], 'sendAnimation', '(animation: demo.gif)'],
+    ['the photo sent once Telegram refused its animation', [{ method: 'sendAnimation', error: { error_code: 400, description: 'Bad Request: not enough rights to send animations to the chat' } }], 'sendPhoto', '(photo: demo.gif)'],
+  ])('a reaction on %s the bot sent names it by that kind', async (_name, rules, method, words) => {
+    const dir = state()
+    mkdirSync(join(dir, 'inbox'))
+    writeFileSync(join(dir, 'inbox', 'demo.gif'), 'gif')
+    const channel = start(dir, fixture.argv, { TELEGRAM_TEST_RULES: JSON.stringify(rules) })
+    await channel.ready()
+    const result = (await channel.request('tools/call', { name: 'reply', arguments: { chat_id: '1', text: 'the demo', files: [join(dir, 'inbox', 'demo.gif')] } })).result
+    expect(result.isError).not.toBe(true)
+    const file = calls(dir).find(c => c.method === method && !c.refused)
+    expect(file?.payload[method === 'sendPhoto' ? 'photo' : 'animation']).toBe('file:demo.gif')
+    // The offline Telegram gives every message the same id, so the file's
+    // words replace the text's.
+    const id = Number(/^sent 2 parts \(ids: (\d+), \1\)/.exec(result.content[0].text)![1])
+    writeFileSync(join(dir, 'inbound.json'), updates(react(OWNER, DM, id, [], ['👍'])))
+    expect((await settled(channel)).map(n => n.content)).toEqual([`👍 on message ${id}: "${words}"`])
+    await channel.close()
+  }, 15000)
+
   // The record of arrivals (arrivals.ts), each line parsed.
   const arrivalLines = (dir: string): any[] => existsSync(join(dir, 'arrivals.jsonl'))
     ? readFileSync(join(dir, 'arrivals.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
@@ -1009,8 +1033,7 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     expect(result.content[0].text).not.toContain(MARK)
     return result.content[0].text
   }
-  const SENDS = ['sendMessage', 'sendPhoto', 'sendDocument', 'sendRichMessage', 'sendMediaGroup']
-  const sends = (dir: string) => calls(dir).filter(c => SENDS.includes(c.method))
+  const sends =(dir: string) => calls(dir).filter(c => SENDS.includes(c.method))
   const command = (from: { id: number }, message_id: number, name: string) => ({ message: {
     message_id, date: Math.floor(Date.now() / 1000), from, chat: { id: from.id, type: 'private' }, text: `/${name}`,
     entities: [{ type: 'bot_command', offset: 0, length: name.length + 1 }],
@@ -1286,6 +1309,18 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     }
     expect(failure(await t.reply({ text: '' }))).toContain('message text is empty')
     expect(calls(t.dir).filter(c => c.method === 'sendPhoto')).toEqual([])
+    await t.sender.close()
+  }, 15000)
+
+  test('to a bot, a .gif goes as a document, alone or in an album with a photo, never as an animation or a photo', async () => {
+    const t = await toPeerBot()
+    expect((await t.reply({ text: '', files: [t.file('demo.gif')] })).isError).not.toBe(true)
+    expect((await t.reply({ text: '', files: [t.file('demo.gif'), t.file('chart.png')] })).isError).not.toBe(true)
+    expect(sends(t.dir).map(c => c.method === 'sendMediaGroup' ? [c.method, mediaOf(c)] : [c.method, c.payload.document])).toEqual([
+      ['sendDocument', 'file:demo.gif'],
+      ['sendMediaGroup', [['document', 'file:demo.gif', undefined], ['document', 'file:chart.png', undefined]]],
+    ])
+    expect(calls(t.dir).filter(c => c.method === 'sendAnimation' || c.method === 'sendPhoto')).toEqual([])
     await t.sender.close()
   }, 15000)
 

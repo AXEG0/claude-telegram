@@ -1,11 +1,13 @@
 #!/usr/bin/env bun
 // The live check: every rule for plain texts and captions that the tests'
-// stand-in for Telegram (fixtures/telegram-preload.ts) keeps, run against
-// Telegram itself and against the stand-in, naming each case where the two
-// differ. The stand-in keeps a text and a caption by the plugin's own rule in
-// bots.ts, so a case that differs in what is kept is a place where the
-// plugin's rule and Telegram part. Rich messages, whose answers the stand-in
-// also shapes, are not covered.
+// stand-in for Telegram (fixtures/telegram-preload.ts) keeps, and its answer
+// to an animation, run against Telegram itself and against the stand-in,
+// naming each case where the two differ. The stand-in keeps a text and a
+// caption by the plugin's own rule in bots.ts, so a case that differs in what
+// is kept is a place where the plugin's rule and Telegram part; its animation
+// cases send a GIF of two frames and one of a single frame by sendAnimation,
+// as the plugin sends a .gif, and read whether the answer holds an animation.
+// Rich messages, whose answers the stand-in also shapes, are not covered.
 //
 //   TELEGRAM_LIVE_CHECK_TOKEN=<bot token> bun live-check.ts --chat <chat id> [--pace <ms>]
 //
@@ -31,20 +33,23 @@ import { spawnSync } from 'child_process'
 import { join } from 'path'
 import { botTextPieces, telegramClean, telegramTrim } from './bots.ts'
 
-type Method = 'sendMessage' | 'sendDocument' | 'sendMediaGroup' | 'editMessageText' | 'editMessageCaption'
+type Method = 'sendMessage' | 'sendDocument' | 'sendMediaGroup' | 'sendAnimation' | 'editMessageText' | 'editMessageCaption'
 // A case sends its value as a text, a document's caption or the first
 // caption of an album of two documents, or edits a message to it: a text
 // edit edits a text message, or a document with `on: 'file'`; a caption edit
-// edits a captioned document, or a text message with `on: 'text'`.
+// edits a captioned document, or a text message with `on: 'text'`. An
+// animation case sends the GIF its value names (GIFS), with no caption.
 export type Case = { name: string; method: Method; value: string; on?: 'text' | 'file' }
 // What Telegram, or the stand-in, answered a case's call: a refusal and its
 // description, or the text, the caption or each album member's caption it
-// kept (null for none), or, for a text edit, that it took the edit.
-export type Seen = { refused: string } | { text: string | null } | { caption: string | null } | { captions: (string | null)[] } | { edited: true }
+// kept (null for none), or, for a text edit, that it took the edit, or, for an
+// animation, whether its answer holds an animation.
+export type Seen = { refused: string } | { text: string | null } | { caption: string | null } | { captions: (string | null)[] } | { edited: true } | { animation: boolean }
 
 const text = (name: string, value: string): Case => ({ name, method: 'sendMessage', value })
 const caption = (name: string, value: string): Case => ({ name, method: 'sendDocument', value })
 const album = (name: string, value: string): Case => ({ name, method: 'sendMediaGroup', value })
+const animation = (name: string, gif: keyof typeof GIFS): Case => ({ name, method: 'sendAnimation', value: gif })
 const textEdit = (name: string, value: string, on?: 'file'): Case => ({ name, method: 'editMessageText', value, ...(on ? { on } : {}) })
 const captionEdit = (name: string, value: string, on?: 'text'): Case => ({ name, method: 'editMessageCaption', value, ...(on ? { on } : {}) })
 const x = (n: number) => 'x'.repeat(n)
@@ -72,6 +77,53 @@ const PIECES = botTextPieces(telegramTrim(x(4095) + '\t' + 'y'.repeat(4094) + '\
 // 'x', as text-nbsp-ends reads the no-break space.
 const BLANK_ENDS = ALONE.filter(([name, value]) => name !== 'nbsp' && [...value].length === 1 && telegramClean(value) === value && telegramTrim(value) === '')
 
+// The GIFs the animation cases send, built here with no dependency, every
+// byte fixed, once per process: a 64 by 64 GIF89a with a global table of four
+// colours, red, blue, black and white. The moving one loops forever (a
+// NETSCAPE2.0 block) over two frames, all red then all blue; the still one is
+// its first frame alone, with no loop block. Each frame has a graphic control
+// block (left in place, a delay of 10 hundredths of a second, no transparent
+// colour), an image descriptor of the whole screen with no table of its own,
+// and its pixels as LZW codes three bits wide (minimum code size 2), packed
+// from the low bit into sub-blocks of 255 bytes: a clear code and two pixel
+// codes, repeated, then the end code. Once a third pixel code follows a
+// clear, a decoder reads the next code four bits wide; with two, every code
+// stays three bits wide and no table grows, the plain form every GIF decoder
+// reads. The moving GIF is 4,715 bytes and the still one 2,361.
+const SIDE = 64
+export function buildGif(frames: number[], loop: boolean): Uint8Array {
+  const bytes: number[] = []
+  const ascii = (s: string) => bytes.push(...[...s].map(ch => ch.charCodeAt(0)))
+  const u16 = (n: number) => bytes.push(n & 0xff, n >> 8)
+  ascii('GIF89a')
+  u16(SIDE); u16(SIDE)
+  bytes.push(0x91, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255)
+  if (loop) { bytes.push(0x21, 0xff, 0x0b); ascii('NETSCAPE2.0'); bytes.push(0x03, 0x01, 0x00, 0x00, 0x00) }
+  for (const colour of frames) {
+    bytes.push(0x21, 0xf9, 0x04, 0x04); u16(10); bytes.push(0x00, 0x00)
+    bytes.push(0x2c); u16(0); u16(0); u16(SIDE); u16(SIDE); bytes.push(0x00)
+    const packed: number[] = []
+    let bits = 0, held = 0
+    const code = (c: number) => {
+      bits |= c << held
+      held += 3
+      for (; held >= 8; held -= 8) { packed.push(bits & 0xff); bits >>= 8 }
+    }
+    for (let i = 0; i < SIDE * SIDE; i += 2) { code(4); code(colour); code(colour) }
+    code(5)
+    if (held) packed.push(bits & 0xff)
+    bytes.push(2)
+    for (let i = 0; i < packed.length; i += 255) {
+      const part = packed.slice(i, i + 255)
+      bytes.push(part.length, ...part)
+    }
+    bytes.push(0)
+  }
+  bytes.push(0x3b)
+  return Uint8Array.from(bytes)
+}
+export const GIFS = { moving: buildGif([0, 1], true), still: buildGif([0], false) }
+
 // The stand-in's rules for a text are the plugin's rule for a caption
 // (telegramTrim in bots.ts): what it keeps of a text message, and its refusal
 // of a text message, or a text edit, with nothing left, "message text is
@@ -83,7 +135,10 @@ const BLANK_ENDS = ALONE.filter(([name, value]) => name !== 'nbsp' && [...value]
 // caption over 1024 code points once cleaned, sent or as an edit, each in
 // Telegram's words. Each case reads one of them at an edge Telegram may draw
 // elsewhere; the differences from Telegram that the rule itself names in
-// bots.ts are left out.
+// bots.ts are left out. The stand-in answers an animation with a message
+// holding the animation and its document, as Telegram does: the two cases at
+// the end send the moving GIF and the still one by sendAnimation, as the
+// plugin sends a .gif, and read whether Telegram's answer holds an animation.
 export const CASES: Case[] = [
   text('text-ends', '  \n kept \n  '),
   text('text-inside', 'a \n b'),
@@ -169,6 +224,8 @@ export const CASES: Case[] = [
   captionEdit('caption-edit-tabs-cr-only', ' \t\r '),
   ...['nbsp', 'u200b', 'u0333', 'u2009', 'u200c', 'u202f', 'ufeff', 'u2060', 'ue0080', 'u0085-u009f', 'u200b-tab-u200b'].map(name =>
     captionEdit(`caption-edit-only-${name}`, ALONE.find(([n]) => n === name)![1])),
+  animation('animation-gif', 'moving'),
+  animation('animation-gif-still', 'still'),
 ]
 
 // The text or caption of the message an edit case edits, which no case's
@@ -176,6 +233,9 @@ export const CASES: Case[] = [
 const BASE = 'the message before its edit'
 const FILE = new TextEncoder().encode('A file the live check sends and deletes.\n')
 const file = () => new InputFile(FILE, 'live-check.txt')
+// A GIF goes under the extension the plugin's own send of a GIF carries,
+// since Telegram reads it.
+const gifFile = (c: Case) => new InputFile(GIFS[c.value as keyof typeof GIFS], 'live-check.gif')
 
 export type Raw = (method: string, payload: Record<string, unknown>) => Promise<any>
 export type Run = {
@@ -259,6 +319,7 @@ export async function runCases(run: Run): Promise<Outcome> {
         : c.method === 'sendDocument' ? await ask(c.method, { chat_id: run.sendTo, document: file(), caption: c.value, disable_notification: true })
         : c.method === 'sendMediaGroup' ? await ask(c.method, { chat_id: run.sendTo, disable_notification: true, media: [
             { type: 'document', media: file(), caption: c.value }, { type: 'document', media: file() }] })
+        : c.method === 'sendAnimation' ? await ask(c.method, { chat_id: run.sendTo, animation: gifFile(c), disable_notification: true })
         : c.method === 'editMessageText' ? await ask(c.method, { chat_id: run.editIn, message_id: target, text: c.value })
         : await ask(c.method, { chat_id: run.editIn, message_id: target, caption: c.value })
       let seen: Seen
@@ -268,6 +329,7 @@ export async function runCases(run: Run): Promise<Outcome> {
         const r = a.result
         seen = c.method === 'sendMessage' ? { text: r.text ?? null }
           : c.method === 'sendMediaGroup' ? { captions: (r as any[]).map(m => m.caption ?? null) }
+          : c.method === 'sendAnimation' ? { animation: r.animation !== undefined }
           : c.method === 'editMessageText' || r === true ? { edited: true }
           : { caption: r.caption ?? null }
       }
@@ -312,6 +374,7 @@ export function show(seen: Seen): string {
   if ('text' in seen) return seen.text === null ? 'no text' : `text ${quote(seen.text)}`
   if ('caption' in seen) return seen.caption === null ? 'no caption' : `caption ${quote(seen.caption)}`
   if ('captions' in seen) return `captions [${seen.captions.map(c => c === null ? 'none' : quote(c)).join(', ')}]`
+  if ('animation' in seen) return seen.animation ? 'animation' : 'no animation'
   return 'edited'
 }
 

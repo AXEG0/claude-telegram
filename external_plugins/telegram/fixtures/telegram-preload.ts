@@ -5,6 +5,7 @@ import { join } from 'path'
 import * as grammy from 'grammy'
 import { pollFetch } from '../deadline.ts'
 import { BOT_CAPTION_MAX, captionLength, telegramClean, telegramTrim } from '../bots.ts'
+import { SENDS } from './sends.ts'
 
 // A file upload goes as a multipart stream; its fields are logged as text and
 // each file as its name.
@@ -364,8 +365,6 @@ async function holdPoll(payload: Record<string, unknown>, signal: AbortSignal | 
   }
 }
 
-const SENDS = ['sendMessage', 'sendPhoto', 'sendDocument', 'sendRichMessage', 'sendMediaGroup']
-
 // Telegram keeps a text message as the plugin's own rule keeps a caption,
 // telegramTrim in bots.ts, and refuses a text message, or a text edit, that
 // the rule leaves with nothing: an empty text with "message text is empty",
@@ -413,13 +412,14 @@ const textRefused = (method: string, payload: Record<string, unknown>) => {
 // 'x' and 1025 U+1F600, and an edit 1025 U+1F600; the live check
 // (live-check.ts, 2026-11-26) read the same refusal for a send of 1025
 // no-break spaces, blank and over 1024, and for an album's first caption of
-// 1025 'x', and read the words of the edit's.
+// 1025 'x', and read the words of the edit's. An animation's caption is
+// counted by the same rule as a document's or a photo's.
 const captionKept = telegramTrim
 const LONG_CAPTION = { error_code: 400, description: 'Bad Request: message caption is too long' }
 const LONG_EDIT_CAPTION = { error_code: 400, description: 'Bad Request: MEDIA_CAPTION_TOO_LONG' }
 const longCaption = (method: string, payload: Record<string, unknown>) => {
   const captions = method === 'sendMediaGroup' ? (payload.media as Record<string, unknown>[]).map(m => m.caption)
-    : method === 'sendDocument' || method === 'sendPhoto' || method === 'editMessageCaption' ? [payload.caption]
+    : method === 'sendDocument' || method === 'sendPhoto' || method === 'sendAnimation' || method === 'editMessageCaption' ? [payload.caption]
     : []
   if (!captions.some(c => typeof c === 'string' && captionLength(telegramClean(c)) > BOT_CAPTION_MAX)) return undefined
   return method === 'editMessageCaption' ? LONG_EDIT_CAPTION : LONG_CAPTION
@@ -463,17 +463,22 @@ function entityOf(piece: string): string | Record<string, string> {
 
 // A sent message's own fields as Telegram answers a send: its text, or its
 // file and the caption Telegram kept, none when it is empty as a caption. A
-// rich message's answer carries its rich_message (richAnswer).
+// rich message's answer carries its rich_message (richAnswer). An animation's
+// answer holds both animation and document, as Telegram's does ("when this
+// field is set, the document field will also be set", Message in the Bot API).
 function contentOf(method: string, sent: Record<string, unknown>, uncaptioned: boolean, rule?: Rule): Record<string, unknown> {
   if (method === 'sendMessage') return { text: textKept(String(sent.text)) }
   if (method === 'sendRichMessage') return richAnswer(sent, rule)
-  const type = method === 'sendMediaGroup' ? sent.type : method === 'sendPhoto' ? 'photo' : 'document'
+  const type = method === 'sendMediaGroup' ? sent.type : method === 'sendPhoto' ? 'photo' : method === 'sendAnimation' ? 'animation' : 'document'
   const name = String(method === 'sendMediaGroup' ? sent.media : sent[String(type)]).replace(/^file:/, '')
   const kept = typeof sent.caption === 'string' && !uncaptioned ? captionKept(sent.caption) : ''
+  const document = { file_id: `file-of-${name}`, file_unique_id: `u-${name}`, file_name: name }
   return {
     ...(type === 'photo'
       ? { photo: [{ file_id: `file-of-${name}`, file_unique_id: `u-${name}`, width: 1, height: 1 }] }
-      : { document: { file_id: `file-of-${name}`, file_unique_id: `u-${name}`, file_name: name } }),
+      : type === 'animation'
+        ? { animation: { ...document, width: 1, height: 1, duration: 1 }, document }
+        : { document }),
     ...(kept ? { caption: kept } : {}),
   }
 }
@@ -502,7 +507,8 @@ const ME = { id: 123, is_bot: true, first_name: 'Test', username: 'test_bot' }
 // fake takes to that username is written to dir, at the moment it is logged,
 // as one update per message, from ME in ME's private chat. A text or caption
 // arrives as Telegram keeps it (textKept and captionKept), a file as a
-// document or a photo named file-of-<its name>, an album's messages under one
+// document, a photo, or an animation with its document, named
+// file-of-<its name>, an album's messages under one
 // media_group_id, and a reply target as reply_to_message. The bridge numbers
 // the messages from 1.
 // TELEGRAM_TEST_BRIDGE = { dir } without a username delivers those updates in
@@ -520,10 +526,13 @@ function bridgeSend(method: string, payload: Record<string, unknown>): void {
   const file = (type: unknown, media: unknown, caption: unknown, n: number) => {
     const name = String(media).replace(/^file:/, '')
     const kept = typeof caption === 'string' ? captionKept(caption) : ''
+    const document = { file_id: `file-of-${name}`, file_unique_id: `u${n}`, file_name: name }
     return {
       ...(type === 'photo'
         ? { photo: [{ file_id: `file-of-${name}`, file_unique_id: `u${n}`, width: 1, height: 1 }] }
-        : { document: { file_id: `file-of-${name}`, file_unique_id: `u${n}`, file_name: name } }),
+        : type === 'animation'
+          ? { animation: { ...document, width: 1, height: 1, duration: 1 }, document }
+          : { document }),
       ...(kept ? { caption: kept } : {}),
     }
   }
@@ -532,6 +541,7 @@ function bridgeSend(method: string, payload: Record<string, unknown>): void {
     method === 'sendMessage' ? [() => ({ text: textKept(String(payload.text)) })]
     : method === 'sendDocument' ? [n => file('document', payload.document, payload.caption, n)]
     : method === 'sendPhoto' ? [n => file('photo', payload.photo, payload.caption, n)]
+    : method === 'sendAnimation' ? [n => file('animation', payload.animation, payload.caption, n)]
     : method === 'sendMediaGroup' ? (payload.media as Record<string, unknown>[]).map(m => (n: number) => ({ ...file(m.type, m.media, m.caption, n), media_group_id: group }))
     : []
   mkdirSync(bridge.dir, { recursive: true })

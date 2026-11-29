@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import fixture from './fixtures/channel-argv.json'
+import { SENDS } from './fixtures/sends.ts'
 import { calls, cleanup, deliver, driveClock, EXIT_MS, start, state, until, wait, type Call, type Server } from './fixtures/harness.ts'
 import { PASSING_LABELS, REFUSED_LABELS } from './fixtures/labels.ts'
 import { CLOSED, lock, NOT_ON_MESSAGE, PRESS_AGAIN, RECORD_MAX, textSha } from './buttons.ts'
@@ -13,7 +14,6 @@ afterEach(cleanup)
 
 const OWNER = { id: 1, is_bot: false, first_name: 'Owner', username: 'owner' }
 const DM = { id: 1, type: 'private' }
-const SENDS = ['sendMessage', 'sendPhoto', 'sendDocument', 'sendRichMessage', 'sendMediaGroup']
 const EDITS = ['editMessageText', 'editMessageCaption', 'editMessageReplyMarkup']
 const now = () => Math.floor(Date.now() / 1000)
 // On a server that polls the bot, an edit whose outcome is unknown joins the
@@ -121,6 +121,7 @@ describe.skipIf(process.platform !== 'linux')('answer buttons in the running ser
     mkdirSync(join(dir, 'inbox'))
     writeFileSync(join(dir, 'inbox', 'chart.png'), 'png')
     writeFileSync(join(dir, 'inbox', 'notes.txt'), 'notes')
+    writeFileSync(join(dir, 'inbox', 'demo.gif'), 'gif')
     const srv = await channel(dir, { env: { TELEGRAM_RICH_MESSAGES: 'true' } })
     const sendsSince = (from: number) => calls(dir).slice(from).filter(c => SENDS.includes(c.method))
     const cases: [object, string[], string][] = [
@@ -129,6 +130,8 @@ describe.skipIf(process.platform !== 'linux')('answer buttons in the running ser
       [{ text: '**Merge?**' }, ['sendRichMessage'], 'sent (id: 103); buttons on message 103'],
       [{ text: 'the files', format: 'text', files: [join(dir, 'inbox', 'chart.png'), join(dir, 'inbox', 'notes.txt')] }, ['sendMessage', 'sendPhoto', 'sendDocument'], 'sent 3 parts (ids: 104, 105, 106); buttons on message 106; what each holds: 104 text, 105 file, 106 file'],
       [{ text: '**the chart**', files: [join(dir, 'inbox', 'chart.png')] }, ['sendRichMessage', 'sendPhoto'], 'sent 2 parts (ids: 107, 108); buttons on message 108; what each holds: 107 text, 108 file'],
+      [{ text: 'the demo', format: 'text', files: [join(dir, 'inbox', 'demo.gif')] }, ['sendMessage', 'sendAnimation'], 'sent 2 parts (ids: 109, 110); buttons on message 110; what each holds: 109 text, 110 file'],
+      [{ text: '**the demo**', files: [join(dir, 'inbox', 'demo.gif')] }, ['sendRichMessage', 'sendAnimation'], 'sent 2 parts (ids: 111, 112); buttons on message 112; what each holds: 111 text, 112 file'],
     ]
     for (const [args, methods, result] of cases) {
       const from = calls(dir).length
@@ -142,7 +145,7 @@ describe.skipIf(process.platform !== 'linux')('answer buttons in the running ser
       expect(Number(/; buttons on message (\d+)/.exec(result)![1])).toBe(carrier.message_id!)
     }
     // Without buttons, a reply returns what it always did.
-    expect(ok(await tool(srv, 'reply', { chat_id: '1', text: 'plain', format: 'text' }))).toBe('sent (id: 109)')
+    expect(ok(await tool(srv, 'reply', { chat_id: '1', text: 'plain', format: 'text' }))).toBe('sent (id: 113)')
     expect(markupOf(calls(dir).findLast(c => c.method === 'sendMessage')!)).toBeUndefined()
     await srv.close()
   }, 20000)
@@ -451,6 +454,25 @@ describe.skipIf(process.platform !== 'linux')('answer buttons in the running ser
       expect(failed(await tool(srv, 'edit_message', { chat_id, message_id: String(m), text, buttons: [['Yes']] }))).toBe(answer)
       expect(since(from)).toEqual([])
     }
+    await srv.close()
+  }, 20000)
+
+  test('an animation\'s message, which holds a file with no text, refuses a text edit with no call, and a buttons-only edit goes by editMessageReplyMarkup alone', async () => {
+    const dir = state()
+    mkdirSync(join(dir, 'inbox'))
+    writeFileSync(join(dir, 'inbox', 'demo.gif'), 'gif')
+    const srv = await channel(dir)
+    expect(ok(await tool(srv, 'reply', { chat_id: '1', text: 'the demo', files: [join(dir, 'inbox', 'demo.gif')], buttons: [['Yes', 'No']] }))).toBe(
+      'sent 2 parts (ids: 100, 101); buttons on message 101; what each holds: 100 text, 101 file')
+    expect(calls(dir).find(c => c.message_id === 101)?.method).toBe('sendAnimation')
+    const since = (from: number) => calls(dir).slice(from).filter(c => c.method !== 'getUpdates')
+    let from = calls(dir).length
+    expect(failed(await tool(srv, 'edit_message', { chat_id: '1', message_id: '101', text: 'corrected' }))).toBe(
+      'edit_message failed: message 101 holds a file with no text, so it has no text to edit; nothing was edited')
+    expect(since(from)).toEqual([])
+    from = calls(dir).length
+    expect(ok(await tool(srv, 'edit_message', { chat_id: '1', message_id: '101', buttons: [['Ship', 'Hold']] }))).toBe('edited (id: 101)')
+    expect(since(from).map(c => c.method)).toEqual(['editMessageReplyMarkup'])
     await srv.close()
   }, 20000)
 

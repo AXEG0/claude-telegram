@@ -22,7 +22,7 @@ import { randomBytes } from 'crypto'
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, renameSync, realpathSync, chmodSync } from 'fs'
 import { homedir } from 'os'
 import { execFileSync } from 'child_process'
-import { basename, join, extname } from 'path'
+import { basename, join } from 'path'
 import { ancestorPids, busyFiles, createTyping, markerFiles, readBusyAt, readTurnEnd, REFRESH_MS, subagentFiles } from './typing.ts'
 import { fetchPhoto, inboxId, STT_KINDS, sttConfig, transcribeTelegramFile, type FileWork } from './stt.ts'
 import { createArrivals, PERMISSION_NOT_REPLAYED, type DoneSeed, type ReplayEntry, type ResultLine, type ResultSeed } from './arrivals.ts'
@@ -35,7 +35,8 @@ import { messageKind, readRich, richFileMeta, richOf, safeName } from './receive
 import { heartbeatTransformer } from './heartbeat.ts'
 import { deadlineTransformer, pollFetch } from './deadline.ts'
 import { createHolds, floodTransformer } from './flood.ts'
-import { inStall, outcomeOf, outcomeText, SendOutcome, stopped, UNKNOWN_EDIT } from './outcome.ts'
+import { inStall, outcomeOf, outcomeText, photoRefused, SendOutcome, stopped, UNKNOWN_EDIT, otherFormNote, type OtherForm, type Refusal } from './outcome.ts'
+import { fallbackOf, fileWords, routeOf, type Route } from './photo.ts'
 import { createStall, type Entry as StallEntry } from './stall.ts'
 import { batchGap, createBatcher } from './batch.ts'
 import { createTextMemory, editEvent } from './edit.ts'
@@ -753,9 +754,8 @@ if (!STATIC) setInterval(checkApprovals, 5000).unref()
 // Telegram caps messages at 4096 chars: a long reply to a person or a group
 // is split by chunk, in bots.ts, and one to another bot by botReply there.
 
-// .jpg/.jpeg/.png/.gif/.webp go as photos (Telegram compresses + shows inline);
-// everything else goes as documents (raw file, no compression).
-const PHOTO_EXTS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp'])
+// How each file goes to a person or a group, a photo, an animation or a
+// document, and once more after Telegram refuses it with a 400: photo.ts.
 
 // A message of a reply to a bot that Telegram says went to another chat. Its
 // text is final: the bot path throws it out of the reply as it is.
@@ -881,7 +881,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
           files: {
             type: 'array',
             items: { type: 'string' },
-            description: 'Absolute file paths to attach. Images send as photos (inline preview); other types as documents. To a bot, every file goes as a document, before the text. Max 50MB each.',
+            description: 'Absolute file paths to attach. Images (.jpg, .jpeg, .png, .webp) send as photos (inline preview). A .gif sends as an animation, which plays in the chat; one Telegram refuses as an animation, such as in a group that keeps out GIFs, goes once more as the images above do, and the answer names it. Other types go as documents. To a bot, every file goes as a document, before the text. Max 50MB each.',
           },
           format: formatSchema(RICH),
           buttons: {
@@ -1389,7 +1389,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
             // One call sent every message of an album, so all of them count
             // as sent before any is checked.
             for (const m of sent) sentIds.push(m.message_id)
-            sent.forEach((m, i) => wentTo(m, i === 0 && caption !== undefined ? caption : `(document: ${basename(group[i]!)})`, fileHolds(m)))
+            sent.forEach((m, i) => wentTo(m, i === 0 && caption !== undefined ? caption : fileWords(group[i]!, 'document'), fileHolds(m)))
           }
           for (const [i, piece] of toBotPlan.pieces.entries()) {
             const threaded = reply_to != null && replyMode !== 'off' && (replyMode === 'all' || i === 0)
@@ -1420,11 +1420,16 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // press on it then counts.
         const parts = () => (rich ? rich.total : chunks.length) + files.length
         let kept = false
-        const stop = (err: unknown, part: number, carrying: boolean, otherwise: () => Error): Error => {
+        // Each file that went in another form after Telegram refused its
+        // first, which the answer names.
+        const others: OtherForm[] = []
+        // A file's part stops on its last call's outcome, its refusals before
+        // it named in the cause.
+        const stop = (err: unknown, part: number, carrying: boolean, otherwise: () => Error, refusals: Refusal[] = [], route?: Route): Error => {
           const outcome = outcomeOf(err)
           if (!outcome) return otherwise()
           kept = carrying && outcome.sent === 'unknown'
-          return stopped({ outcome, part, total: parts(), sent: sentIds, kept })
+          return stopped({ outcome, part, total: parts(), sent: sentIds, kept, refusals, route, others })
         }
 
         try {
@@ -1480,11 +1485,16 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           }
 
           // Files go as separate messages (Telegram doesn't mix text+file in one
-          // sendMessage call). Thread under reply_to if present.
+          // sendMessage call). Thread under reply_to if present. Each goes by
+          // its route, made once before its first send (routeOf in photo.ts):
+          // a photo by sendPhoto, an animation by sendAnimation, anything else
+          // by sendDocument. A send Telegram refuses with a 400 goes once more
+          // by the route fallbackOf gives, if any, as one more call for the
+          // same part, the route and the words naming the message changed
+          // before it; a .gif refused as an animation goes as a photo. Any
+          // other failure stops the reply at that part, as before.
           for (let k = 0; k < files.length; k++) {
             const f = files[k]!
-            const ext = extname(f).toLowerCase()
-            const input = new InputFile(f)
             const withKeyboard = markup && k === files.length - 1
             const opts = reply_to != null && replyMode !== 'off' || withKeyboard
               ? {
@@ -1492,7 +1502,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
                   ...(withKeyboard ? { reply_markup: markup as never } : {}),
                 }
               : undefined
-            const photo = PHOTO_EXTS.has(ext)
+            let route = routeOf(f)
+            const refusals: Refusal[] = []
             const fileFailed = (err: unknown) => new Error(`reply failed after ${sentIds.length} of ${sentIds.length + files.length - k} message(s) sent${ids()}: ${reason(err)}`)
             let sent: { message_id: number; chat: { id: number }; caption?: string }
             let at: string
@@ -1501,12 +1512,26 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
             } catch (err) {
               throw fileFailed(err)
             }
-            try {
-              sent = photo ? await bot.api.sendPhoto(at, input, opts) : await bot.api.sendDocument(at, input, opts)
-            } catch (err) {
-              throw stop(err, parts() - files.length + k + 1, !!withKeyboard, () => fileFailed(err))
+            for (;;) {
+              try {
+                // A fresh upload of the same path for each call.
+                const input = new InputFile(f)
+                sent = route === 'photo' ? await bot.api.sendPhoto(at, input, opts)
+                  : route === 'animation' ? await bot.api.sendAnimation(at, input, opts)
+                  : await bot.api.sendDocument(at, input, opts)
+                break
+              } catch (err) {
+                const description = photoRefused(err)
+                const next = description === undefined ? undefined : fallbackOf(route)
+                if (description === undefined || next === undefined) {
+                  throw stop(err, parts() - files.length + k + 1, !!withKeyboard, () => fileFailed(err), refusals, route)
+                }
+                refusals.push({ route, description })
+                route = next
+              }
             }
-            sentTo(sent, photo ? `(photo: ${basename(f)})` : `(document: ${basename(f)})`, fileHolds(sent))
+            if (refusals.length) others.push({ id: sent.message_id, name: basename(f), route, refusals })
+            sentTo(sent, fileWords(f, route), fileHolds(sent))
             if (withKeyboard) carrier = sent.message_id
           }
         } catch (err) {
@@ -1520,7 +1545,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           await joinKeyboard(chat_id, keyboard, carrier, sentIds, files.length === 0 && sentIds.length === 1 ? text : undefined)
         }
 
-        const result = sentText() + (carrier !== undefined ? `; buttons on message ${carrier}` : '') + holdsText() + copyNote()
+        const result = sentText() + (carrier !== undefined ? `; buttons on message ${carrier}` : '') + holdsText() + otherFormNote(others) + copyNote()
         return { content: [{ type: 'text', text: result }] }
       }
       case 'react': {

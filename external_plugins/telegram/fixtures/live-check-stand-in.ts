@@ -39,6 +39,7 @@ try {
       if (!c.method.startsWith('send') || 'refused' in seen) return
       bridged.set(c.name, c.method === 'sendMessage' ? { text: messages[0]?.text ?? null }
         : c.method === 'sendMediaGroup' ? { captions: messages.map(m => m.caption ?? null) }
+        : c.method === 'sendAnimation' ? { animation: messages[0]?.animation !== undefined }
         : { caption: messages[0]?.caption ?? null })
     },
   })
