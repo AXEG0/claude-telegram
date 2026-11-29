@@ -800,7 +800,9 @@ describe.skipIf(process.platform !== 'linux')('reactions, presses and permission
     release()
     await until(() => channel.exited(), EXIT_MS)
     expect(channel.inbound()).toEqual([])
-    expect(answersTo(dir, 'cb5')).not.toContain(PRESS_AGAIN)
+    // The answer a delivered press gets, read before the next server's replay
+    // answers it again: the stopping server waits for it before it exits.
+    expect(answersTo(dir, 'cb5')).toEqual([null])
     // Taken to its label, or already swapped to it.
     const entries = buttonsRecord(dir).entries
     if (entries.length) expect(entries).toEqual([{ chat: '1', message: 77, keyboard: CARD_KEYBOARD, taken: 'Yes' }])
