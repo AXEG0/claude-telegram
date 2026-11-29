@@ -545,11 +545,26 @@ describe('hooks/answer.ts', () => {
     const dir = scratch()
     mkdirSync(join(dir, 'turns'))
     writeFileSync(join(dir, 'turns', 'batch-4242'), 'a')
-    // A folder where the started record goes: its rename fails.
+    // A folder where the started record goes: its read fails, before any write.
     mkdirSync(join(dir, 'turns', 'started-4242'))
     expect(run(dir, pre('b'))).toBe(0)
     expect(answer(dir)).toBe(0)
     expect(existsSync(join(dir, 'turns', 'batch-4242'))).toBe(false)
+  })
+
+  // The started record's path a few bytes short of Linux's limit: it reads, and the batch record and the answer
+  // mark can be written, but the longer name of its temporary file is refused, so the record's write alone fails.
+  test.skipIf(process.platform !== 'linux')('a record of the call whose write alone fails removes the batch record and writes no mark', () => {
+    let dir = scratch()
+    const room = 4090 - '/turns/started-4242'.length
+    while (dir.length < room) dir = join(dir, 'd'.repeat(Math.max(1, Math.min(200, room - dir.length - 1))))
+    mkdirSync(join(dir, 'turns'), { recursive: true })
+    writeFileSync(join(dir, 'turns', 'started-4242'), 'a')
+    writeFileSync(join(dir, 'turns', 'batch-4242'), 'a')
+    expect(run(dir, pre('b'))).toBe(0)
+    expect(answer(dir)).toBe(0)
+    expect(existsSync(join(dir, 'turns', 'batch-4242'))).toBe(false)
+    expect(readFileSync(join(dir, 'turns', 'started-4242'), 'utf8')).toBe('a')
   })
 
   test('prints nothing on its real input', () => {
