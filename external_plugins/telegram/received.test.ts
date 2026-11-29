@@ -51,6 +51,15 @@ describe('readRich: each block kind Telegram sends, in both forms', () => {
     })
   }
 
+  test('a list label that is a letter or a numeral keeps its place, a bare one gaining a period', () => {
+    expect(both([{ type: 'list', items: [
+      { label: 'a', type: 'a', value: 1, blocks: [p('first')] },
+      { label: 'B)', type: 'A', value: 2, blocks: [p('second')] },
+      { label: 'iv.', type: 'i', value: 4, blocks: [p('fourth')] },
+      { label: '3', type: '1', value: 3, blocks: [p('third')] },
+    ] }])).toEqual(['a. first\nB) second\niv. fourth\n3. third', 'first\nsecond\nfourth\nthird'])
+  })
+
   test('a photo block\'s file is its largest size', () => {
     expect(readRich({ blocks: [cases.find(c => c[0] === 'photo')![1]] }).files).toEqual([{ kind: 'photo', file_id: 'big' }])
   })
