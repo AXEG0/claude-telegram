@@ -160,6 +160,23 @@ describe('createTexts', () => {
     expect(total).toBeLessThanOrEqual(4 * b)
     expect(files(dir).length).toBeLessThanOrEqual(4)
   })
+
+  // The bound and the floor the server runs with, since it passes neither:
+  // the look's count reaches 64 MiB through the prune function, so the case
+  // writes four small files, never 64 MiB.
+  test('with no max or floor given, a look trims to 48 MiB, and the next comes only once the count passes 64 MiB', () => {
+    const dir = folder()
+    mkdirSync(dir, { recursive: true })
+    const w = hundred(dir)
+    const looks: { at: number; max: number }[] = []
+    let n = 0
+    // What each look leaves: two 100-byte texts short of the bound, so the
+    // third write brings the count to the bound exactly and the fourth passes it.
+    const prune: typeof pruneOldest = (_dir, _pattern, _keep, max) => { looks.push({ at: n, max }); return TEXTS_MAX - 2 * w }
+    const t = createTexts(dir, { now: ticking(), log: quiet, prune })
+    for (let i = 0; i < 4; i++) { n++; expect(t.keep('c'.repeat(100)).text_path).toBeDefined() }
+    expect(looks).toEqual([{ at: 1, max: TEXTS_FLOOR }, { at: 4, max: TEXTS_FLOOR }])
+  })
 })
 
 describe('mergeInbound and words', () => {
