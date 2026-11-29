@@ -1142,7 +1142,7 @@ the file keeps only the messages still on their way; the next copy waits until
 the file has grown by another 1 MiB. The file holds the messages' text, under
 the state directory's owner-only permissions. A failure to read or write it
 goes to the [server's log](#server-log), and the message carries on to Claude.
-A message, reaction or press replayed at a server start gets no own-words copy.
+A message or edit replayed at a server start gets no own-words copy.
 
 ## Server log
 
