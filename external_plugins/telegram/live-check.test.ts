@@ -10,7 +10,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { crc32 } from 'zlib'
-import { CASES, CONTROL_BYTES, photoEdge, pictureBytes, PLUGIN_CAP, show, SIDE, sizePair, sizePng, TEXT_MAX, WEBP_BYTES, webpTwin, type EdgeRun, type Seen } from './live-check.ts'
+import { CASES, CONTROL_BYTES, photoEdge, pictureBytes, PLUGIN_CAP, runCases, show, SIDE, sizePair, sizePng, TEXT_MAX, WEBP_BYTES, webpTwin, type EdgeRun, type Seen } from './live-check.ts'
 import { PHOTO_MAX_BYTES } from './photo.ts'
 import { withCounts } from './fixtures/uploads.ts'
 
@@ -126,6 +126,45 @@ test('show names a photo case\'s answer: a photo, no photo, or a refusal with it
   expect(show({ refused: 'Bad Request: file must be non-empty', code: 400 })).toBe('refused 400: Bad Request: file must be non-empty')
   expect(show({ refused: 'Bad Request: message text is empty' })).toBe('refused: Bad Request: message text is empty')
 })
+
+// The check's own reading of a photo case's answer, run in process on a fake
+// Telegram that takes every case, but refuses the empty document as Telegram
+// does, and answers the WebP with a message holding a document in place of a
+// photo: a take with no photo in its answer is no take as a photo, which the
+// .webp branch of the design rests on.
+test('a photo case Telegram takes with no photo in its answer reads no photo, and each taken with a photo reads photo', async () => {
+  let id = 0
+  const message = (fields: object) => ({ message_id: ++id, date: 0, chat: { id: 1, type: 'private' }, ...fields })
+  const document = { file_id: 'd', file_unique_id: 'd', file_name: 'live-check.txt' }
+  const bytes = (file: unknown) => (file as { fileData: Uint8Array }).fileData.length
+  const deleted: number[] = []
+  let webpMessage: number | undefined
+  const outcome = await runCases({
+    sendTo: 1, editIn: 1, pace: 0,
+    raw: async (method, payload) => {
+      if (method === 'deleteMessage') { deleted.push(payload.message_id as number); return true }
+      if (method === 'sendPhoto') {
+        if ((payload.photo as { filename?: string }).filename !== 'live-check-photo.webp') return message({ photo: [{ file_id: 'p', file_unique_id: 'p', width: 64, height: 64 }] })
+        const m = message({ document: { ...document, file_name: 'live-check-photo.webp' } })
+        webpMessage = m.message_id
+        return m
+      }
+      if (method === 'sendDocument' && bytes(payload.document) === 0) throw { error_code: 400, description: 'Bad Request: file must be non-empty' }
+      if (method === 'sendDocument') return message({ document, caption: payload.caption })
+      if (method === 'sendMediaGroup') return (payload.media as { caption?: string }[]).map(m => message({ document, caption: m.caption }))
+      if (method === 'editMessageCaption') return message({ document, caption: payload.caption })
+      return message({ text: payload.text })
+    },
+  })
+  expect(outcome.stopped).toBeUndefined()
+  expect(outcome.undeleted).toEqual([])
+  const photoCases = outcome.cases.filter(c => c.name.startsWith('photo-'))
+  expect(photoCases).toEqual([
+    { name: 'photo-control', seen: { photo: true } }, { name: 'photo-at-bound', seen: { photo: true } }, { name: 'photo-over-bound', seen: { photo: true } },
+    { name: 'photo-webp', seen: { photo: false } }, { name: 'photo-webp-png', seen: { photo: true } }])
+  expect(show(photoCases.find(c => c.name === 'photo-webp')!.seen)).toBe('no photo')
+  expect(deleted).toContain(webpMessage!)
+}, BOUND)
 
 test('each case where Telegram answers otherwise is named with both answers, without any part of the token, and the check exits 1', async () => {
   const r = await check({ token: TOKEN, rules: [
