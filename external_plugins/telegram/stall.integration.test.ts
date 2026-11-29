@@ -266,7 +266,7 @@ describe.skipIf(process.platform !== 'linux')('after Telegram leaves the session
     await srv.close()
   }, 30000)
 
-  test('replies of files alone, and one with an empty text and a file, are named by their files under To people, a photo as a photo, and one to another bot under To bots by its document, in the event and the open line', async () => {
+  test('replies of files alone, and ones with an empty or a blank text and a file, are named by their files under To people, a photo as a photo, and one to another bot under To bots by its document, in the event and the open line', async () => {
     const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1', String(PEER.id)] })
     mkdirSync(join(dir, 'inbox'))
     const inbox = (f: string) => { writeFileSync(join(dir, 'inbox', f), f); return join(dir, 'inbox', f) }
@@ -278,18 +278,21 @@ describe.skipIf(process.platform !== 'linux')('after Telegram leaves the session
     const alone = text(await tool(srv, 'reply', { chat_id: '1', files: [report] }))
     const since = sinceOf(alone)
     expect(alone).toBe(`${STALLED(since)} ${ANSWERED_502}`)
-    for (const args of [{ chat_id: '1', text: '', files: [report] }, { chat_id: '1', files: [chart] }, { chat_id: String(PEER.id), files: [chart] }]) {
+    // A space and U+200B: a text Telegram finds blank, though JavaScript's own
+    // trim() leaves the U+200B, so this reply too is named by its file.
+    const blank = ' \u200B'
+    for (const args of [{ chat_id: '1', text: '', files: [report] }, { chat_id: '1', text: blank, files: [report] }, { chat_id: '1', files: [chart] }, { chat_id: String(PEER.id), files: [chart] }]) {
       expect(text(await tool(srv, 'reply', args))).toBe(`${STALLED(since)} ${ANSWERED_502}`)
     }
     // The person's .png went as a photo, the bot's as a document, and no text.
     expect(calls(dir).filter(c => c.method.startsWith('send')).map(c => [c.method, c.payload.chat_id])).toEqual([
-      ['sendDocument', '1'], ['sendDocument', '1'], ['sendPhoto', '1'], ['sendDocument', `@${PEER.username}`],
+      ['sendDocument', '1'], ['sendDocument', '1'], ['sendDocument', '1'], ['sendPhoto', '1'], ['sendDocument', `@${PEER.username}`],
     ])
     ok(await tool(srv, 'reply', { chat_id: '1', text: 'closes it' }))
     await until(() => events(srv).length === 1)
     const content = events(srv)[0].content
     expect(heads(content)).toEqual(['To people, delivery unknown', 'To bots, delivery unknown'])
-    expect(lineOf(content, 'To people')).toMatch(new RegExp(`^To people, delivery unknown: chat 1, began ${since.replace(/\./g, '\\.')}, "\\(document: report\\.pdf\\)"; chat 1, began [^,]+, "\\(document: report\\.pdf\\)"; chat 1, began [^,]+, "\\(photo: chart\\.png\\)"\\. Send again`))
+    expect(lineOf(content, 'To people')).toMatch(new RegExp(`^To people, delivery unknown: chat 1, began ${since.replace(/\./g, '\\.')}, "\\(document: report\\.pdf\\)"; chat 1, began [^,]+, "\\(document: report\\.pdf\\)"; chat 1, began [^,]+, "\\(document: report\\.pdf\\)"; chat 1, began [^,]+, "\\(photo: chart\\.png\\)"\\. Send again`))
     expect(lineOf(content, 'To bots')).toMatch(new RegExp(`^To bots, delivery unknown: chat ${PEER.id}, @${PEER.username}, began [^,]+, "\\(document: chart\\.png\\)"\\. Ask that bot`))
     // The server log's open line carries the same words.
     const [open] = stallLines(dir, srv, 'opened')
