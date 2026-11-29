@@ -5,53 +5,29 @@ import { join } from 'path'
 import * as grammy from 'grammy'
 import { pollFetch } from '../deadline.ts'
 import { BOT_CAPTION_MAX, captionLength, telegramClean, telegramTrim } from '../bots.ts'
+import { PHOTO_MAX_BYTES } from '../photo.ts'
+import { requestFields } from './uploads.ts'
+
+// The byte count of each file an upload carries, by its field, kept beside
+// the payload it was read into, never in it, so the log still shows each
+// file as its name alone.
+const uploadSizes = new WeakMap<object, Record<string, number>>()
 
 // A file upload goes as a multipart stream; its fields are logged as text and
 // each file as its name.
 async function payloadOf(options?: RequestInit): Promise<Record<string, unknown>> {
-  return attached(await fieldsOf(options))
-}
-async function fieldsOf(options?: RequestInit): Promise<Record<string, unknown>> {
-  const body = options?.body
-  if (body == null) return {}
-  if (typeof body === 'string') return JSON.parse(body)
-  const chunks: Buffer[] = []
-  for await (const chunk of body as unknown as AsyncIterable<Uint8Array>) chunks.push(Buffer.from(chunk))
-  return multipartFields(Buffer.concat(chunks), new Headers(options!.headers).get('content-type') ?? '')
-}
-// The fields of a multipart body as grammY writes it (payloadToMultipartItr in
-// its payload.js): each part opens with `--<boundary>` and a line break, its
-// headers end at an empty line, and `\r\n--<boundary>` ends it, `--` after the
-// last one closing the body. A file's part names the file after `;filename=`,
-// unquoted, to the end of its line (filePart there, which refuses only a line
-// break in the name), so a name holding a `;` or opening with a quote is read
-// whole. A field's text is its UTF-8 bytes as they are, as Telegram reads
-// them, so a U+FEFF at a field's start stays: a live read kept the caption
-// '\ufeffx' whole (the live check's caption-ufeff-start, 2026-11-26), which
-// Response.formData() read as 'x'.
-const FIELD_TEXT = new TextDecoder('utf-8', { ignoreBOM: true })
-function multipartFields(body: Buffer, type: string): Record<string, unknown> {
-  const boundary = /;\s*boundary=("?)([^";]+)\1/.exec(type)?.[2]
-  if (!boundary) throw new Error(`the test fixture finds no boundary in the content type ${JSON.stringify(type)}`)
-  const delimiter = Buffer.from(`\r\n--${boundary}`)
-  // The body's first boundary has no line break before it.
-  const whole = Buffer.concat([Buffer.from('\r\n'), body])
-  const out: Record<string, unknown> = {}
-  for (let at = whole.indexOf(delimiter); at !== -1;) {
-    const start = at + delimiter.length
-    if (whole.subarray(start, start + 2).toString() === '--') break
-    const next = whole.indexOf(delimiter, start)
-    if (next === -1) throw new Error('the test fixture finds no closing boundary in a multipart body')
-    const part = whole.subarray(start + 2, next)
-    const split = part.indexOf('\r\n\r\n')
-    const head = split === -1 ? '' : part.subarray(0, split).toString()
-    const name = /\bname="([^"]*)"/.exec(head)?.[1]
-    if (name === undefined) throw new Error(`the test fixture finds no field name in a multipart part: ${JSON.stringify(head)}`)
-    const file = /;filename=([^\r\n]*)/.exec(head)
-    out[name] = file ? `file:${file[1]}` : FIELD_TEXT.decode(part.subarray(split + 4))
-    at = next
-  }
+  const fields = await fieldsOf(options)
+  const out = attached(fields)
+  const sizes = uploadSizes.get(fields)
+  if (sizes) uploadSizes.set(out, sizes)
   return out
+}
+// The body is read by uploads.ts, which the live check's replay of Telegram
+// reads it with too.
+async function fieldsOf(options?: RequestInit): Promise<Record<string, unknown>> {
+  const { fields, sizes } = await requestFields(options)
+  uploadSizes.set(fields, sizes)
+  return fields
 }
 // grammY sends each file as a part of its own, named in the field that
 // carries it as attach://<part>, an album's media included. The log shows the
@@ -415,6 +391,23 @@ const textRefused = (method: string, payload: Record<string, unknown>) => {
 // no-break spaces, blank and over 1024, and for an album's first caption of
 // 1025 'x', and read the words of the edit's.
 const captionKept = telegramTrim
+
+// An upload Telegram refuses for its bytes, whatever the call's other fields:
+// a photo over PHOTO_MAX_BYTES (photo.ts), the size Telegram takes as a
+// photo, and a file of no bytes, sent by any method. The words are TDLib's
+// own, "File of size N bytes is too big for a photo; the maximum size is M
+// bytes", M its constant of 10 times 2 to the 20th, and "File must be
+// non-empty" (FileLoaderUtils.cpp), as the Bot API server hands them on, its
+// first letter lowered; the live check's photo-over-bound and document-empty
+// cases hold them to Telegram's.
+const EMPTY_UPLOAD = { error_code: 400, description: 'Bad Request: file must be non-empty' }
+const uploadRefused = (method: string, payload: Record<string, unknown>) => {
+  const sizes = Object.values(uploadSizes.get(payload) ?? {})
+  if (sizes.includes(0)) return EMPTY_UPLOAD
+  const size = method === 'sendPhoto' ? Math.max(0, ...sizes) : 0
+  if (size <= PHOTO_MAX_BYTES) return undefined
+  return { error_code: 400, description: `Bad Request: file of size ${size} bytes is too big for a photo; the maximum size is ${PHOTO_MAX_BYTES} bytes` }
+}
 const LONG_CAPTION = { error_code: 400, description: 'Bad Request: message caption is too long' }
 const LONG_EDIT_CAPTION = { error_code: 400, description: 'Bad Request: MEDIA_CAPTION_TOO_LONG' }
 const longCaption = (method: string, payload: Record<string, unknown>) => {
@@ -570,7 +563,7 @@ const answerCall = (async (url: string | URL | Request, options: RequestInit | u
     appendFileSync(process.env.TELEGRAM_TEST_API_LOG!, JSON.stringify({ pid: process.pid, method, payload, at: Date.now(), failed: rule.network }) + '\n')
     throw Object.assign(new TypeError(`${rule.network}: Unable to connect. Is the computer able to access the url?`), { code: rule.network })
   }
-  const refusal = textRefused(method, payload) ?? longCaption(method, payload) ?? editRefused(method, payload) ?? (rule?.lands ? undefined : rule?.error)
+  const refusal = uploadRefused(method, payload) ?? textRefused(method, payload) ?? longCaption(method, payload) ?? editRefused(method, payload) ?? (rule?.lands ? undefined : rule?.error)
   if (rule?.preMs) await Bun.sleep(rule.preMs)
   const to = n && !refusal ? recipient(payload.chat_id) : undefined
   if (to && nextId !== undefined && !redirectNumbers(payload.chat_id)) to.message_id = nextId++

@@ -132,6 +132,18 @@ describe('the turn-end hook\'s records', () => {
     expect(readdirSync(join(dir, 'logs'))).toEqual(['text-20261110T000000000Z-8-1.jsonl'])
   })
 
+  test('the hook deletes a week-old text of a message received under inbox/texts and keeps a fresh one, and leaves every other inbox file alone', () => {
+    const dir = scratch()
+    mkdirSync(join(dir, 'inbox', 'texts'), { recursive: true })
+    for (const name of ['1793000000000-7-1.txt', '1793600000000-8-1.txt']) writeFileSync(join(dir, 'inbox', 'texts', name), 'words')
+    for (const name of ['1793000000000-photo.jpg', '1793000000000-voice.oga']) writeFileSync(join(dir, 'inbox', name), 'bytes')
+    const old = (Date.now() - 8 * 24 * 60 * 60 * 1000) / 1000
+    for (const f of [join('texts', '1793000000000-7-1.txt'), '1793000000000-photo.jpg', '1793000000000-voice.oga']) utimesSync(join(dir, 'inbox', f), old, old)
+    expect(runHook({ session_id: 'sess-1', hook_event_name: 'SessionEnd' }, { TELEGRAM_STATE_DIR: dir, CLAUDE_PID: '4242' }).exitCode).toBe(0)
+    expect(readdirSync(join(dir, 'inbox', 'texts'))).toEqual(['1793600000000-8-1.txt'])
+    expect(readdirSync(join(dir, 'inbox')).sort()).toEqual(['1793000000000-photo.jpg', '1793000000000-voice.oga', 'texts'])
+  })
+
   test('the reader returns each record once, in time order across files, skipping a malformed line and a line not yet ended', () => {
     const dir = scratch()
     const [a, b] = failureFiles(dir, [7, 8])
@@ -1016,6 +1028,76 @@ describe('the sends', () => {
     await h.tick(TICK_MS)
     expect(h.texts('3')).toEqual([NOTICE, RESTORED_TEXT])
     expect(h.state().closing).toEqual([])
+  })
+})
+
+describe('carried()', () => {
+  const tooMany = (after: number) => ({ error_code: 429, description: `Too Many Requests: retry after ${after}`, parameters: { retry_after: after } })
+  test('names each chat of the open run at every call, after a restart too', async () => {
+    const h = harness({ start: START })
+    h.now = FAIL.t
+    h.fail(FAIL)
+    await h.tick(TICK_MS)
+    expect(h.texts('2')).toEqual([NOTICE])
+    expect(h.watch.carried().sort()).toEqual(['2', '3'])
+    expect(h.watch.carried().sort()).toEqual(['2', '3'])
+    h.restart()
+    expect(h.watch.carried().sort()).toEqual(['2', '3'])
+  })
+
+  test('names a chat while its back to normal retries, once more at the next call after it is sent, then nothing', async () => {
+    const h = harness({ start: START })
+    h.answer('3', tooMany(10))
+    h.now = FAIL.t
+    const path = join(h.dir, 't.jsonl')
+    writeFileSync(path, jsonl([...upTo(merged, 33), prompt('p4', FAIL.t + 5900, '4', 3), reply('r4', FAIL.t + 5980, 'OK-later')]))
+    h.fail({ ...FAIL, transcript: path })
+    h.clean(FAIL.t + 6000, 'OK-later', path)
+    h.now = FAIL.t + 6000
+    await h.tick(0)
+    expect(h.state().run).toBeNull()
+    expect(h.state().closing.map(c => c.chat)).toEqual(['3'])
+    expect(h.watch.carried().sort()).toEqual(['2', '3'])
+    expect(h.watch.carried()).toEqual(['3'])
+    await h.tick(TICK_MS)
+    await h.tick(TICK_MS)
+    await h.tick(TICK_MS)
+    expect(h.texts('3')).toEqual([NOTICE, RESTORED_TEXT])
+    expect(h.state().closing).toEqual([])
+    expect(h.watch.carried()).toEqual(['3'])
+    expect(h.watch.carried()).toEqual([])
+  })
+
+  test('names a chat whose notice is still due and one Telegram refused for good, while the run is open', async () => {
+    const h = harness({ start: START })
+    h.answer('2', { error_code: 403, description: 'Forbidden: bot was blocked by the user' })
+    h.answer('3', tooMany(10))
+    h.now = FAIL.t
+    h.fail(FAIL)
+    await h.tick(TICK_MS)
+    expect(h.delivered).toEqual([])
+    expect(h.state().run!.notified.map(n => n.chat).sort()).toEqual(['2', '3'])
+    expect(h.watch.carried().sort()).toEqual(['2', '3'])
+    expect(h.watch.carried().sort()).toEqual(['2', '3'])
+  })
+
+  test('once the run closes and every back to normal is sent, names its chats at the next call only, then nothing', async () => {
+    const h = harness({ start: START })
+    h.now = FAIL.t
+    const path = join(h.dir, 't.jsonl')
+    writeFileSync(path, jsonl([...upTo(merged, 33), prompt('p3', FAIL.t + 5900, '3', 3), reply('r3', FAIL.t + 5980, 'OK-later')]))
+    h.fail({ ...FAIL, transcript: path })
+    await h.tick(TICK_MS)
+    expect(h.watch.carried().sort()).toEqual(['2', '3'])
+    h.clean(FAIL.t + 6000, 'OK-later', path)
+    await h.tick(TICK_MS)
+    await h.tick(TICK_MS)
+    expect(h.texts('2')).toEqual([NOTICE, RESTORED_TEXT])
+    expect(h.texts('3')).toEqual([NOTICE, RESTORED_TEXT])
+    expect(h.state().run).toBeNull()
+    expect(h.state().closing).toEqual([])
+    expect(h.watch.carried().sort()).toEqual(['2', '3'])
+    expect(h.watch.carried()).toEqual([])
   })
 })
 

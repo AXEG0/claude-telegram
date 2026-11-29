@@ -11,6 +11,26 @@ import { join } from 'path'
 import { format } from 'util'
 import { opening } from './reaction.ts'
 
+// The opening words of the server log's lines that timeline.ts marks, after
+// the server's own `telegram channel: ` prefix. Each writer writes through
+// these, so the reader's words change with the writer's: deadline.ts's failed
+// polls, server.ts's poll loop and shutdown, and bots.ts's chat opened by name.
+export const POLL_FAILED = 'poll failed after '
+export const CONFLICT = '409 Conflict'
+export const POLLING_ERROR = 'polling error: '
+export const SHUTTING_DOWN = 'shutting down'
+export const OPENED_CHAT = 'opened chat '
+
+// The line bots.ts writes once another bot's chat is opened by its name, and
+// its reading: the chat's number and the name, lower-cased, or undefined for
+// any other line.
+export const openedChatLine = (id: string, name: string) => `${OPENED_CHAT}${id} by @${name}`
+export function readOpenedChat(text: string): { id: string; name: string } | undefined {
+  if (!text.startsWith(OPENED_CHAT)) return undefined
+  const m = /^(-?\d+) by @([A-Za-z0-9_]+)$/.exec(text.slice(OPENED_CHAT.length))
+  return m ? { id: m[1]!, name: `@${m[2]!.toLowerCase()}` } : undefined
+}
+
 const SERVER_BOUND = 1024 * 1024
 const CALLS_BOUND = 16 * 1024 * 1024
 const SHAPE = /\d{5,}:[A-Za-z0-9_-]{30,}/g
@@ -18,8 +38,9 @@ const SHAPE = /\d{5,}:[A-Za-z0-9_-]{30,}/g
 // One file per process and per kind: its own name, bound and ragged flag. Each
 // record gets the envelope. A failed append is dropped and marks the file
 // ragged, so the next record starts on a new line; the return says whether
-// the record landed.
-function appender(dir: string, name: string, bound: number, version: string) {
+// the record landed. Exported so a reader's tests rotate a file as the server
+// does.
+export function appender(dir: string, name: string, bound: number, version: string) {
   const file = join(dir, name)
   let ragged = false
   return (fields: object): boolean => {
@@ -80,8 +101,8 @@ export function logWords(chat: string | number, message_id: number, text: string
 }
 
 // A words line: no call, and its words as text. Every reader of call lines
-// passes it over.
-const isWords = (l: unknown): l is { at?: unknown; chat?: unknown; message_id?: unknown; words: string; holds?: unknown } =>
+// passes it over, records.ts by this same rule.
+export const isWords = (l: unknown): l is { at?: unknown; chat?: unknown; message_id?: unknown; words: string; holds?: unknown } =>
   !!l && typeof l === 'object' && (l as { call?: unknown }).call === undefined && typeof (l as { words?: unknown }).words === 'string'
 
 export type WordsIo = {
@@ -247,7 +268,7 @@ export function createCopy(tool: string, chat: string, began: Date, files: strin
         return
       }
       ragged = false
-      if (lines++ === 0) pruneCopies(at!.dir, name)
+      if (lines++ === 0) pruneOldest(at!.dir, COPY_NAME, name, COPIES_MAX)
     },
     note() {
       if (failed === undefined) return lines ? `; the words sent are saved in ${path}` : ''
@@ -258,23 +279,33 @@ export function createCopy(tool: string, chat: string, began: Date, files: strin
   }
 }
 
-// Deletes the oldest copies but the one named keep until all of them fit in
-// COPIES_MAX. Several servers share the folder, so a copy gone meanwhile is
-// skipped.
-function pruneCopies(dir: string, keep: string): void {
+// The disk a file takes: the larger of its length and its blocks of 512 bytes,
+// so a short file counts the block it fills, and a file system that reports
+// no blocks for a tiny file, or fewer than its length for a compressed one,
+// still counts its length.
+export const diskOf = (st: { size: number; blocks: number }): number => Math.max(st.size, st.blocks * 512)
+
+// Deletes the oldest files whose names match pattern, but the one named keep,
+// until the rest fit in max, and returns the bytes left. Each file counts its
+// length, or with disk on the disk it takes (diskOf). The saved copies of the
+// words sent count their length against COPIES_MAX; the texts of messages
+// received count their disk (see inbound-text.ts). Several servers share a
+// folder, so a file gone meanwhile is skipped.
+export function pruneOldest(dir: string, pattern: RegExp, keep: string, max: number, disk = false): number {
   let names: string[]
-  try { names = readdirSync(dir).filter(n => COPY_NAME.test(n)) } catch { return }
-  const copies = names.flatMap(n => {
+  try { names = readdirSync(dir).filter(n => pattern.test(n)) } catch { return 0 }
+  const files = names.flatMap(n => {
     try {
       const st = statSync(join(dir, n))
-      return [{ n, size: st.size, mtime: st.mtimeMs }]
+      return [{ n, size: disk ? diskOf(st) : st.size, mtime: st.mtimeMs }]
     } catch { return [] }
   })
-  let total = copies.reduce((sum, c) => sum + c.size, 0)
-  const oldest = copies.filter(c => c.n !== keep).sort((a, b) => a.mtime - b.mtime || (a.n < b.n ? -1 : 1))
-  for (const c of oldest) {
-    if (total <= COPIES_MAX) break
-    try { rmSync(join(dir, c.n), { force: true }) } catch {}
-    total -= c.size
+  let total = files.reduce((sum, f) => sum + f.size, 0)
+  const oldest = files.filter(f => f.n !== keep).sort((a, b) => a.mtime - b.mtime || (a.n < b.n ? -1 : 1))
+  for (const f of oldest) {
+    if (total <= max) break
+    try { rmSync(join(dir, f.n), { force: true }) } catch {}
+    total -= f.size
   }
+  return total
 }

@@ -11,20 +11,19 @@
 //   button lock that gave up waiting.
 //
 // Any other error did not come from the call to Telegram, and is left as it
-// is. Nothing here sends again.
+// is. Nothing here sends again: a photo Telegram refused with a 400
+// (photoRefused) goes once more as a document through a new call the reply
+// makes, never one made here.
 
 import { GrammyError, HttpError } from 'grammy'
 import { GaveUp } from './buttons.ts'
+import { neverLeft } from './flood.ts'
 
+// moved: the new id Telegram gives a group it moved, as when a group becomes
+// a supergroup, from its migrate_to_chat_id on a refusal.
 export type Outcome =
-  | { sent: 'no'; wait?: number; cause: string }
+  | { sent: 'no'; wait?: number; moved?: string; cause: string }
   | { sent: 'unknown'; cause: string }
-
-// The codes of a request that never left: Bun names a refused connection
-// ConnectionRefused up to 1.3 (a name not found too) and ECONNREFUSED from
-// 1.4, where a name not found is ENOTFOUND, or EAI_AGAIN while the lookup
-// itself fails.
-const NEVER_LEFT = new Set(['ConnectionRefused', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'])
 
 export const UNKNOWN_SEND = 'delivery unknown: Telegram may still deliver it, even minutes later; do not resend unless the recipient says it did not arrive'
 export const UNKNOWN_EDIT = 'edit outcome unknown; repeating the same edit is safe'
@@ -53,7 +52,10 @@ export function outcomeOf(err: unknown): Outcome | undefined {
       const wait = err.parameters?.retry_after
       return { sent: 'no', ...(typeof wait === 'number' ? { wait } : {}), cause }
     }
-    if (err.error_code >= 400 && err.error_code < 500) return { sent: 'no', cause }
+    if (err.error_code >= 400 && err.error_code < 500) {
+      const moved = err.parameters?.migrate_to_chat_id
+      return { sent: 'no', ...(Number.isInteger(moved) ? { moved: String(moved) } : {}), cause }
+    }
     return { sent: 'unknown', cause }
   }
   if (err instanceof HttpError) {
@@ -61,10 +63,22 @@ export function outcomeOf(err: unknown): Outcome | undefined {
     const text = typeof inner?.message === 'string' ? inner.message : err.message
     const code = typeof inner?.code === 'string' ? inner.code : undefined
     const cause = code && !text.includes(code) ? `${code}: ${text}` : text
-    return NEVER_LEFT.has(code ?? '') ? { sent: 'no', cause } : { sent: 'unknown', cause }
+    return neverLeft(code) ? { sent: 'no', cause } : { sent: 'unknown', cause }
   }
   if (err instanceof GaveUp) return { sent: 'unknown', cause: `Telegram did not answer within ${err.ms / 1000} s` }
   return undefined
+}
+
+// Telegram's words for a photo it refused with a 400, which a document of the
+// same file can still take: every photo refusal Telegram names comes as a 400
+// (its size, its width and height, a format or a rule it never publishes, a
+// group's ban on photos), and the Bot API documents no error text, so the
+// status alone decides. Undefined for any other error: a 429 asks the bot to
+// wait, any other 4xx concerns the chat, which a document would meet too, and
+// a photo of unknown fate may still arrive, so a document would be a second
+// copy.
+export function photoRefused(err: unknown): string | undefined {
+  return err instanceof GrammyError && err.error_code === 400 ? err.description : undefined
 }
 
 // The verdict alone: not sent (and the wait asked for), or unknown.
@@ -90,7 +104,9 @@ export class SendOutcome extends Error {
 // or to another bot an album): the part, how it ended, the messages already
 // sent and the parts never tried. A reply of one part says only how it ended.
 // kept: the part carried the reply's buttons, whose record is kept, since the
-// message may still arrive with them.
+// message may still arrive with them. note: the reply's own words on the
+// messages already sent, such as the images that went as documents, at the
+// end of the text.
 export function stopped(p: {
   outcome: Outcome
   part: number
@@ -98,6 +114,7 @@ export function stopped(p: {
   sent: number[]
   what?: string
   kept?: boolean
+  note?: string
 }): SendOutcome {
   const { outcome, part, total, sent } = p
   const head = total > 1 ? `part ${part} of ${total}${p.what ? ` (${p.what})` : ''}: ` : ''
@@ -106,5 +123,5 @@ export function stopped(p: {
   const never = left === 'none' ? left : `${part + 1 === total ? 'part' : 'parts'} ${left}`
   const tail = total > 1 ? `; sent so far: ${so}; never tried: ${never}` : ''
   const buttons = p.kept ? '; its buttons are kept, so a press on them counts if it arrives' : ''
-  return new SendOutcome(`${head}${outcomeText(outcome)} (${outcome.cause})${tail}${buttons}`, outcome, { part, total, never: left, kept: p.kept === true })
+  return new SendOutcome(`${head}${outcomeText(outcome)} (${outcome.cause})${tail}${buttons}${p.note ?? ''}`, outcome, { part, total, never: left, kept: p.kept === true })
 }

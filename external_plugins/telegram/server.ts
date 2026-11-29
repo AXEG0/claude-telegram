@@ -22,30 +22,31 @@ import { randomBytes } from 'crypto'
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, renameSync, realpathSync, chmodSync } from 'fs'
 import { homedir } from 'os'
 import { execFileSync } from 'child_process'
-import { basename, join } from 'path'
-import { ancestorPids, busyFiles, createTyping, markerFiles, readBusyAt, readTurnEnd, REFRESH_MS, subagentFiles } from './typing.ts'
+import { basename, join, extname, resolve } from 'path'
+import { ancestorPids, answerFiles, busyFiles, createTyping, markerFiles, readBusyAt, readTurnEnd, REFRESH_MS, subagentFiles } from './typing.ts'
 import { fetchPhoto, inboxId, STT_KINDS, sttConfig, transcribeTelegramFile, type FileWork } from './stt.ts'
 import { createArrivals, PERMISSION_NOT_REPLAYED, type DoneSeed, type ReplayEntry, type ResultLine, type ResultSeed } from './arrivals.ts'
 import { AGENT_TICK_MS, agentEventFile, CHAT_GAP_MS, CLOSING_EDIT_MS, createAgentStream, createEventReader } from './agents.ts'
 import { createPanelStore } from './panels.ts'
-import { createCopy, logCall, logWords, readWords, setupLog, type Copy, type CopyLine } from './log.ts'
+import { CONFLICT, createCopy, logCall, logWords, POLLING_ERROR, readWords, setupLog, SHUTTING_DOWN, type Copy, type CopyLine } from './log.ts'
 import { editRichParsed, formatOf, formatSchema, paragraphsText, plainFallback, RICH_INSTRUCTIONS, RICH_PART_BYTES, richEditParse, richEnabled, sendRich, type RawApi } from './rich.ts'
 import { metaText, replyMeta } from './reply.ts'
 import { messageKind, readRich, richFileMeta, richOf, safeName } from './received.ts'
 import { heartbeatTransformer } from './heartbeat.ts'
 import { deadlineTransformer, pollFetch } from './deadline.ts'
 import { createHolds, floodTransformer } from './flood.ts'
-import { inStall, outcomeOf, outcomeText, SendOutcome, stopped, UNKNOWN_EDIT } from './outcome.ts'
+import { inStall, outcomeOf, outcomeText, photoRefused, SendOutcome, stopped, UNKNOWN_EDIT } from './outcome.ts'
 import { createStall, type Entry as StallEntry } from './stall.ts'
 import { batchGap, createBatcher } from './batch.ts'
+import { createTexts } from './inbound-text.ts'
 import { createTextMemory, editEvent } from './edit.ts'
 import { opening, reactionEvent } from './reaction.ts'
 import { channelMode, UPDATE_KINDS } from './polling.ts'
 import { alertConfig, createIdleAlarm, idleText, NO_OWNER, RECOVERED_TEXT, stuckText } from './alerts.ts'
 import { channelState, filesArgument, filesLine, readTextFiles, stateRefusal, textArgument, TEXT_FILES_MAX, type FileText } from './textfiles.ts'
-import { asPhoto, fileWords } from './photo.ts'
-import { BOT_CAPTION_MAX, botReply, captionLength, CHAT_ID, chunk, createBotLookup, createConfirm, createPeers, listed, noticeChat, plainObject, sendStyle, telegramTrim } from './bots.ts'
-import { cleanFiles, createFailureWatch, failureFiles, HOLD_MS } from './failures.ts'
+import { asPhoto, fileWords, PHOTO_EXTS, PHOTO_MAX_BYTES } from './photo.ts'
+import { allowlisted, asText, BOT_CAPTION_MAX, botReply, captionLength, CHAT_ID, chunk, createBotLookup, createConfirm, createPeers, groupMoved, listed, notAllowlisted, noticeChat, notNumeric, sendStyle, telegramTrim } from './bots.ts'
+import { cleanFiles, createFailureWatch, failureFiles, HOLD_MS, readClean } from './failures.ts'
 import { askOwner, NO_ASKS, ownerAnswers } from './asks.ts'
 import { createOwnerWords, disarm, DUE_TOOL, originMeta, OWNER_WORDS_INSTRUCTIONS, ownMessage, turnRecords } from './owner-words.ts'
 import { createPermitReader, permitDetail, permitFile, permitText, type PermitEvent } from './permit.ts'
@@ -89,6 +90,10 @@ if (!TOKEN) {
 // Made before the next line, so every line from here on lands in the log.
 mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 })
 const INBOX_DIR = join(STATE_DIR, 'inbox')
+// Each message's words as a file its tag names as text_path, in a resolved
+// folder, since the state folder can be given as a relative path. See
+// inbound-text.ts.
+const messageTexts = createTexts(resolve(INBOX_DIR, 'texts'))
 const PID_FILE = join(STATE_DIR, 'bot.pid')
 // Rewritten after every completed getUpdates; see heartbeat.ts.
 const HEARTBEAT_FILE = join(STATE_DIR, 'poll-heartbeat.json')
@@ -246,6 +251,14 @@ const ancestors = ancestorPids()
 const turnEndFiles = markerFiles(STATE_DIR, process.env.CLAUDE_CODE_SESSION_ID, ancestors)
 const busyMarkers = busyFiles(STATE_DIR, ancestors)
 const subagentMarkers = subagentFiles(STATE_DIR, ancestors)
+// The newest sign that Claude's model answered, for the stuck and idle
+// alerts' back to normal: the first tool call of a model answer
+// (hooks/answer.ts), or a turn that ended without an error (its clean record,
+// read here in every server, since the failure watch runs only in the one that
+// polls).
+const answerMarkers = answerFiles(STATE_DIR, ancestors)
+const cleanRecords = cleanFiles(STATE_DIR, process.env.CLAUDE_CODE_SESSION_ID, ancestors)
+const answeredAt = () => Math.max(readTurnEnd(answerMarkers), readClean(cleanRecords)?.t ?? 0)
 // The private chat that last wrote: typing for turns it did not start, and subagents.
 let lastChat: string | undefined
 // The stuck notice, the idle backstop and their recovery. See alerts.ts.
@@ -275,6 +288,7 @@ const peers = createPeers(createBotLookup({
     return { allowFrom, botUsernames }
   },
   log: line => process.stderr.write(`telegram channel: ${line}\n`),
+  pinned: STATIC,
 }), confirmUsername)
 // A notice of the plugin's own goes to the chat, or to the owner chat when
 // the chat is another bot's.
@@ -304,6 +318,7 @@ const typing = createTyping({
   busyAt: () => readBusyAt(busyMarkers),
   chat: () => lastChat,
   subagentAt: () => readBusyAt(subagentMarkers),
+  answeredAt,
   capMs: ALERTS.capMs,
   onCap: chat_id => { const to = notice(chat_id); if (to) stuck.add(to) },
   onRecover: chat_id => { const to = notice(chat_id); if (to) recovered.add(to) },
@@ -312,6 +327,7 @@ const typing = createTyping({
 // instance belongs to a probe or a session that is not the channel.
 const idle = POLLING && OWNER ? createIdleAlarm({
   activityAt: () => Math.max(readBusyAt(busyMarkers), readBusyAt(subagentMarkers), readTurnEnd(turnEndFiles)),
+  answeredAt,
   idleMs: ALERTS.idleMs,
   onIdle: () => alert(OWNER, idleText(ALERTS.idleMs)),
   onRecover: () => recovered.add(OWNER),
@@ -348,13 +364,15 @@ setInterval(() => {
   void failures?.tick()
   // A chat whose turn failed hears of the failure, and back to normal once
   // turns end without an error, instead of "Claude is active again". So the
-  // recovery waits, a minute at most, while a failure record is unfinished.
+  // recovery waits, a minute at most, while a failure record is unfinished,
+  // and a run of failures stands in for every chat it told while it is open
+  // or still sending its back to normal (carried() in failures.ts).
   if (recovered.size && failures?.unfinished()) {
     heldSince ||= Date.now()
     if (Date.now() - heldSince < HOLD_MS) return
   }
   heldSince = 0
-  for (const chat_id of failures?.told() ?? []) recovered.delete(chat_id)
+  for (const chat_id of failures?.carried() ?? []) recovered.delete(chat_id)
   for (const chat_id of recovered) alert(chat_id, RECOVERED_TEXT)
   recovered.clear()
 }, REFRESH_MS).unref()
@@ -571,14 +589,18 @@ function loadAccess(): Access {
 // would deliver from. Telegram DM chat_id == user_id, so allowFrom covers DMs.
 // A chat id is numeric, so a username gets past nothing; groups count only as
 // an object's own keys.
-function assertAllowedChat(chat_id: string): void {
-  if (!CHAT_ID.test(String(chat_id))) {
-    throw new Error(`chat ${chat_id} is not allowlisted: chat ids are numeric, and only the owner adds another bot, in the terminal, with /telegram:access bot <id> @username`)
-  }
+// The chat_id is read as the tool received it, so the reply past the gate
+// keeps it as given. A refusal names the access command that fixes it, from
+// what the peer cache holds for the chat, which asks Telegram nothing. See
+// bots.ts.
+function assertAllowedChat(chat_id: unknown): void {
+  if (!CHAT_ID.test(String(chat_id))) throw new Error(notNumeric(chat_id, STATIC))
   const access = loadAccess()
-  if (listed(access.allowFrom, chat_id)) return
-  if (plainObject(access.groups) && Object.hasOwn(access.groups, chat_id)) return
-  throw new Error(`chat ${chat_id} is not allowlisted: only the owner allowlists a chat, in the terminal, with /telegram:access`)
+  if (allowlisted(access, chat_id)) return
+  const id = String(chat_id)
+  // An allowlisted id that did not come as text, such as a JSON number.
+  if (typeof chat_id !== 'string' && allowlisted(access, id)) throw new Error(asText(id))
+  throw new Error(notAllowlisted(id, STATIC, peers.kept(id)))
 }
 
 function saveAccess(a: Access): void {
@@ -815,7 +837,7 @@ const mcp = new Server(
     instructions: [
       'The sender reads Telegram, not this session. Anything you want them to see must go through the reply tool — your transcript output never reaches their chat.',
       '',
-      'A message already written to a Markdown file goes by the text_files argument of reply and edit_message, never typed again.',
+      'A message already written to a Markdown file goes by the text_files argument of reply and edit_message, never typed again. With text_path, that file holds the content exactly, so it needs no Read: copy it or pass it in text_files, never type it again.',
       '',
       'Messages from Telegram arrive as <channel source="plugin:telegram:telegram" chat_id="..." message_id="..." user="..." ts="...">. If the tag has an image_path attribute, Read that file — it is a photo the sender attached; a burst arrives as one message, all photos in image_paths, all ids in message_ids. If the tag has attachment_file_id, call download_attachment with that file_id, then Read the returned path. With edited="true", the sender edited message message_id: the content is its new text or caption, replacing the old. With reaction="…", the sender reacted with that emoji to message message_id: a reaction, not typed text. With button="…", the sender pressed that button under message message_id: a press, not typed text. Reply with the reply tool — pass chat_id back. Pass reply_to (a message_id) only to answer an earlier message; omit it for the latest.',
       '',
@@ -920,7 +942,7 @@ const toolList = (state: string) => ({
           files: {
             type: 'array',
             items: { type: 'string' },
-            description: `Absolute file paths to attach, after the text, or alone when the reply leaves out both text and text_files, the buttons then on the last file. Images send as photos (inline preview); other types as documents. To a bot, every file goes as a document, before the text. Max 50MB each. ${state}`,
+            description: `Absolute file paths to attach, after the text, or alone when the reply leaves out both text and text_files, the buttons then on the last file. Images (.jpg, .jpeg, .png, .gif, .webp) send as photos (inline preview); one over 10 MB, or one Telegram refuses as a photo, such as one whose width and height pass 10000 in total or whose width and height ratio passes 20, goes as a document in its place, and the answer names it. Other types go as documents. To a bot, every file goes as a document, before the text. Max 50MB each. ${state}`,
           },
           format: formatSchema(RICH),
           buttons: {
@@ -1011,6 +1033,8 @@ function assertPressesReachHere(): void {
   if (conflicted) throw new Error('buttons are refused here: a poll of this server ended in a conflict (409) with no poll completed since, so a press would reach whichever process polls')
 }
 const BOT_BUTTONS = "buttons are refused in a bot's chat: a bot cannot press one"
+// The tools whose refusal for a group Telegram moved names its new id.
+const MOVED_TOOLS = new Set(['reply', 'react', 'edit_message'])
 
 // A Telegram call that replaces, removes or swaps a keyboard, made under the
 // lock: it gives up after 10 seconds, and then may still land.
@@ -1324,13 +1348,19 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
 
         assertAllowedChat(chat_id)
 
-        for (const f of files) {
+        // Each file's size, read before anything is sent: one over 50MB is
+        // refused, and so is an empty one, which Telegram refuses however it
+        // is sent ("File must be non-empty" in TDLib), so no text goes alone
+        // before it. An image over PHOTO_MAX_BYTES goes as a document (below).
+        const sizes = files.map(f => {
           assertSendable(f)
           const st = statSync(f)
           if (st.size > MAX_ATTACHMENT_BYTES) {
             throw new Error(`file too large: ${f} (${(st.size / 1024 / 1024).toFixed(1)}MB, max 50MB)`)
           }
-        }
+          if (st.size === 0) throw new Error(`file is empty: ${f}`)
+          return st.size
+        })
         // The text read from files, before anything is looked up, reserved or
         // sent. See textfiles.ts.
         const read = from === 'text_files' ? await readTextFiles(args.text_files as string[], STATE_DIR, 'nothing was sent') : undefined
@@ -1346,9 +1376,12 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // Each file's choice, a photo or a document, made once before any
         // send, with the name its message takes: the send, the memory of sent
         // words and the stall's record all read this list. To another bot
-        // every file goes as a document. See photo.ts.
-        const fileEntries = files.map(path => {
-          const photo = !toBot && asPhoto(path)
+        // every file goes as a document, and to a person so does an image
+        // over PHOTO_MAX_BYTES, by the size read above; a photo Telegram
+        // refuses has its entry turned into a document's before that
+        // document goes (below). See photo.ts.
+        const fileEntries = files.map((path, i) => {
+          const photo = !toBot && asPhoto(path, sizes[i]!)
           return { path, photo, words: fileWords(path, photo) }
         })
         if (read) copy = keepCopy('reply', chat_id, began, read)
@@ -1484,12 +1517,20 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // keeps its reservation: the message may still arrive with it, and a
         // press on it then counts.
         const parts = () => (rich ? rich.total : chunks.length) + files.length
+        // Each image that went as a document in a photo's place, as its
+        // message id, its name and why, which the answer names after what
+        // each message holds, a stop's included.
+        const asDocuments: string[] = []
+        const documentsNote = () => asDocuments.length ? `; went as a document, not a photo: ${asDocuments.join(', ')}` : ''
         let kept = false
-        const stop = (err: unknown, part: number, carrying: boolean, otherwise: () => Error): Error => {
+        // photo: Telegram's words for the photo it refused with a 400 before
+        // the document whose send failed, which the cause names first.
+        const stop = (err: unknown, part: number, carrying: boolean, otherwise: () => Error, photo?: string): Error => {
           const outcome = outcomeOf(err)
           if (!outcome) return otherwise()
           kept = carrying && outcome.sent === 'unknown'
-          return stopped({ outcome, part, total: parts(), sent: sentIds, kept })
+          const told = photo === undefined ? outcome : { ...outcome, cause: `as a photo, Telegram answered 400: ${photo}; as a document, ${outcome.cause}` }
+          return stopped({ outcome: told, part, total: parts(), sent: sentIds, kept, note: documentsNote() })
         }
 
         try {
@@ -1542,11 +1583,22 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           }
 
           // Files go as separate messages (Telegram doesn't mix text+file in one
-          // sendMessage call). Thread under reply_to if present.
+          // sendMessage call). Thread under reply_to if present. An image goes
+          // as a photo by asPhoto (photo.ts): one over PHOTO_MAX_BYTES goes as
+          // a document from the start, and a photo Telegram refuses with a 400
+          // (photoRefused in outcome.ts) goes once more as a document, in the
+          // same part, from a fresh upload of the same path with the photo's
+          // options, so the reply goes on past it. Each such document goes
+          // with Telegram's content type detection off, so it arrives as a
+          // file, never as an animation or a sticker. A photo answered any
+          // other way stops the reply as any file does, and nothing is sent
+          // again.
           for (let k = 0; k < files.length; k++) {
             const f = files[k]!
             const entry = fileEntries[k]!
-            const input = new InputFile(f)
+            // An image over PHOTO_MAX_BYTES: a file with a photo's extension
+            // whose entry sends it as a document from the start.
+            const overBound = !entry.photo && PHOTO_EXTS.has(extname(f).toLowerCase())
             const withKeyboard = markup && k === files.length - 1
             const opts = reply_to != null && replyMode !== 'off' || withKeyboard
               ? {
@@ -1563,12 +1615,31 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
             } catch (err) {
               throw fileFailed(err)
             }
+            const asDocument = () => bot.api.sendDocument(at, new InputFile(f), { ...opts, disable_content_type_detection: true })
+            // Telegram's words for the photo it refused with a 400.
+            let refused: string | undefined
             try {
-              sent = photo ? await bot.api.sendPhoto(at, input, opts) : await bot.api.sendDocument(at, input, opts)
+              if (photo) {
+                try {
+                  sent = await bot.api.sendPhoto(at, new InputFile(f), opts)
+                } catch (err) {
+                  refused = photoRefused(err)
+                  if (refused === undefined) throw err
+                  // The file now goes as a document, and its entry says so
+                  // before the send: the memory of sent words reads it, and
+                  // so does the stall's record, which reads the entries when
+                  // it takes a send of unknown fate.
+                  entry.photo = false
+                  entry.words = fileWords(f, false)
+                  sent = await asDocument()
+                }
+              } else sent = overBound ? await asDocument() : await bot.api.sendDocument(at, new InputFile(f), opts)
             } catch (err) {
-              throw stop(err, parts() - files.length + k + 1, !!withKeyboard, () => fileFailed(err))
+              throw stop(err, parts() - files.length + k + 1, !!withKeyboard, () => fileFailed(err), refused)
             }
             sentTo(sent, entry.words, fileHolds(sent))
+            if (refused !== undefined) asDocuments.push(`${sent.message_id} ${basename(f)} (as a photo, Telegram answered 400: ${refused})`)
+            else if (overBound) asDocuments.push(`${sent.message_id} ${basename(f)} (${sizes[k]} bytes, over the ${PHOTO_MAX_BYTES} Telegram takes as a photo)`)
             if (withKeyboard) carrier = sent.message_id
           }
         } catch (err) {
@@ -1582,7 +1653,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           await joinKeyboard(chat_id, keyboard, carrier, sentIds, files.length === 0 && sentIds.length === 1 ? text : undefined)
         }
 
-        const result = sentText() + (carrier !== undefined ? `; buttons on message ${carrier}` : '') + holdsText() + copyNote()
+        const result = sentText() + (carrier !== undefined ? `; buttons on message ${carrier}` : '') + holdsText() + documentsNote() + copyNote()
         return { content: [{ type: 'text', text: result }] }
       }
       case 'react': {
@@ -1712,8 +1783,18 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
       }
       return { content: [{ type: 'text', text: msg + copyNote() }] }
     }
+    // A send, an edit or a reaction to a group Telegram moved names the new
+    // id and the access command that allowlists it, after the whole stop
+    // text. The outcome is the one the refused call gave: a reply's or an
+    // edit's own, or a reaction's, which has no wrapper. See groupMoved in
+    // bots.ts.
+    const name = req.params.name
+    const outcome = err instanceof SendOutcome ? err.outcome : name === 'react' ? outcomeOf(err) : undefined
+    const moved = MOVED_TOOLS.has(name) && outcome?.sent === 'no' && outcome.moved !== undefined
+      ? `; ${groupMoved(String(args.chat_id), outcome.moved, loadAccess(), STATIC)}`
+      : ''
     return {
-      content: [{ type: 'text', text: `${req.params.name} failed: ${msg}${copyNote()}` }],
+      content: [{ type: 'text', text: `${name} failed: ${msg}${moved}${copyNote()}` }],
       isError: true,
     }
   }
@@ -1761,16 +1842,23 @@ function editInTurn(chat_id: number | undefined, message_id: number | undefined,
 // Its content carries the copy's tag name and the channel tag's as lookalikes,
 // so no sender's text can imitate a message of the owner's; an item of the
 // owner's own words is kept for its copy once handed. See owner-words.ts.
+// An item holding words also gets that content as a file, written before the
+// notification and named on its tag alone as text_path; the item's own meta
+// stays as it was. See inbound-text.ts.
 const batcher = createBatcher({
-  deliver: item => mcp.notification({
-    method: 'notifications/claude/channel',
-    params: { content: disarm(item.content), meta: item.meta },
-  }).then(() => {
-    for (const seed of item.done ?? []) arrivals.done(seed)
-    ownerWords?.handed(item)
-  }, err => {
-    process.stderr.write(`telegram channel: failed to deliver inbound to Claude: ${err}\n`)
-  }),
+  deliver: item => {
+    const content = disarm(item.content)
+    const meta = item.words ? { ...item.meta, ...messageTexts.keep(content) } : item.meta
+    return mcp.notification({
+      method: 'notifications/claude/channel',
+      params: { content, meta },
+    }).then(() => {
+      for (const seed of item.done ?? []) arrivals.done(seed)
+      ownerWords?.handed(item)
+    }, err => {
+      process.stderr.write(`telegram channel: failed to deliver inbound to Claude: ${err}\n`)
+    })
+  },
 })
 
 // A permission verdict, tapped or typed, goes to Claude Code at once, at
@@ -1806,7 +1894,7 @@ function shutdown(): void {
   // Telegram, which keeps it for the next poller.
   if (POLLING && bot.isRunning()) void bot.stop().catch(() => {})
   stall?.stop()
-  process.stderr.write('telegram channel: shutting down\n')
+  process.stderr.write(`telegram channel: ${SHUTTING_DOWN}\n`)
   if (POLLING) {
     try {
       if (parseInt(readFileSync(PID_FILE, 'utf8'), 10) === process.pid) rmSync(PID_FILE)
@@ -2541,6 +2629,10 @@ async function handleInbound(
     // note's transcript, built here, with its caption and [transcript] mark;
     // never an audio file's or a video note's transcript, nor a placeholder.
     const ownWords = !mine ? undefined : speech && attachment?.kind === 'voice' ? content : own?.trim() ? own : undefined
+    // Words someone wrote or spoke: the text, caption or rich reading its
+    // caller passed, or a transcript, never a placeholder alone. See
+    // inbound-text.ts.
+    const words = Boolean(own?.trim() || speech)
 
     // image_path goes in meta only — an in-content "[image attached — read: PATH]"
     // annotation is forgeable by any allowlisted sender typing that string.
@@ -2548,6 +2640,7 @@ async function handleInbound(
       content,
       ...(ownWords !== undefined ? { ownWords } : {}),
       ...(join !== undefined ? { join } : {}),
+      ...(words ? { words } : {}),
       meta: {
         chat_id,
         ...(msgId != null ? { message_id: String(msgId) } : {}),
@@ -2679,8 +2772,8 @@ if (POLLING) pollLoop = (async () => {
       attempt = polled ? 1 : attempt + 1
       const delay = Math.min(1000 * attempt, 15000)
       const detail = is409
-        ? `409 Conflict${attempt === 1 ? ' — another instance is polling (zombie session, or a second Claude Code running?)' : ''}`
-        : `polling error: ${err}`
+        ? `${CONFLICT}${attempt === 1 ? ' — another instance is polling (zombie session, or a second Claude Code running?)' : ''}`
+        : `${POLLING_ERROR}${err}`
       process.stderr.write(`telegram channel: ${detail}, retrying in ${delay / 1000}s\n`)
       await new Promise(r => setTimeout(r, delay))
       // A shutdown during the wait starts no further poll.

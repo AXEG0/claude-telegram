@@ -120,6 +120,58 @@ export function eventText(entries: Entry[], since: number, until: number): strin
 // An entry as the server log's lines carry it.
 const logged = (e: Entry) => ({ ...e, began: iso(e.began), ended: iso(e.ended), line: entryText(e) })
 
+// The opening words of the record's three server log lines, which
+// timeline.ts reads them by.
+export const STALL_OPENED = 'stall opened'
+export const STALL_CLOSED = 'stall closed'
+export const STALL_NOT_HANDED = 'stall event not handed to Claude'
+export type StallKind = 'opened' | 'closed' | 'not handed'
+const STALL_HEADS: Record<StallKind, string> = { opened: STALL_OPENED, closed: STALL_CLOSED, 'not handed': STALL_NOT_HANDED }
+
+// One of the record's server log lines: its opening words, the error a
+// not-handed line names, and the object, as JSON.
+export function stallLine(kind: StallKind, object: object, error?: string): string {
+  return `${STALL_HEADS[kind]}${kind === 'not handed' ? ` (${error ?? ''})` : ''}: ${JSON.stringify(object)}`
+}
+
+// What a reader takes from such a line: its kind, the record's since and
+// until, the write that closed it and whether it was the probe, and of the
+// opening entry, or of each entry, its chat and the bot it went to, with
+// their count. Never an entry's words. The object is read from the first
+// `{` from which the rest of the line parses whole, since a not-handed line's
+// error comes before it and an entry's words inside it, and either can hold
+// `): {`. Undefined for any other line.
+export type StallRead = {
+  kind: StallKind; since?: string; until?: string; closed_by?: string; probe?: boolean
+  entries: { chat?: string; bot?: string }[]
+}
+export function readStallLine(text: string): StallRead | undefined {
+  const kind = (Object.keys(STALL_HEADS) as StallKind[]).find(k => text.startsWith(`${STALL_HEADS[k]}${k === 'not handed' ? ' (' : ': '}`))
+  if (kind === undefined) return undefined
+  let obj: Record<string, unknown> | undefined
+  for (let i = text.indexOf('{'); i !== -1; i = text.indexOf('{', i + 1)) {
+    try {
+      const v = JSON.parse(text.slice(i))
+      if (v && typeof v === 'object' && !Array.isArray(v)) { obj = v; break }
+    } catch {}
+  }
+  if (obj === undefined) return undefined
+  const text_ = (v: unknown) => (typeof v === 'string' ? v : undefined)
+  const pick = (e: unknown) => {
+    const o = (e && typeof e === 'object' ? e : {}) as Record<string, unknown>
+    return { ...(text_(o.chat) !== undefined ? { chat: text_(o.chat) } : {}), ...(text_(o.bot) !== undefined ? { bot: text_(o.bot) } : {}) }
+  }
+  const entries = kind === 'opened' ? (obj.by === undefined ? [] : [pick(obj.by)]) : Array.isArray(obj.entries) ? obj.entries.map(pick) : []
+  return {
+    kind,
+    ...(text_(obj.since) !== undefined ? { since: text_(obj.since) } : {}),
+    ...(text_(obj.until) !== undefined ? { until: text_(obj.until) } : {}),
+    ...(text_(obj.closed_by) !== undefined ? { closed_by: text_(obj.closed_by) } : {}),
+    ...(typeof obj.probe === 'boolean' ? { probe: obj.probe } : {}),
+    entries,
+  }
+}
+
 export type Stall = {
   // A reply or edit whose outcome is unknown: opens the record, or joins it.
   // Returns the record's since, the earliest start among its entries.
@@ -183,8 +235,8 @@ export function createStall(opts: {
     try { handed = Promise.resolve(opts.notify(eventText(r.entries, r.since, at), meta)) } catch (err) { handed = Promise.reject(err) }
     const line = { since: meta.since, until: meta.until, closed_by: s.call, probe, entries: r.entries.map(logged) }
     void handed.then(
-      () => opts.log(`stall closed: ${JSON.stringify(line)}`),
-      err => opts.log(`stall event not handed to Claude (${err instanceof Error ? err.message : String(err)}): ${JSON.stringify(line)}`),
+      () => opts.log(stallLine('closed', line)),
+      err => opts.log(stallLine('not handed', line, err instanceof Error ? err.message : String(err))),
     )
   }
 
@@ -192,7 +244,7 @@ export function createStall(opts: {
     unknown(entry) {
       if (record === undefined) {
         record = { entries: [entry], since: entry.began, last: entry.ended }
-        opts.log(`stall opened: ${JSON.stringify({ since: iso(entry.began), by: logged(entry) })}`)
+        opts.log(stallLine('opened', { since: iso(entry.began), by: logged(entry) }))
       } else {
         record.entries.push(entry)
         record.since = Math.min(record.since, entry.began)

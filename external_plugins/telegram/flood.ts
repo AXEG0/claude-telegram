@@ -114,6 +114,14 @@ export function errorName(err: unknown): string {
   return part === undefined ? outer : `${outer}/${part}`
 }
 
+// The codes of a request that never left: Bun names a refused connection
+// ConnectionRefused up to 1.3 (a name not found too) and ECONNREFUSED from
+// 1.4, where a name not found is ENOTFOUND, or EAI_AGAIN while the lookup
+// itself fails. outcome.ts reads a reply's verdict by this rule, and
+// timeline.ts a call line's error by it, so the two read it from one place.
+const NEVER_LEFT = new Set(['ConnectionRefused', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'])
+export const neverLeft = (code: string | undefined): boolean => NEVER_LEFT.has(code ?? '')
+
 // The line for one call: an answer Telegram gave, or what the call threw.
 // Each field is written only in its shape; a value out of shape is left out.
 export function callLine(method: string, payload: unknown, ms: number, outcome: { res: Answer } | { err: unknown }): CallLine {
