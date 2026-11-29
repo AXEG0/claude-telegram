@@ -36,7 +36,7 @@ through it.
 | 📝 **Rich messages** | Headings, tables, task lists, code and collapsible sections render natively in Telegram. A format the plugin does not take, such as `markdown`, is refused with an error naming the formats, and nothing is sent. |
 | 🎙️ **Voice messages** | Voice notes, audio and video notes reach Claude as text, transcribed by OpenAI. A slow download or transcription holds up no other chat, reaction or press, your own messages keep their order, and a note that cannot be transcribed arrives with the reason. A message a crash or a restart cut off reaches the next session. A note's words are kept on disk the moment it is transcribed, so they outlast a session that hangs or restarts before reading them, and a note transcribed before a crash or a restart cut it off is not transcribed again. |
 | 📦 **Bursts as one message** | Quick texts, a long paste Telegram split, and photos or documents with the text sent beside them arrive together, so Claude answers once. |
-| ↩️ **Reply context** | Claude sees the message you replied to and the part you quoted. |
+| ↩️ **Reply context** | Claude sees the message you replied to and the part you quoted, from a rich reply too. |
 | ✏️ **Edits** | Edit a message you sent, and Claude gets its new text as an edit of that message. |
 | 👍 **Reactions** | React to a message the bot sent, and Claude gets the emoji at once as your reaction to that message, with its opening words. |
 | 🔘 **Answer buttons** | Claude puts buttons under a question, such as Yes and No; your press reaches Claude once, as your choice on that message, and the buttons then show what you picked. |
