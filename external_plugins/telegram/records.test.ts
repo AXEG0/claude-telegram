@@ -9,6 +9,7 @@ import { join } from 'path'
 import { arrivalEntries, createArrivals, parseArrivals } from './arrivals.ts'
 import { appender } from './log.ts'
 import { fileId, readArrivals, readLogs, type CallLine, type LogLine, type RecordsIo } from './records.ts'
+import { readLines } from './calls.ts'
 import { timeline } from './timeline.ts'
 
 const S = 1000
@@ -37,7 +38,7 @@ function readAll(dir: string, o: { io?: Partial<RecordsIo>; chunk?: number } = {
 }
 
 describe('the files', () => {
-  test('E1: two servers with their .1, the record of arrivals with its copy; a saved copy of words unread; a folder at a call file listed as unreadable; counts, times, versions; nothing on stderr', () => {
+  test('E1: two servers with their .1, the record of arrivals with its copy; a saved copy of words unread; a folder at a call file listed as unreadable; counts, times, versions; nothing on stderr; calls.ts lists the call files alone', () => {
     const dir = folder()
     put(dir, 'calls-1.jsonl.1', [call(1, D), call(1, D + S)])
     put(dir, 'calls-1.jsonl', [call(1, D + 2 * S)])
@@ -74,6 +75,8 @@ describe('the files', () => {
       ['server-2.jsonl.1', 1, at(D + 3 * S), at(D + 3 * S), 'v2', undefined],
     ])
     expect(r.lines.some(l => l.startsWith('text-'))).toBe(false)
+    // calls.ts reads the call record alone, never the server logs beside it.
+    expect(readLines(dir).files.map(f => f.name)).toEqual(['calls-0.jsonl', 'calls-1.jsonl', 'calls-1.jsonl.1', 'calls-2.jsonl', 'calls-2.jsonl.1'])
     expect(a.files.map(f => [f.name, f.lines, f.skipped])).toEqual([['arrivals.jsonl.1', 3, 0], ['arrivals.jsonl', 2, 1]])
     // The carried start line of update 2 is read once.
     expect(a.lines.map(l => `${l.line} ${l.update_id}`)).toEqual(['start 1', 'done 1', 'start 2', 'done 2'])
