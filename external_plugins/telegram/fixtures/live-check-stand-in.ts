@@ -19,7 +19,7 @@ process.env.TELEGRAM_TEST_BRIDGE = JSON.stringify({ dir: bridgeDir, username: PE
 try {
   await import('./telegram-preload.ts')
   const { Bot } = await import('grammy')
-  const { runCases } = await import('../live-check.ts')
+  const { animationSeen, runCases } = await import('../live-check.ts')
   type Seen = import('../live-check.ts').Seen
   const bot = new Bot('test-bot-token')
   const bridged = new Map<string, Seen>()
@@ -39,7 +39,7 @@ try {
       if (!c.method.startsWith('send') || 'refused' in seen) return
       bridged.set(c.name, c.method === 'sendMessage' ? { text: messages[0]?.text ?? null }
         : c.method === 'sendMediaGroup' ? { captions: messages.map(m => m.caption ?? null) }
-        : c.method === 'sendAnimation' ? { animation: messages[0]?.animation !== undefined }
+        : c.method === 'sendAnimation' ? animationSeen(messages[0])
         : { caption: messages[0]?.caption ?? null })
     },
   })

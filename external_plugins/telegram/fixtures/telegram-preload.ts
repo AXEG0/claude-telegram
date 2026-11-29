@@ -10,15 +10,39 @@ import { SENDS } from './sends.ts'
 // A file upload goes as a multipart stream; its fields are logged as text and
 // each file as its name.
 async function payloadOf(options?: RequestInit): Promise<Record<string, unknown>> {
-  return attached(await fieldsOf(options))
+  const stills = new Set<string>()
+  return attached(await fieldsOf(options, stills), stills)
 }
-async function fieldsOf(options?: RequestInit): Promise<Record<string, unknown>> {
+async function fieldsOf(options: RequestInit | undefined, stills: Set<string>): Promise<Record<string, unknown>> {
   const body = options?.body
   if (body == null) return {}
   if (typeof body === 'string') return JSON.parse(body)
   const chunks: Buffer[] = []
   for await (const chunk of body as unknown as AsyncIterable<Uint8Array>) chunks.push(Buffer.from(chunk))
-  return multipartFields(Buffer.concat(chunks), new Headers(options!.headers).get('content-type') ?? '')
+  return multipartFields(Buffer.concat(chunks), new Headers(options!.headers).get('content-type') ?? '', stills)
+}
+// The fields of each payload whose file is a GIF of one picture, kept beside
+// the payload rather than in it, so the log, and a rule's `has`, still read
+// that file as `file:<name>` alone.
+const stillGifs = new WeakMap<object, Set<string>>()
+// The number of pictures (image blocks) in a GIF, or none for bytes that are
+// not a whole GIF, as a decoder walks it: the header, the screen and its
+// colour table, then each extension and each image, its own colour table and
+// its data in sub-blocks, to the trailer.
+function gifPictures(g: Buffer): number | undefined {
+  const table = (packed: number) => packed & 0x80 ? 3 * 2 ** ((packed & 7) + 1) : 0
+  if (g.length < 13 || !/^GIF8[79]a$/.test(g.subarray(0, 6).toString('latin1'))) return undefined
+  let at = 13 + table(g[10]!)
+  const subBlocks = () => { while (at < g.length && g[at] !== 0) at += g[at]! + 1; at++ }
+  let pictures = 0
+  while (at < g.length) {
+    const kind = g[at]
+    if (kind === 0x3b) return pictures
+    if (kind === 0x21) { at += 2; subBlocks() }
+    else if (kind === 0x2c && at + 10 <= g.length) { pictures++; at += 10 + table(g[at + 9]!) + 1; subBlocks() }
+    else return undefined
+  }
+  return undefined
 }
 // The fields of a multipart body as grammY writes it (payloadToMultipartItr in
 // its payload.js): each part opens with `--<boundary>` and a line break, its
@@ -31,7 +55,8 @@ async function fieldsOf(options?: RequestInit): Promise<Record<string, unknown>>
 // '\ufeffx' whole (the live check's caption-ufeff-start, 2026-11-26), which
 // Response.formData() read as 'x'.
 const FIELD_TEXT = new TextDecoder('utf-8', { ignoreBOM: true })
-function multipartFields(body: Buffer, type: string): Record<string, unknown> {
+// A file part whose bytes are a GIF of one picture is named in `stills`.
+function multipartFields(body: Buffer, type: string, stills: Set<string>): Record<string, unknown> {
   const boundary = /;\s*boundary=("?)([^";]+)\1/.exec(type)?.[2]
   if (!boundary) throw new Error(`the test fixture finds no boundary in the content type ${JSON.stringify(type)}`)
   const delimiter = Buffer.from(`\r\n--${boundary}`)
@@ -50,14 +75,16 @@ function multipartFields(body: Buffer, type: string): Record<string, unknown> {
     if (name === undefined) throw new Error(`the test fixture finds no field name in a multipart part: ${JSON.stringify(head)}`)
     const file = /;filename=([^\r\n]*)/.exec(head)
     out[name] = file ? `file:${file[1]}` : FIELD_TEXT.decode(part.subarray(split + 4))
+    if (file && gifPictures(part.subarray(split + 4)) === 1) stills.add(name)
     at = next
   }
   return out
 }
 // grammY sends each file as a part of its own, named in the field that
 // carries it as attach://<part>, an album's media included. The log shows the
-// file in that field, and no part of its own.
-function attached(form: Record<string, unknown>): Record<string, unknown> {
+// file in that field, and no part of its own. A field whose file is a GIF of
+// one picture is kept in stillGifs.
+function attached(form: Record<string, unknown>, stills: Set<string>): Record<string, unknown> {
   const parts = new Set<string>()
   const file = (v: unknown) => {
     if (typeof v !== 'string' || !v.startsWith('attach://')) return v
@@ -66,7 +93,12 @@ function attached(form: Record<string, unknown>): Record<string, unknown> {
     return form[part]
   }
   const out: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(form)) out[key] = file(value)
+  const still = new Set<string>()
+  for (const [key, value] of Object.entries(form)) {
+    out[key] = file(value)
+    if (typeof value === 'string' && value.startsWith('attach://') && stills.has(value.slice('attach://'.length))) still.add(key)
+  }
+  if (still.size) stillGifs.set(out, still)
   if (typeof form.media === 'string') {
     const media = JSON.parse(form.media) as Record<string, unknown> | Record<string, unknown>[]
     out.media = Array.isArray(media) ? media.map(m => ({ ...m, media: file(m.media) })) : { ...media, media: file(media.media) }
@@ -465,7 +497,9 @@ function entityOf(piece: string): string | Record<string, string> {
 // file and the caption Telegram kept, none when it is empty as a caption. A
 // rich message's answer carries its rich_message (richAnswer). An animation's
 // answer holds both animation and document, as Telegram's does ("when this
-// field is set, the document field will also be set", Message in the Bot API).
+// field is set, the document field will also be set", Message in the Bot API),
+// unless it is a GIF of one picture, which Telegram keeps as a GIF document
+// (keptAsGif).
 function contentOf(method: string, sent: Record<string, unknown>, uncaptioned: boolean, rule?: Rule): Record<string, unknown> {
   if (method === 'sendMessage') return { text: textKept(String(sent.text)) }
   if (method === 'sendRichMessage') return richAnswer(sent, rule)
@@ -476,12 +510,26 @@ function contentOf(method: string, sent: Record<string, unknown>, uncaptioned: b
   return {
     ...(type === 'photo'
       ? { photo: [{ file_id: `file-of-${name}`, file_unique_id: `u-${name}`, width: 1, height: 1 }] }
+      : type === 'animation' && keptAsGif(method, sent)
+        ? { document: { ...document, mime_type: 'image/gif' } }
       : type === 'animation'
         ? { animation: { ...document, width: 1, height: 1, duration: 1 }, document }
         : { document }),
     ...(kept ? { caption: kept } : {}),
   }
 }
+// Telegram keeps some GIFs sent by sendAnimation as a GIF document, its type
+// image/gif, with no animation: a run of the live check (live-check.ts,
+// 2026-11-29) and sends beside it read that answer, and the same in the
+// update the receiving bot got, for a 64 by 64 GIF of one picture, for one of
+// two one-colour frames of a tenth of a second each, and for one whose frames
+// were all one picture, while GIFs of twenty frames over 2 s that move came
+// back as animations. What decides it on Telegram's side was not read, so the
+// rule here is held on the check's two cases alone: a GIF of one picture is
+// kept as a GIF document, and every other upload sent by sendAnimation, the
+// tests' own few bytes named demo.gif included, as an animation.
+const keptAsGif = (method: string, payload: Record<string, unknown>) =>
+  method === 'sendAnimation' && stillGifs.get(payload)?.has('animation') === true
 // What each message the process sent holds, by chat and id: its kind and its
 // fields. Telegram refuses a text edit of a file and a caption edit of a
 // text, and answers a caption edit of a file with the message and its new
@@ -507,7 +555,8 @@ const ME = { id: 123, is_bot: true, first_name: 'Test', username: 'test_bot' }
 // fake takes to that username is written to dir, at the moment it is logged,
 // as one update per message, from ME in ME's private chat. A text or caption
 // arrives as Telegram keeps it (textKept and captionKept), a file as a
-// document, a photo, or an animation with its document, named
+// document, a photo, or an animation with its document, a GIF of one picture
+// sent as an animation as a GIF document alone (keptAsGif), named
 // file-of-<its name>, an album's messages under one
 // media_group_id, and a reply target as reply_to_message. The bridge numbers
 // the messages from 1.
@@ -530,6 +579,8 @@ function bridgeSend(method: string, payload: Record<string, unknown>): void {
     return {
       ...(type === 'photo'
         ? { photo: [{ file_id: `file-of-${name}`, file_unique_id: `u${n}`, width: 1, height: 1 }] }
+        : type === 'gif'
+          ? { document: { ...document, mime_type: 'image/gif' } }
         : type === 'animation'
           ? { animation: { ...document, width: 1, height: 1, duration: 1 }, document }
           : { document }),
@@ -541,7 +592,7 @@ function bridgeSend(method: string, payload: Record<string, unknown>): void {
     method === 'sendMessage' ? [() => ({ text: textKept(String(payload.text)) })]
     : method === 'sendDocument' ? [n => file('document', payload.document, payload.caption, n)]
     : method === 'sendPhoto' ? [n => file('photo', payload.photo, payload.caption, n)]
-    : method === 'sendAnimation' ? [n => file('animation', payload.animation, payload.caption, n)]
+    : method === 'sendAnimation' ? [n => file(keptAsGif(method, payload) ? 'gif' : 'animation', payload.animation, payload.caption, n)]
     : method === 'sendMediaGroup' ? (payload.media as Record<string, unknown>[]).map(m => (n: number) => ({ ...file(m.type, m.media, m.caption, n), media_group_id: group }))
     : []
   mkdirSync(bridge.dir, { recursive: true })

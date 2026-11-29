@@ -1382,9 +1382,10 @@ Telegram part. It covers plain texts and captions, the pieces a long reply to
 another bot goes in, a text holding half of a surrogate pair, each character
 Telegram finds blank at both ends of a text, a text starting with a combining
 accent or a variation selector, a text and a caption holding U+200E then
-U+200F, and a GIF of two frames and one of a single frame, each sent as an
-animation, whose answer must hold an animation; rich messages, whose answers
-the stand-in also shapes, are not covered:
+U+200F, and two GIFs sent as animations: one of twenty frames that moves,
+whose answer must hold an animation, and one of a single frame, whose answer
+must hold a GIF document alone, as Telegram keeps a GIF of one picture;
+rich messages, whose answers the stand-in also shapes, are not covered:
 
     TELEGRAM_LIVE_CHECK_TOKEN=<bot token> bun live-check.ts --chat <chat id>
 
