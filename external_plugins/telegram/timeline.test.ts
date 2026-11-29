@@ -120,14 +120,16 @@ describe('the window', () => {
     expect(s).toContain('  longest delay: 900.0 s, update 1\n')
   })
 
-  test('T2: an arrival with no closing line takes its kind from its update, a permission answer by its perm: data and an edit', () => {
+  test('T2: an arrival with no closing line takes its kind from its update, a permission answer by its perm: data, an edit, and a reaction with its delay', () => {
     const dir = folder()
     const perm = { callback_query: { id: 'q', data: 'perm:allow:abcde', from: { id: 1, is_bot: false, first_name: 'Someone' }, message: { message_id: 30, chat: { id: 1, type: 'private' }, date: 1 } } }
     const edit = { edited_message: { message_id: 29, chat: { id: 1, type: 'private' }, date: (D - H) / 1000, edit_date: (D + 9 * M) / 1000, from: { id: 1, is_bot: false, first_name: 'Someone' }, text: 'x' } }
-    put(dir, 'arrivals.jsonl', [start(1, D + 8 * M, D + 8 * M, perm), start(2, D + 9 * M, D + 9 * M, edit)])
+    const reaction = { message_reaction: { message_id: 40, chat: { id: 1, type: 'private' }, date: (D + 10 * M) / 1000, user: { id: 1, is_bot: false, first_name: 'Someone' }, old_reaction: [], new_reaction: [] } }
+    put(dir, 'arrivals.jsonl', [start(1, D + 8 * M, D + 8 * M, perm), start(2, D + 9 * M, D + 9 * M, edit), start(3, D + 10 * M, D + 10 * M + 2 * S, reaction)])
     const rows = rowsOf(run(dir))
     expect(rows).toContain(`${at(D + 8 * M)} in   update 1 chat 1 message 30 permission: no time of its own; no closing line`)
     expect(rows).toContain(`${at(D + 9 * M)} in   update 2 chat 1 message 29 edit: sent ${tg(D + 9 * M)}, delay 0.0 s; no closing line`)
+    expect(rows).toContain(`${at(D + 10 * M + 2 * S)} in   update 3 chat 1 message 40 reaction: sent ${tg(D + 10 * M)}, delay 2.0 s; no closing line`)
   })
 })
 
