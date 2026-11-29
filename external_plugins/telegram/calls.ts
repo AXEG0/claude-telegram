@@ -5,7 +5,9 @@
 // before the block's first refusal. It reads only, writes nothing, calls
 // nothing, and prints to stdout alone, a usage error included. Node's
 // built-ins and the plugin's own modules that carry none, so it runs with no
-// install.
+// install. The files also hold words lines (see logWords in log.ts), which
+// records.ts reads past: a line with no call and a text words is neither a
+// call nor a line that does not parse.
 //
 //   bun calls.ts [--state <folder>] [--chat <id or @name>]... [--to <UTC time>] [--hours <n>]
 import { readLogs, parseTime, type CallLine, type FileInfo } from './records.ts'
@@ -27,6 +29,7 @@ const EARLIEST = -8.64e15
 // is no file. A file that cannot be read, such as a folder at its name, is
 // listed as unreadable and skipped. A line that does not parse, such as one a
 // crash cut short, is counted and skipped, and the lines after it are read.
+// A words line is read past before that count.
 export function readLines(dir: string): { lines: Line[]; files: FileInfo[]; skipped: number; lost: number } {
   const lines: Line[] = []
   const { files, skipped, lost } = readLogs(dir, { kinds: ['calls'], onCall: l => lines.push(l) })

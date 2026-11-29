@@ -233,7 +233,7 @@ can answer no prompt. The typing indicator still goes to the bot's chat.
 | `reply` | Sends to a chat, and to [another bot](#other-bots) by its `@username`, as plain text. Takes a numeric `chat_id` and `text`, or in its place `text_files`, absolute paths of UTF-8 text files whose text, joined with a blank line between files, is the message, at most one of the two, up to 256 KiB in all, each refusal naming the path and the reason, and the answer naming a saved copy of the words sent (see [Messages from files](#messages-from-files)), with `reply_to` (a message ID) for native threading and `files` (a list of absolute paths, an empty list, an empty string or `null` being none, any other shape refused with nothing sent) for attachments. A reply that passes `files` may leave out both `text` and `text_files`; its files then go alone, with no text message. Images (`.jpg`/`.jpeg`/`.png`/`.gif`/`.webp`) go as photos with an inline preview, other files as documents, up to 50MB each, after the text, if any. An image over 10 MB (10,485,760 bytes, the size the [live check](#live-check) read Telegram taking as a photo while it refused the next byte) goes as a document, Telegram's content type detection off so it arrives as a file, and so does an image Telegram refuses as a photo with a 400, such as one more than 20 times as wide as high or one a group's settings keep from photos: the same file goes once more as a document in the photo's place, with the same reply target and buttons, so the reply goes on past it. A photo Telegram answers any other way is never sent again as a document. An empty file, which Telegram refuses however it is sent, is refused before anything is sent, as a file over 50MB is. To [another bot](#other-bots), the text goes as Telegram keeps it, whatever `textChunkLimit` and `chunkMode` say, and any files go first, every one as a document, with the text as the first file's caption or after the files. `format` picks `text` or `markdownv2`, and with rich messages on also `rich`, which is then the default. Any other `format`, such as `markdown` or `null`, is refused with an error naming it and the formats, and nothing is sent. Long text goes out in several messages, none of them blank unless the whole text is blank, which goes, in any format, as one plain message Telegram refuses, or as none when the reply carries files, as a reply with files and no text at all does. Each is cut between whole characters, so an emoji or a flag stays in one message unless the split limit is shorter than it; a reply to another bot can cut one between its parts, which the receiving plugin glues back whole. `buttons` puts [answer buttons](#button-presses) under the last message sent, a text part or a file: 1 to 4 rows of 1 to 4 labels, each 1 to 40 characters and distinct across the keyboard, with single spaces between words and none of `"` `<` `>` `[` `]` `;`, a broken character (a lone surrogate), control characters, or the invisible and combining characters Telegram would change. Buttons are refused in another bot's chat, in a server that does not poll the bot, and in one whose poll ended in a conflict (409) with no poll completed since. Returns the sent message IDs, and with buttons also the message that carries them. With files, the answer also says what each message holds: text, a file, or a file with a text caption, as Telegram's answer for each file says, and names each image that went as a document, with its size or Telegram's refusal. A send Telegram refuses, with a 4xx or a 429 and the wait it asks for, or that never leaves, its connection refused or its host's name not found, says not sent; a photo Telegram refuses with a 400 goes as a document instead, as above. One Telegram answers with a 5xx, or never answers, says delivery unknown, in a result that is no error, since Telegram may still deliver it, even minutes later, and the plugin never sends it again itself. In a server that polls the bot, the result reads `delivery unknown: Telegram has left this bot's sends unanswered since <time>; do not send it again yet: once Telegram answers a write again, one event names this send and says what to do`, and once Telegram answers again, [that event](#after-telegram-leaves-sends-unanswered) names it, and Claude sends again what still matters, marked as a possible repeat. In a server that does not poll the bot, such as one under `claude -p`, the result says, as before, that Claude sends it again only if the recipient says it did not arrive. A reply of several parts that stops names the parts sent with their IDs, the part it stopped at and the parts never tried; when the part whose outcome is unknown carries the buttons, they are kept, and a press on them counts once the message arrives. |
 | `react` | Adds an emoji reaction to a message by ID, from Telegram's fixed set of reaction emoji (👍 👎 ❤ 🔥 👀 and others). |
 | `download_attachment` | Downloads an attachment by the `attachment_file_id` on its message to the inbox and returns the local path. Telegram serves bot downloads up to 20MB. |
-| `edit_message` | Edits a message the bot sent, for progress updates such as "working…" turning into the result. Takes `text` or `text_files`, which reads the new text from files as `reply` does, at most one of the two, each refusal naming the path and the reason, and the answer naming a saved copy of the words sent (see [Messages from files](#messages-from-files)), `buttons`, or both, and the same `format` as `reply`: any other is refused and nothing is edited, an edit of the buttons alone included. With `text`, the edit carries `buttons` in the same call, so a text edit without `buttons` leaves the message without buttons, a shown choice included. With `buttons` alone only the buttons change, under a file too, and an empty list removes them, which works from any server. Text on a file whose caption holds a reply's text, as the first file of a reply to another bot can, edits that caption, 1 to 1024 characters once trimmed as Telegram trims it; text on a file with no text is refused, and nothing is edited. The server knows what each message holds from the reply that sent it until the server restarts, or until a thousand newer messages have gone out through `reply`; a message it no longer knows is edited as before. An edit Telegram answers with "message is not modified" counts as done. An edit Telegram refuses says not edited, and one whose outcome is unknown says so in a result that is no error: in a server that polls the bot, `edit outcome unknown: Telegram has left this bot's sends unanswered since <time>; do not send it again yet: once Telegram answers a write again, one event names this send and says what to do`, and [that event](#after-telegram-leaves-sends-unanswered) then names it under Edits, to repeat as it stands; in a server that does not poll the bot, as before, that repeating the same edit is safe. Repeating it is safe either way: an edit that repeats the message's text, or sets no text, with the buttons the message already carries, unpressed, keeps their keyboard, so either copy carries the same buttons. An edit to other text gets a new keyboard, the same labels included, so a press made under the old text gets the closed notice. An edit stays one message, so longer text goes in a new reply, and an edit sends no notification, so a finished task gets a new reply too. |
+| `edit_message` | Edits a message the bot sent, for progress updates such as "working…" turning into the result. Takes `text` or `text_files`, which reads the new text from files as `reply` does, at most one of the two, each refusal naming the path and the reason, and the answer naming a saved copy of the words sent (see [Messages from files](#messages-from-files)), `buttons`, or both, and the same `format` as `reply`: any other is refused and nothing is edited, an edit of the buttons alone included. With `text`, the edit carries `buttons` in the same call, so a text edit without `buttons` leaves the message without buttons, a shown choice included. With `buttons` alone only the buttons change, under a file too, and an empty list removes them, which works from any server. Text on a file whose caption holds a reply's text, as the first file of a reply to another bot can, edits that caption, 1 to 1024 characters once trimmed as Telegram trims it; text on a file with no text is refused, and nothing is edited. The server knows what each message holds from the reply that sent it: from its own memory of the last thousand it sent, and past that, after a restart or for a message another session sent, from the [call record](#the-call-record) of every server on the state directory, for as long as that record keeps the reply's line; a message neither holds is edited as before. An edit Telegram answers with "message is not modified" counts as done. An edit Telegram refuses says not edited, and one whose outcome is unknown says so in a result that is no error: in a server that polls the bot, `edit outcome unknown: Telegram has left this bot's sends unanswered since <time>; do not send it again yet: once Telegram answers a write again, one event names this send and says what to do`, and [that event](#after-telegram-leaves-sends-unanswered) then names it under Edits, to repeat as it stands; in a server that does not poll the bot, as before, that repeating the same edit is safe. Repeating it is safe either way: an edit that repeats the message's text, or sets no text, with the buttons the message already carries, unpressed, keeps their keyboard, so either copy carries the same buttons. An edit to other text gets a new keyboard, the same labels included, so a press made under the old text gets the closed notice. An edit stays one message, so longer text goes in a new reply, and an edit sends no notification, so a finished task gets a new reply too. |
 | `owner_words_due` | Read only, for the plugin's own hooks module: which of the owner's messages a turn that ended took in mid-turn, and the keys alone of every message of his handed in that turn. It changes nothing and tells only what the session already read. See [While Claude works](#while-claude-works). |
 
 ### Messages from files
@@ -323,8 +323,9 @@ and leaves no line, and a call that puts out no message leaves no file. A
 reply that stops part way, and a result whose delivery is unknown, name the
 copy too.
 
-A copy holds the words as sent, nothing masked, which the server log and the
-call record never hold, so like them it is 0600 in the owner-only `logs/`
+A copy holds the words as sent, nothing masked, which the server log never
+holds and the call record holds only as each message's opening words, masked
+as the server log masks, so like them it is 0600 in the owner-only `logs/`
 folder. `text_files` and `files` both refuse it, since it lies in the state
 directory outside the inbox. A copy untouched for a week goes with the
 turn-end hook's sweep of `logs/`, and the server keeps all copies at 64 MiB
@@ -553,16 +554,22 @@ the allowlist, read-only: anyone else's reaction is dropped with no answer and
 no pairing code, and Telegram sends no reactions set by bots.
 
 A reaction on one of your own messages sends nothing, for the last 1000 that
-reached Claude since the server started. The server also remembers the opening
-words of the last 1000 messages it sent with `reply`, as `edit_message` last
-left them; a reaction on a message neither memory holds, such as one sent
-before a restart, names it by its number alone.
+reached Claude since the server started and for every one the
+[record of arrivals](#record-of-arrivals) held when it started. The opening
+words come from the [call record](#the-call-record), where every server on the
+state directory writes the opening of each message it sends with `reply` and
+of each text or caption `edit_message` writes, and a reaction quotes the
+newest, on a message sent before a restart or by another session too, for as
+long as that record keeps a line of it; the server also remembers the last
+1000 it sent itself, as before. A reaction on a message none of these holds,
+such as one of the plugin's own notices or one older than the call record,
+names it by its number alone.
 
 A reaction is kept in the [record of arrivals](#record-of-arrivals) before
 Telegram counts it delivered, so one a crash, a restart or a shutdown cut off
-reaches the next session, naming the message by its number alone. A reaction
-the server gets while it shuts down waits for that next session instead of
-reaching Claude at once.
+reaches the next session, quoting the message's opening words as above. A
+reaction the server gets while it shuts down waits for that next session
+instead of reaching Claude at once.
 
 ### Button presses
 
@@ -1221,12 +1228,29 @@ call fails, so the record answers what the bot sent before a block:
 
 ```
 {"at":"2026-11-02T09:05:44.000Z","pid":1234,"version":"0.0.7-axeg0.34","call":"sendRichMessage","chat":"<chat>","ms":230,"ok":false,"error_code":429,"retry_after":1262}
+{"at":"2026-11-02T09:05:44.230Z","pid":1234,"version":"0.0.7-axeg0.34","chat":"<chat>","message_id":4412,"words":"Deploy finished. Merge?","holds":"text"}
 ```
+
+Each message Claude sends with `reply`, and each text or caption `edit_message`
+writes, also leaves a words line in its server's file once Telegram has taken
+it, as the second line above: no `call`, the chat (`chat`), the message ID
+(`message_id`), its opening words as a reaction quotes them, up to 100
+characters, the bot token and any text shaped like one masked as in the server
+log (`words`), and for a reply's message what it holds (`holds`: `text`,
+`file`, or `caption` for a file whose caption holds text), with the same `at`,
+`pid` and `version`. A reaction, and a press that arrives without its message's
+words, read the words lines of every server's file for that message and take
+the newest, so another session's edit counts too, and fall back to the server's
+own memory when no line holds it; `edit_message` with text reads them for what
+a message holds when its server does not remember the message, after a restart
+or because another session sent it. One read of 13 MB of call files, about what
+a busy machine keeps, took about 13 ms, and each server's files add about 25 µs
+more.
 
 | Field | What |
 | --- | --- |
 | `at`, `pid`, `version` | When the answer came or the call failed, in UTC; the server process; the plugin version. |
-| `call` | The method, such as `editMessageText`. |
+| `call` | The method, such as `editMessageText`; absent on a words line. |
 | `chat` | The chat the call names, a number or a `@username`; left out for a call that names none, such as `getMe` or the answer to a tap. |
 | `ms` | How long the call took; `at` minus `ms` is when it left. |
 | `ok` | `true` accepted, `false` refused, `null` no answer. |
@@ -1236,22 +1260,40 @@ call fails, so the record answers what the bot sent before a block:
 | `not_modified` | `true` when Telegram refused an edit as unchanged. |
 | `error` | With no answer, the error's name, such as `HttpError/ECONNRESET`, `HttpError/AbortError` or `HttpError/Error` for a call past its time limit. |
 | `lost` | How many call lines this server failed to write since the last one it wrote. |
+| `words` | On a words line alone: the opening words a message held when Claude sent it with `reply` or edited it with `edit_message`, up to 100 characters, one line for the send and one for each text or caption edit, of which a reaction quotes the newest; a file's message is named as `(photo: chart.png)`. |
+| `holds` | On a reply's words line: what the message holds, `text`, `file` or `caption`. |
 
-No line holds a message's text, a caption, entities, a keyboard, rich-message
-markdown, a file's name or contents, Telegram's error description, an error's
-message or the bot token. Each field is written only in its shape, a number, a
-boolean, a method name, a chat id or `@username`, or an identifier, and a value
-out of shape is left out, or reads `unknown` for `call` and the parts of
-`error`. The file still shows which chats the bot wrote to and when, so it is
-0600 in the owner-only `logs/` folder. A typing line takes about 140 bytes, a
-subagents message edit about 160.
+A call line holds no message's text, caption, entities, keyboard, rich-message
+markdown, file name or contents, nor Telegram's error description or an
+error's message, and no line holds the bot token. Each of its fields is written
+only in its shape, a number, a boolean, a method name, a chat id or
+`@username`, or an identifier, and a value out of shape is left out, or reads
+`unknown` for `call` and the parts of `error`. A words line holds the opening
+words of Claude's own messages as sent, the bot token, the speech-to-text key
+and any text shaped like a bot token reading `<masked>` as in the server log,
+which can quote what you wrote or name a file Claude sent; the plugin's own
+notices, permission prompts and the subagents message leave none. The file
+shows which chats the bot wrote to and when, and those opening words, so it is
+0600 in the owner-only `logs/` folder, readable by your account alone. A typing
+line takes about 140 bytes, a subagents message edit about 160, and a words
+line about 250 for an English opening, under 1 KB at most.
 
 A file past 16 MiB moves to `calls-<pid>.jsonl.1`, replacing the one there, so
 a server keeps at most about 32 MiB: at least about four days at the fastest
 steady pace, the subagents message every 12 seconds and typing every 4 in one
-chat. The turn-end hook's week-old sweep of `logs/` deletes call files too. A
-line that cannot be written is dropped and counted in the next line's `lost`;
-the call, its hold and every log line go on as before.
+chat. The turn-end hook's week-old sweep of `logs/` deletes call files too. So
+a words line stays on the machine as long as its file keeps it: until 16 to 32
+MiB of that server's newer lines push it out, which takes weeks in a quiet
+session, or until the first turn end a week after its file was last written, as
+happens once its server stops, whichever comes first. A reaction on a message
+whose words lines have all gone names it by its number alone, unless the
+polling server sent that message itself and still remembers it; once only the
+newest has gone, as when the file holding another session's edit is swept
+while the reply's line stays, it quotes the newest one left, the words the edit
+replaced. A call line that cannot be written is dropped and counted in the next
+call line's `lost`; a words line that cannot be written is dropped and counted
+nowhere, and the server's own memory still holds that message; the call, its
+hold and every log line go on as before.
 
 Not in the record: the polls, whose latest accepted one the
 [heartbeat](#polling-heartbeat) keeps and whose failures write their lines to
@@ -1277,8 +1319,9 @@ naming none, calls per UTC hour, and the last 20 calls. `--chat <id or @name>`,
 given once or more, reads those chats; `--to <UTC time>` ends the window there,
 as `2026-11-02 21:00` or `2026-11-02T21:00:00Z`, a time with no zone being
 UTC; `--hours <n>` sets the window's length. It warns when rotation has cut a
-server's lines out of the window, and counts a line it could not parse and
-lists a file it could not read. It reads only, and prints to stdout:
+server's lines out of the window, counts a line it could not parse and lists a
+file it could not read, and reads past words lines, which it counts neither as
+calls nor as lines it could not parse. It reads only, and prints to stdout:
 
 ```
 state folder: <path>
@@ -1358,7 +1401,10 @@ transcription, and afresh otherwise, a failed try included. An older one gets a
 closing line saying why it was not replayed. A permission answer with no
 closing line yet gets a closing line saying it was not sent again. Anything
 Telegram sends again that the file already holds from the last 24 hours is
-skipped. After a rare crash a message, edit, reaction or press can arrive
+skipped. At its start, the polling server also reads from both files which
+messages came in, by chat and message ID alone, so a reaction on one of your
+own messages sends nothing after a restart too ([Reactions](#reactions)).
+After a rare crash a message, edit, reaction or press can arrive
 twice; it is never lost, save a press whose buttons cannot be recorded as the
 next session starts, whose buttons then stay live
 ([Button presses](#button-presses)). Read together with its copy
@@ -1451,8 +1497,9 @@ no token was ever set, a line goes to stderr only; Claude Code keeps it, since t
 server then exits before it connects.
 
 Beside it, `logs/calls-<pid>.jsonl` holds the [call record](#the-call-record):
-a line for each Bot API call the server makes, except its polls, and never on
-stderr.
+a line for each Bot API call the server makes, except its polls, and a words
+line with the opening of each message Claude sends with `reply` or writes with
+`edit_message`, never on stderr.
 
 The file does not hold Bun's own output for a crash before the log starts or a
 runtime panic, `bun install`'s output at start, which Claude Code keeps, or what
@@ -1525,10 +1572,12 @@ a server was forced to exit.
 
 It prints no message's text, caption, transcript or file path from the record
 of arrivals: the update id it prints finds them there. It does not read the
-[saved copies of the words sent](#the-saved-copy-of-the-words-sent). It prints
-each log line as the server wrote it, so its output carries what the server log
-does. It reads only, writes nothing, calls nothing, and prints to stdout; a
-usage error prints its usage line with exit 1.
+[saved copies of the words sent](#the-saved-copy-of-the-words-sent). It reads
+past the call record's words lines, which hold the opening words of the bot's
+messages, and prints none of their words. It prints each log line as the
+server wrote it, so its output carries what the server log does. It reads
+only, writes nothing, calls nothing, and prints to stdout; a usage error
+prints its usage line with exit 1.
 
 An excerpt, chats shown as `<chat>`:
 

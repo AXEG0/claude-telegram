@@ -736,6 +736,38 @@ describe.skipIf(process.platform !== 'linux')('reactions, presses and permission
     await channel.close()
   }, 20000)
 
+  test('I23b a reaction the record holds unfinished, on a message a server before the restart sent, reaches Claude once, quoting its opening words', async () => {
+    const dir = state()
+    const first = server(dir)
+    await first.ready()
+    const sent = (await first.request('tools/call', { name: 'reply', arguments: { chat_id: '1', text: 'Deploy finished.\n\nMerge?' } })).result
+    const id = Number(/^sent \(id: (\d+)\)$/.exec(sent.content[0].text)![1])
+    await first.close()
+    const r = reaction(5, OWNER, id, '👍')
+    writeRecord(dir, [startLine(r)])
+    deliver(dir, [r])
+    const channel = server(dir, [], { TELEGRAM_TEST_CHATS: JSON.stringify({ ids: 200 }) })
+    await channel.ready()
+    await until(() => channel.inbound().length > 0, 6000)
+    await until(() => !existsSync(join(dir, 'inbound.json')), 4000)
+    await wait(1000)
+    expect(contents(channel)).toEqual([`👍 on message ${id}: "Deploy finished. Merge?"`])
+    expect(doneLine(dir, 5)).toMatchObject({ chat_id: '1', message_id: String(id), kind: 'reaction', outcome: 'delivered' })
+    await channel.close()
+  }, 20000)
+
+  test('I23c a reaction the record holds unfinished, on a message the record holds as one the sender sent, gets a replayed line and reaches nothing', async () => {
+    const dir = state()
+    const own = text(1, OWNER, 'ship it')
+    writeRecord(dir, [startLine(own), { line: 'done', update_id: 1, at: Date.now(), outcome: 'delivered' }, startLine(reaction(5, OWNER, 101, '👍'))])
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => record(dir).some(l => l.line === 'replayed' && l.update_id === 5), 6000)
+    await wait(1000)
+    expect(channel.inbound()).toEqual([])
+    await channel.close()
+  }, 20000)
+
   test('I24 a reaction from a sender since taken off the allowlist gets a replayed line and reaches nothing', async () => {
     const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'] })
     writeRecord(dir, [startLine(reaction(5, OTHER, 77, '👍'))])

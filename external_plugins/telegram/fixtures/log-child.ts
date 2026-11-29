@@ -1,9 +1,9 @@
 // A child process for log.test.ts: runs the writer's setup on the state folder
 // it is given, then prints the lines one case names, and exits.
-import { chmodSync, existsSync, mkdirSync, rmdirSync, rmSync, truncateSync, writeFileSync } from 'fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, rmdirSync, rmSync, truncateSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { GrammyError } from 'grammy'
-import { logCall, setupLog } from '../log.ts'
+import { logCall, logWords, setupLog } from '../log.ts'
 
 const [dir, kase] = process.argv.slice(2)
 // The server log's bound, 1 MiB, and the call record's, 16 MiB.
@@ -25,11 +25,21 @@ if (kase === 'call-before-setup') {
   process.stdout.write(JSON.stringify({ logs: existsSync(join(dir, 'logs')) }) + '\n')
   process.exit(0)
 }
+if (kase === 'words-before-setup') {
+  // A words line before setup.
+  logWords('1', 7, 'Deploy finished.', 'text')
+  process.stdout.write(JSON.stringify({ logs: existsSync(join(dir, 'logs')) }) + '\n')
+  process.exit(0)
+}
 if (kase === 'reused' || kase === 'rotate-fails') {
   mkdirSync(join(dir, 'logs'), { recursive: true })
   writeFileSync(file, 'x'.repeat(SERVER_BOUND) + '\n')
 }
 if (kase === 'rotate-fails') mkdirSync(`${file}.1`)
+// A bot token of 50 characters that is not shaped like one, set before setup,
+// since the test's spawn clears it.
+const MASK_TOKEN = 'QUIZ' + '7'.repeat(46)
+if (kase === 'words-mask') process.env.TELEGRAM_BOT_TOKEN = MASK_TOKEN
 setupLog(dir)
 
 if (kase === 'lines') {
@@ -102,6 +112,40 @@ if (kase === 'lines') {
   rmdirSync(callFile)
   logCall({ call: 'b', ms: 1, ok: true })
   logCall({ call: 'c', ms: 1, ok: true })
+  done(50)
+} else if (kase === 'words') {
+  logWords('1', 7, 'Deploy finished.\n\nMerge?', 'text')
+  logWords(7050, 8, 'an edit, given a numeric chat')
+  done(50)
+} else if (kase === 'words-mask') {
+  // The token from code point 60, and a token-shaped text of 46 characters
+  // from code point 70: each a text the cut at 100 code points would split.
+  logWords('1', 1, 'a'.repeat(60) + MASK_TOKEN + 'b'.repeat(80))
+  // Dots end the shape, so the words after it are not taken into the mask.
+  logWords('1', 2, 'a'.repeat(70) + '5'.repeat(6) + ':' + 'k'.repeat(39) + '.'.repeat(80))
+  done(50)
+} else if (kase === 'words-lost') {
+  // A folder where the call file goes: the words line cannot land.
+  mkdirSync(callFile, { recursive: true })
+  logWords('1', 1, 'w1')
+  rmdirSync(callFile)
+  logCall({ call: 'b', ms: 1, ok: true })
+  // A file that cannot be written: the call line cannot land.
+  chmodSync(callFile, 0o400)
+  logCall({ call: 'c', ms: 1, ok: true })
+  chmodSync(callFile, 0o600)
+  logWords('1', 2, 'w2')
+  logCall({ call: 'd', ms: 1, ok: true })
+  done(50)
+} else if (kase === 'words-bound') {
+  // A call file just under its bound, holding a words line for message 9,
+  // then zeros up to a line break; one more words line crosses the bound.
+  mkdirSync(join(dir, 'logs'), { recursive: true })
+  writeFileSync(callFile, JSON.stringify({ at: new Date().toISOString(), pid: process.pid, version: 'v', chat: '1', message_id: 9, words: 'before the crossing' }) + '\n')
+  truncateSync(callFile, CALLS_BOUND - 100)
+  appendFileSync(callFile, '\n')
+  logWords('1', 10, 'the crossing line')
+  process.stdout.write(JSON.stringify({ calls: existsSync(callFile), moved: existsSync(`${callFile}.1`) }) + '\n')
   done(50)
 } else if (kase === 'far-end') {
   process.on('uncaughtException', err => { process.stderr.write(`telegram channel: uncaught exception: ${err}\n`) })

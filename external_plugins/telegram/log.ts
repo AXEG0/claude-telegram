@@ -2,12 +2,14 @@
 // logs/server-<pid>.jsonl in the state folder, since Claude Code keeps a
 // server's stderr only until it connects. Beside it, logs/calls-<pid>.jsonl
 // holds the record of every Bot API call but a poll (see flood.ts), written by
-// logCall and never to stderr, and logs/text-<time>-<pid>-<n>.jsonl the saved
-// copy of the words a call sent from text_files (see createCopy). Nothing
-// happens at import.
+// logCall, and a words line for each message a reply sent and for each text or
+// caption edit_message wrote, written by logWords and read by readWords, never
+// to stderr, and logs/text-<time>-<pid>-<n>.jsonl the saved copy of the words a
+// call sent from text_files (see createCopy). Nothing happens at import.
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'fs'
 import { join } from 'path'
 import { format } from 'util'
+import { opening } from './reaction.ts'
 
 // The opening words of the server log's lines that timeline.ts marks, after
 // the server's own `telegram channel: ` prefix. Each writer writes through
@@ -81,12 +83,85 @@ export function logCall(line: object): void {
   else lost++
 }
 
+// The server log's mask, made at setup: the bot token, the speech-to-text key
+// and any text shaped like a bot token become <masked>.
+let mask: (t: string) => string = t => t
+
+// The words line of one message a reply sent, or of one text or caption
+// edit_message wrote: the chat as text, the message id, the opening of the
+// text given, masked as the server log masks before the cut, so a token the
+// cut would split is masked whole, and, for a reply's message, what it holds.
+// It has no call. It goes through the call record's appender, so it takes the
+// envelope, the ragged rule and the rotation, but never lost: a words line
+// that cannot be written is dropped and counted nowhere, the server's own
+// memory still holding the message. Before setup it is written nowhere.
+export function logWords(chat: string | number, message_id: number, text: string, holds?: string): void {
+  if (appendCall === undefined) return
+  appendCall({ chat: String(chat), message_id, words: opening(mask(text)), ...(holds !== undefined ? { holds } : {}) })
+}
+
+// A words line: no call, and its words as text. Every reader of call lines
+// passes it over, records.ts by this same rule.
+export const isWords = (l: unknown): l is { at?: unknown; chat?: unknown; message_id?: unknown; words: string; holds?: unknown } =>
+  !!l && typeof l === 'object' && (l as { call?: unknown }).call === undefined && typeof (l as { words?: unknown }).words === 'string'
+
+export type WordsIo = {
+  list: (dir: string) => string[]
+  read: (file: string) => string
+}
+const realWordsIo: WordsIo = { list: dir => readdirSync(dir), read: file => readFileSync(file, 'utf8') }
+const HOLDS = ['text', 'file', 'caption']
+
+// A message's opening words and what it holds, from the words lines of every
+// server's call record in the state folder: words from the newest words line
+// for that chat and message id by at, a tie going to the line read last, and
+// holds from the newest one holding it; either absent when no line holds it.
+// For each pid the listing names, its live file is read before its .1, each
+// by its name, so a rotation between the listing and the reads, or between
+// the two reads, hides no line. Only a line naming the message id, by JSON's
+// own "message_id":<id> followed by , or }, is parsed. Nothing read is kept.
+export function readWords(dir: string, chat: string | number, message_id: number, io: Partial<WordsIo> = {}): { words?: string; holds?: string } {
+  const { list, read } = { ...realWordsIo, ...io }
+  const logs = join(dir, 'logs')
+  let names: string[]
+  try { names = list(logs) } catch { return {} }
+  const pids = [...new Set(names.flatMap(n => /^calls-(\d+)\.jsonl(\.1)?$/.exec(n)?.[1] ?? []))]
+  const asked = String(chat)
+  const needle = `"message_id":${message_id}`
+  const out: { words?: string; holds?: string } = {}
+  let wordsAt = -Infinity, holdsAt = -Infinity
+  for (const pid of pids) {
+    for (const name of [`calls-${pid}.jsonl`, `calls-${pid}.jsonl.1`]) {
+      let body: string
+      try { body = read(join(logs, name)) } catch { continue }
+      // A line holds one "message_id" key, so the search goes on from its end.
+      for (let i = body.indexOf(needle); i >= 0;) {
+        const end = body.indexOf('\n', i)
+        const next = body[i + needle.length]
+        if (next === ',' || next === '}') {
+          let l: unknown
+          try { l = JSON.parse(body.slice(body.lastIndexOf('\n', i) + 1, end < 0 ? body.length : end)) } catch {}
+          if (isWords(l) && l.message_id === message_id && String(l.chat) === asked) {
+            const parsed = typeof l.at === 'string' ? Date.parse(l.at) : NaN
+            const t = Number.isNaN(parsed) ? -Infinity : parsed
+            if (t >= wordsAt) { wordsAt = t; out.words = l.words }
+            if (typeof l.holds === 'string' && HOLDS.includes(l.holds) && t >= holdsAt) { holdsAt = t; out.holds = l.holds }
+          }
+        }
+        if (end < 0) break
+        i = body.indexOf(needle, end)
+      }
+    }
+  }
+  return out
+}
+
 export function setupLog(stateDir: string): void {
   let version = 'unknown'
   try { version = String(JSON.parse(readFileSync(join(import.meta.dir, '.claude-plugin', 'plugin.json'), 'utf8')).version ?? 'unknown') } catch {}
   copiesAt = { dir: join(stateDir, 'logs'), version }
   const exact = [process.env.TELEGRAM_BOT_TOKEN, process.env.TELEGRAM_STT_OPENAI_KEY].map(s => s?.trim()).filter((s): s is string => !!s && s.length >= 8)
-  const mask = (t: string) => exact.reduce((acc, s) => acc.split(s).join('<masked>'), t).replace(SHAPE, '<masked>')
+  mask = (t: string) => exact.reduce((acc, s) => acc.split(s).join('<masked>'), t).replace(SHAPE, '<masked>')
   const append = appender(join(stateDir, 'logs'), `server-${process.pid}.jsonl`, SERVER_BOUND, version)
   appendCall = appender(join(stateDir, 'logs'), `calls-${process.pid}.jsonl`, CALLS_BOUND, version)
   const decoder = new TextDecoder()
@@ -131,8 +206,9 @@ export function setupLog(stateDir: string): void {
 // caption. The chat is the one Telegram's answer names, where it names one,
 // else the one the call asked for. A send whose outcome is unknown is marked
 // delivery "unknown", with no message id, since Telegram gave none. Unlike the
-// server log and the call record, a copy holds message text, nothing masked,
-// so it takes the folder's owner-only rule. A call's first line first puts
+// server log, a copy holds message text, nothing masked, where the call record
+// holds only each message's opening, masked as the server log masks, so a copy
+// takes the folder's owner-only rule. A call's first line first puts
 // the server log's line for the call, naming its files and the copy's path,
 // never the text, so the log names a copy exactly when a message went or may
 // have, whether or not the copy can be written; once written, it deletes the

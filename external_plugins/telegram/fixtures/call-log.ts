@@ -1,9 +1,10 @@
 // The call record checked against what the fake Telegram answered: for each
-// server, by its pid, one line in logs/calls-<pid>.jsonl for each answer the
-// fake gave or failure it threw (answers.jsonl, written by
+// server, by its pid, one call line in logs/calls-<pid>.jsonl for each answer
+// the fake gave or failure it threw (answers.jsonl, written by
 // telegram-preload.ts), matched by method, chat, outcome, message ids, code
-// and wait. A call the fake never finished answering, and nothing aborted, has
-// neither an answer nor a line.
+// and wait; a words line, which has no call, is passed over. A call the fake
+// never finished answering, and nothing aborted, has neither an answer nor a
+// line.
 import { existsSync, readdirSync, readFileSync, statSync } from 'fs'
 import { join } from 'path'
 import { chatKey } from '../flood.ts'
@@ -38,7 +39,11 @@ function recorded(dir: string): Map<number, string[]> {
   const logs = join(dir, 'logs')
   if (!existsSync(logs)) return out
   for (const name of readdirSync(logs).filter(n => /^calls-\d+\.jsonl(\.1)?$/.test(n))) {
-    for (const l of lines(join(logs, name))) add(out, l.pid, key(l.call, l.chat, l.ok, l.message_ids ?? l.message_id, l.error_code, l.retry_after))
+    for (const l of lines(join(logs, name))) {
+      // A words line (see logWords in log.ts) is no call.
+      if (l && typeof l === 'object' && l.call === undefined && typeof l.words === 'string') continue
+      add(out, l.pid, key(l.call, l.chat, l.ok, l.message_ids ?? l.message_id, l.error_code, l.retry_after))
+    }
   }
   return out
 }

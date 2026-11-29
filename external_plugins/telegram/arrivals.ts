@@ -270,7 +270,11 @@ export function createArrivals(file: string, opts: {
     // entry there has a start line and no done or replayed line, each with its
     // newest result line when it has one. The ids to skip, from the file and
     // from arrivals.jsonl.1 alike: every update whose message is under 24 h old.
-    open(): { replay: ReplayEntry[]; skip: Set<number> } {
+    // The messages that came in, from both files alike, for the reaction rule:
+    // the chat id and message id, as "<chat>:<id>", of every start line whose
+    // update holds a message or an edited_message, finished or not; nothing
+    // else is read from those lines for it.
+    open(): { replay: ReplayEntry[]; skip: Set<number>; inbound: Set<string> } {
       let lines: Line[] = []
       try {
         const text = io.read(file)
@@ -293,7 +297,13 @@ export function createArrivals(file: string, opts: {
         .sort((a, b) => a.update_id - b.update_id)
       const skip = new Set<number>()
       for (const l of [...older, ...lines]) if (l.line === 'start' && t - l.sent! < KEPT_MS) skip.add(l.update_id)
-      return { replay, skip }
+      const inbound = new Set<string>()
+      for (const l of [...older, ...lines]) {
+        const u = l.start?.update as { message?: unknown; edited_message?: unknown } | null | undefined
+        const m = (u && typeof u === 'object' ? u.message ?? u.edited_message : undefined) as { message_id?: unknown; chat?: { id?: unknown } } | null | undefined
+        if (m && typeof m === 'object' && typeof m.message_id === 'number' && m.chat && typeof m.chat === 'object' && m.chat.id != null) inbound.add(`${String(m.chat.id)}:${m.message_id}`)
+      }
+      return { replay, skip, inbound }
     },
 
     start(update: { update_id: number }, sent: number, arrived: number): void {

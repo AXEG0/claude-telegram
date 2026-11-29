@@ -1,7 +1,7 @@
 // The read command on planted call files, and as a command.
 import { afterEach, describe, expect, test } from 'bun:test'
 import { spawnSync } from 'child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { report } from './calls.ts'
@@ -18,8 +18,9 @@ afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, f
 // 429 in chat 2; a later 10 s hold in chat 1; the list's silent send (message
 // 50) with 30 accepted and 6 not-modified edits; message 60 with 40 edits;
 // chat 2's edit of a message 50; a call with no answer carrying lost: 3; a
-// getMe; and a send into chat 2.
-function planted(): string {
+// getMe; and a send into chat 2. With words, a words line follows every line,
+// and 101's empty live file holds one.
+function planted(words = false): string {
   const dir = mkdtempSync(join(tmpdir(), 'calls-test-'))
   dirs.push(dir)
   mkdirSync(join(dir, 'logs'))
@@ -41,13 +42,26 @@ function planted(): string {
   b.push(l(block + 1200_000, { call: 'editMessageText', chat: '1', ok: false, error_code: 429, retry_after: 28728, message_id: 50 }))
   b.push(l(block + 100_000, { call: 'sendMessage', chat: '2', ok: false, error_code: 429, retry_after: 200 }))
   b.push(l(END + 9 * H, { call: 'sendMessage', chat: '1', ok: false, error_code: 429, retry_after: 10 }))
-  writeFileSync(join(dir, 'logs', 'calls-101.jsonl.1'), a1.join('\n') + '\n')
-  writeFileSync(join(dir, 'logs', 'calls-101.jsonl'), '')
-  writeFileSync(join(dir, 'logs', 'calls-202.jsonl'), [...a0, ...b].join('\n') + '\n')
+  let n = 0
+  const said = () => l(block - 5 * H + n * 1000, { chat: '1', message_id: 1000 + n, words: `the opening of message ${1000 + n++}`, holds: 'text' })
+  const mix = (ls: string[]) => words ? ls.flatMap(x => [x, said()]) : ls
+  writeFileSync(join(dir, 'logs', 'calls-101.jsonl.1'), mix(a1).join('\n') + '\n')
+  writeFileSync(join(dir, 'logs', 'calls-101.jsonl'), words ? `${said()}\n` : '')
+  writeFileSync(join(dir, 'logs', 'calls-202.jsonl'), mix([...a0, ...b]).join('\n') + '\n')
   return dir
 }
 
 describe('the read command', () => {
+  test('C1 words lines between the call lines change nothing it prints: each file\'s lines, the lines skipped, the holds and every count', () => {
+    const plain = planted()
+    const mixed = planted(true)
+    expect(readFileSync(join(mixed, 'logs', 'calls-202.jsonl'), 'utf8').split('"words":').length - 1).toBe(52)
+    const of = (dir: string, o?: Parameters<typeof report>[1]) => report(dir, o).split(dir).join('<state folder>')
+    for (const o of [undefined, { chats: ['2'], to: END }, { to: END + 9 * H, hours: 1 }]) expect(of(mixed, o)).toBe(of(plain, o))
+    expect(report(mixed)).toContain('  calls-101.jsonl: 0 lines, - to -')
+    expect(report(mixed)).toContain('lines skipped: 1;')
+  })
+
   test('reads both processes and the .1, and skips and counts the torn line', () => {
     const r = report(planted())
     expect(r).toContain('  calls-101.jsonl.1: 37 lines, 2026-11-01T14:00:00.000Z to 2026-11-01T16:00:50.000Z')

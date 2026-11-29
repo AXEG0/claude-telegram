@@ -6,6 +6,11 @@
 // writes, renames and deletes nothing. Node's built-ins and the plugin's own
 // modules that carry none, so it runs with no install.
 //
+// A call file also holds words lines (see logWords in log.ts), each the
+// opening words of a message the bot sent: a line with no call and a text
+// words. It is passed over for both readers before any count, never a call
+// and never a line that does not parse, and none of its fields is handed on.
+//
 // Each pair of files is read as it stood at one moment during the read, while
 // a server may rotate its files or compact its record of arrivals beside it:
 //
@@ -24,6 +29,7 @@
 import { closeSync, fstatSync, openSync, readdirSync, readSync, statSync, type Stats } from 'fs'
 import { join } from 'path'
 import { arrivalEntries, parseArrivals, type ArrivalEntry, type ArrivalLine } from './arrivals.ts'
+import { isWords } from './log.ts'
 
 // The file calls a read makes, so a test can act between two of them. A
 // file's id names it by device and inode, with its size, its modification
@@ -92,12 +98,14 @@ function eachLine(io: RecordsIo, fd: number, size: number, chunk: number, line: 
   if (rest.trim()) line(rest)
 }
 
-// A line of either log kind, or undefined when it does not parse: an object
-// whose at is text that parses as a time and whose call, or log, is text.
-function parseLine(kind: Kind, text: string, file: string): CallLine | LogLine | undefined {
+// A line of either log kind, 'words' for a call file's words line (above), or
+// undefined when it does not parse: an object whose at is text that parses as
+// a time and whose call, or log, is text.
+function parseLine(kind: Kind, text: string, file: string): CallLine | LogLine | 'words' | undefined {
   let l: Record<string, unknown>
   try { l = JSON.parse(text) } catch { return undefined }
   if (!l || typeof l !== 'object') return undefined
+  if (kind === 'calls' && isWords(l)) return 'words'
   const t = typeof l.at === 'string' ? Date.parse(l.at) : NaN
   if (!Number.isFinite(t)) return undefined
   if (kind === 'calls' ? typeof l.call !== 'string' : typeof l.log !== 'string') return undefined
@@ -164,6 +172,7 @@ export function readLogs(dir: string, o: {
         if (!f.id.file) throw new Error('no regular file')
         eachLine(io, f.fd, f.id.size, o.chunk ?? CHUNK, text => {
           const l = parseLine(kind, text, f.name)
+          if (l === 'words') return
           if (!l) { info.skipped++; return }
           info.lines++
           info.first ??= l.at

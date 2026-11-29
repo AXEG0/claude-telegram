@@ -748,7 +748,7 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await channel.close()
   }, 15000)
 
-  test('a reaction on a message neither memory holds, such as one sent before the server started, goes by its number alone', async () => {
+  test('P4 a reaction on a message no server on the state directory sent goes by its number alone', async () => {
     const dir = state()
     const channel = start(dir, fixture.argv)
     await channel.ready()
@@ -756,6 +756,115 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     expect(await settled(channel)).toEqual([{ content: '👍 on message 77', meta: reactedMeta(77, '👍') }])
     await channel.close()
   }, 15000)
+
+  // Each server's messages numbered from its own base, so no two servers on
+  // one folder give a message the same id, as Telegram never does in a chat.
+  const idsFrom = (ids: number) => ({ TELEGRAM_TEST_CHATS: JSON.stringify({ ids }) })
+  const round = (update_id: number, item: object) => JSON.stringify([{ update_id, ...item }])
+
+  test('P1 a reaction on a message a server sent before a restart quotes its opening words', async () => {
+    const dir = state()
+    const { channel, id } = await botSent(dir, 'Deploy finished.\n\nMerge?')
+    await channel.close()
+    const next = start(dir, fixture.argv, idsFrom(200))
+    await next.ready()
+    writeFileSync(join(dir, 'inbound.json'), updates(react(OWNER, DM, id, [], ['👍'])))
+    expect(await settled(next)).toEqual([{ content: `👍 on message ${id}: "Deploy finished. Merge?"`, meta: reactedMeta(id, '👍') }])
+    await next.close()
+  }, 20000)
+
+  test('P2 a reaction on a send-only server\'s reply quotes its words, then the words of its edit, and on the channel server\'s own message the words another session\'s edit wrote', async () => {
+    const dir = state()
+    const channel = start(dir, fixture.argv)
+    await channel.ready()
+    await until(() => channel.stderr().includes('polling as '), 6000)
+    const sender = start(dir, ['claude', '-p', 'hello'], idsFrom(900))
+    await sender.ready()
+    const sent = (await sender.request('tools/call', { name: 'reply', arguments: { chat_id: '1', text: 'Sent by another session' } })).result
+    const id = Number(/^sent \(id: (\d+)\)$/.exec(sent.content[0].text)![1])
+    writeFileSync(join(dir, 'inbound.json'), round(1, react(OWNER, DM, id, [], ['👍'])))
+    await until(() => channel.inbound().length === 1, 6000)
+    expect(channel.inbound()[0]!.content).toBe(`👍 on message ${id}: "Sent by another session"`)
+    expect((await sender.request('tools/call', { name: 'edit_message', arguments: { chat_id: '1', message_id: String(id), text: 'Edited by another session' } })).result.isError).not.toBe(true)
+    writeFileSync(join(dir, 'inbound.json'), round(2, react(OWNER, DM, id, ['👍'], ['🔥'])))
+    await until(() => channel.inbound().length === 2, 6000)
+    expect(channel.inbound()[1]!.content).toBe(`🔥 on message ${id}: "Edited by another session"`)
+    // The channel server's own message, which its memory holds as sent.
+    const own = (await channel.request('tools/call', { name: 'reply', arguments: { chat_id: '1', text: 'Sent by the channel' } })).result
+    const mine = Number(/^sent \(id: (\d+)\)$/.exec(own.content[0].text)![1])
+    await wait(200)
+    expect((await sender.request('tools/call', { name: 'edit_message', arguments: { chat_id: '1', message_id: String(mine), text: 'Changed by the send-only session' } })).result.isError).not.toBe(true)
+    writeFileSync(join(dir, 'inbound.json'), round(3, react(OWNER, DM, mine, [], ['👍'])))
+    await until(() => channel.inbound().length === 3, 6000)
+    expect(channel.inbound()[2]!.content).toBe(`👍 on message ${mine}: "Changed by the send-only session"`)
+    await sender.close()
+    await channel.close()
+  }, 30000)
+
+  test('P3 after a restart, a reaction on the sender\'s own text reaches nothing, while one on a message no server sent arrives by its number alone', async () => {
+    const dir = state()
+    const first = start(dir, fixture.argv)
+    await first.ready()
+    writeFileSync(join(dir, 'inbound.json'), round(1, dm(OWNER, 10, 'ship it')))
+    await until(() => first.inbound().length === 1, 6000)
+    await first.close()
+    const next = start(dir, fixture.argv, idsFrom(200))
+    await next.ready()
+    writeFileSync(join(dir, 'inbound.json'), JSON.stringify([
+      { update_id: 2, ...react(OWNER, DM, 10, [], ['👍']) },
+      { update_id: 3, ...react(OWNER, DM, 77, [], ['🔥']) },
+    ]))
+    expect(await settled(next)).toEqual([{ content: '🔥 on message 77', meta: reactedMeta(77, '🔥') }])
+    await next.close()
+  }, 20000)
+
+  // The lines of every call file in the folder, parsed.
+  const callLines = (dir: string): any[] => readdirSync(join(dir, 'logs')).filter(n => n.startsWith('calls-'))
+    .flatMap(n => readFileSync(join(dir, 'logs', n), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)))
+  const wordsLines = (dir: string) => callLines(dir).filter(l => l.call === undefined)
+
+  test('P5 a reply of one message leaves one words line of its first 100 code points, one cut in two leaves one for each part, and a token the cut would split is masked whole', async () => {
+    const dir = state()
+    const channel = start(dir, fixture.argv, idsFrom(300))
+    await channel.ready()
+    const reply = async (text: string) => (await channel.request('tools/call', { name: 'reply', arguments: { chat_id: '1', text } })).result.content[0].text as string
+    const report = 'The full report follows. ' + 'z'.repeat(3975)
+    expect(await reply(report)).toBe('sent (id: 300)')
+    expect(wordsLines(dir)).toEqual([expect.objectContaining({ chat: '1', message_id: 300, words: [...report].slice(0, 99).join('') + '…', holds: 'text' })])
+    expect(callLines(dir).filter(l => l.call !== undefined).some(l => JSON.stringify(l).includes('report follows'))).toBe(false)
+    const file = readdirSync(join(dir, 'logs')).find(n => n.startsWith('calls-'))!
+    expect(statSync(join(dir, 'logs', file)).mode & 0o777).toBe(0o600)
+    // Two plain messages: the first 4096 characters, then the rest.
+    const long = 'one'.padEnd(4096, '1') + 'two'.padEnd(904, '2')
+    expect(await reply(long)).toBe('sent 2 parts (ids: 301, 302)')
+    expect(wordsLines(dir).slice(1).map(l => [l.message_id, l.words, l.holds])).toEqual([
+      [301, 'one' + '1'.repeat(96) + '…', 'text'],
+      [302, 'two' + '2'.repeat(96) + '…', 'text'],
+    ])
+    // The harness's bot token from code point 90, which the cut would split.
+    expect(await reply('k'.repeat(90) + '123:test-token and the words after it')).toBe('sent (id: 303)')
+    expect(wordsLines(dir).at(-1)).toMatchObject({ message_id: 303, words: 'k'.repeat(90) + '<masked> …' })
+    for (const n of readdirSync(join(dir, 'logs')).filter(n => n.startsWith('calls-'))) expect(readFileSync(join(dir, 'logs', n), 'utf8')).not.toContain('123:test')
+    await channel.close()
+  }, 20000)
+
+  test('P7 with no call file writable, a reaction on a message the server sent quotes its opening words from its own memory, and a text edit of its photo is refused with no call', async () => {
+    const dir = state()
+    writeFileSync(join(dir, 'logs'), 'a regular file where the folder goes')
+    mkdirSync(join(dir, 'inbox'))
+    writeFileSync(join(dir, 'inbox', 'chart.png'), 'png')
+    const { channel, id } = await botSent(dir, 'Deploy finished. Merge?', idsFrom(100))
+    writeFileSync(join(dir, 'inbound.json'), updates(react(OWNER, DM, id, [], ['👍'])))
+    expect(await settled(channel)).toEqual([{ content: `👍 on message ${id}: "Deploy finished. Merge?"`, meta: reactedMeta(id, '👍') }])
+    const sent = (await channel.request('tools/call', { name: 'reply', arguments: { chat_id: '1', text: 'the chart', files: [join(dir, 'inbox', 'chart.png')] } })).result
+    expect(sent.content[0].text).toBe('sent 2 parts (ids: 101, 102); what each holds: 101 text, 102 file')
+    const from = calls(dir).length
+    const edit = (await channel.request('tools/call', { name: 'edit_message', arguments: { chat_id: '1', message_id: '102', text: 'corrected' } })).result
+    expect(edit.isError).toBe(true)
+    expect(edit.content[0].text).toBe('edit_message failed: message 102 holds a file with no text, so it has no text to edit; nothing was edited')
+    expect(calls(dir).slice(from).filter(c => c.method.startsWith('edit'))).toEqual([])
+    await channel.close()
+  }, 20000)
 
   test('a reaction in a group reaches nothing, even from a member the group admits without a mention', async () => {
     const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: { '-100': { requireMention: false, allowFrom: [] } } })
@@ -787,6 +896,18 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     expect((await settled(channel)).map(n => n.content)).toEqual([`👍 on message ${id}: "**Deploy** finished"`])
     await channel.close()
   }, 15000)
+
+  test('with rich messages on, a reaction on a rich reply sent before a restart quotes what Claude wrote, from the call record', async () => {
+    const dir = state()
+    const { channel, id } = await botSent(dir, '**Deploy** finished', { TELEGRAM_RICH_MESSAGES: 'true' })
+    expect(calls(dir).some(c => c.method === 'sendRichMessage')).toBe(true)
+    await channel.close()
+    const next = start(dir, fixture.argv, { TELEGRAM_RICH_MESSAGES: 'true', ...idsFrom(200) })
+    await next.ready()
+    writeFileSync(join(dir, 'inbound.json'), updates(react(OWNER, DM, id, [], ['👍'])))
+    expect((await settled(next)).map(n => n.content)).toEqual([`👍 on message ${id}: "**Deploy** finished"`])
+    await next.close()
+  }, 20000)
 
   test('with rich messages on, a reply quoting a sentence of a rich reply past its 300th character, then one quoting across two of its paragraphs, reaches Claude with the words highlighted', async () => {
     const dir = state()
@@ -1596,6 +1717,64 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     ])
     await t.sender.close()
   }, 15000)
+
+  // The owner's reply with a short text and a PNG, from srv; returns the
+  // PNG's message id, which the answer names as holding a file.
+  async function textAndPhoto(srv: ReturnType<typeof start>, dir: string): Promise<number> {
+    if (!existsSync(join(dir, 'inbox'))) mkdirSync(join(dir, 'inbox'))
+    writeFileSync(join(dir, 'inbox', 'chart.png'), 'png')
+    const text = (await toolCall(srv, 'reply', { chat_id: '1', text: 'the chart', files: [join(dir, 'inbox', 'chart.png')] })).content[0].text as string
+    const [, note, photo] = /^sent 2 parts \(ids: (\d+), (\d+)\); what each holds: \1 text, \2 file$/.exec(text)!
+    expect(Number(photo)).toBeGreaterThan(Number(note))
+    return Number(photo)
+  }
+  const NO_TEXT_TO_EDIT = (id: number) => `edit_message failed: message ${id} holds a file with no text, so it has no text to edit; nothing was edited`
+  const editsSince = (dir: string, from: number) => calls(dir).slice(from).filter(c => c.method.startsWith('edit'))
+
+  test('P6 edit_message with text on a photo another server sent, before a restart or from a send-only session, is refused with no call', async () => {
+    // Before a restart.
+    const dir = state()
+    const first = start(dir, fixture.argv, idsFrom(100))
+    await first.ready()
+    const photo = await textAndPhoto(first, dir)
+    await first.close()
+    const next = start(dir, fixture.argv, idsFrom(200))
+    await next.ready()
+    let from = calls(dir).length
+    expect(failure(await toolCall(next, 'edit_message', { chat_id: '1', message_id: String(photo), text: 'corrected' }))).toBe(NO_TEXT_TO_EDIT(photo))
+    expect(editsSince(dir, from)).toEqual([])
+    await next.close()
+    // From a send-only session while the channel server polls.
+    const shared = state()
+    const channel = start(shared, fixture.argv, idsFrom(100))
+    await channel.ready()
+    const sender = start(shared, ['claude', '-p', 'hello'], idsFrom(900))
+    await sender.ready()
+    const theirs = await textAndPhoto(sender, shared)
+    from = calls(shared).length
+    expect(failure(await toolCall(channel, 'edit_message', { chat_id: '1', message_id: String(theirs), text: 'corrected' }))).toBe(NO_TEXT_TO_EDIT(theirs))
+    expect(editsSince(shared, from)).toEqual([])
+    await sender.close()
+    await channel.close()
+  }, 30000)
+
+  test('P6 edit_message with text on a file whose caption holds another session\'s reply edits that caption and leaves a words line of the new caption', async () => {
+    const t = await toPeerBot()
+    await t.reply({ text: 'the report', files: [t.file('report.pdf')] })
+    const id = sends(t.dir)[0]!.message_id!
+    await t.sender.close()
+    const second = start(t.dir, ['claude', '-p', 'hello'], {
+      TELEGRAM_TEST_USERS: JSON.stringify({ 7080: peerBot(7080, 'peer_eighty_bot') }), ...idsFrom(600),
+    })
+    await second.ready()
+    const from = calls(t.dir).length
+    expect((await toolCall(second, 'edit_message', { chat_id: '7080', message_id: String(id), text: 'corrected note' })).content[0].text).toBe(`edited (id: ${id}); its caption holds the new text`)
+    expect(editsSince(t.dir, from).map(c => [c.method, c.payload.caption])).toEqual([['editMessageCaption', 'corrected note']])
+    // The caption edit leaves its own words line, the chat as text and, as
+    // every edit's line, no holds.
+    expect(wordsLines(t.dir).filter(l => l.words === 'corrected note')).toEqual([{ at: expect.any(String), pid: expect.any(Number), version: expect.any(String), chat: '7080', message_id: id, words: 'corrected note' }])
+    await second.close()
+  }, 20000)
 
   test('to a bot, a refused album fails the reply with nothing sent, and a text piece refused after an album counts every album message as sent', async () => {
     const WRONG = { error_code: 400, description: 'Bad Request: wrong file identifier' }
