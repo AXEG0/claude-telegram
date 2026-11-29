@@ -4,18 +4,14 @@
 // log.ts), lists every hold Telegram put on a chat, and prints the hours
 // before the block's first refusal. It reads only, writes nothing, calls
 // nothing, and prints to stdout alone, a usage error included. Node's
-// built-ins only, so it runs with no install.
+// built-ins and the plugin's own modules that carry none, so it runs with no
+// install.
 //
 //   bun calls.ts [--state <folder>] [--chat <id or @name>]... [--to <UTC time>] [--hours <n>]
-import { readdirSync, readFileSync } from 'fs'
-import { homedir } from 'os'
-import { join } from 'path'
+import { readLogs, parseTime, type CallLine, type FileInfo } from './records.ts'
+import { stateDir } from './typing.ts'
 
-export type Line = {
-  at: string; t: number; pid: number; file: string; call: string; chat?: string; ok: boolean | null
-  message_id?: number; message_ids?: number[]; silent?: true; error_code?: number; retry_after?: number
-  not_modified?: true; error?: string; lost?: number
-}
+export type Line = CallLine
 // One hold: a chain of 429s with a wait in one chat, each coming before the
 // chain's latest end.
 export type Hold = { chat: string; first: Line; end: number; longest: number; refusals: Line[] }
@@ -25,47 +21,28 @@ const HOUR_MS = 3600_000
 // The earliest time a Date holds.
 const EARLIEST = -8.64e15
 
-type FileInfo = { name: string; first?: string; last?: string; lines: number; unreadable?: true }
-
+// Every call line of every process, by time, through records.ts: each file
+// and its .1 read as they stood at one moment, so a rotation during the read
+// repeats and loses no line, and a name gone between the listing and its open
+// is no file. A file that cannot be read, such as a folder at its name, is
+// listed as unreadable and skipped. A line that does not parse, such as one a
+// crash cut short, is counted and skipped, and the lines after it are read.
 export function readLines(dir: string): { lines: Line[]; files: FileInfo[]; skipped: number; lost: number } {
-  const logs = join(dir, 'logs')
-  let names: string[] = []
-  const files: FileInfo[] = []
-  try {
-    names = readdirSync(logs).filter(n => /^calls-\d+\.jsonl(\.1)?$/.test(n)).sort()
-  } catch (err) {
-    if ((err as { code?: unknown }).code !== 'ENOENT') files.push({ name: 'logs', lines: 0, unreadable: true })
-  }
   const lines: Line[] = []
-  let skipped = 0
-  let lost = 0
-  for (const name of names) {
-    let n = 0
-    let first: string | undefined
-    let last: string | undefined
-    // A file that cannot be read, such as one rotated or swept between the
-    // listing and the read, is listed as unreadable and skipped.
-    let body: string
-    try { body = readFileSync(join(logs, name), 'utf8') } catch { files.push({ name, lines: 0, unreadable: true }); continue }
-    for (const text of body.split('\n')) {
-      if (!text.trim()) continue
-      // A line that does not parse, such as one a crash cut short, is
-      // counted and skipped, and the lines after it are read.
-      let l: Line
-      try { l = JSON.parse(text) } catch { skipped++; continue }
-      const t = typeof l?.at === 'string' ? Date.parse(l.at) : NaN
-      if (!Number.isFinite(t) || typeof l.call !== 'string') { skipped++; continue }
-      lines.push({ ...l, t, file: name })
-      if (typeof l.lost === 'number' && Number.isFinite(l.lost)) lost += l.lost
-      first ??= l.at
-      last = l.at
-      n++
-    }
-    files.push({ name, first, last, lines: n })
-  }
+  const { files, skipped, lost } = readLogs(dir, { kinds: ['calls'], onCall: l => lines.push(l) })
   lines.sort((a, b) => a.t - b.t)
   return { lines, files, skipped, lost }
 }
+
+// The subagents list's messages: those its silent sends got, by chat and id.
+export function listMessages(lines: Iterable<Line>): Set<string> {
+  const out = new Set<string>()
+  for (const l of lines) if (l.silent && l.ok === true && l.message_id !== undefined) out.add(`${l.chat}/${l.message_id}`)
+  return out
+}
+// A call's kind, as the counts name it: its method, the list's edits apart.
+export const kindOf = (l: Line, list: Set<string>) =>
+  l.call === 'editMessageText' ? (list.has(`${l.chat}/${l.message_id}`) ? 'editMessageText (list)' : 'editMessageText (other)') : l.call
 
 // Each chat's 429s that carry a wait, chained: a refusal that comes before the
 // chain's latest end joins it.
@@ -127,9 +104,8 @@ export function report(dir: string, o: { chats?: string[]; to?: number; hours?: 
   }
   const inChats = (l: Line) => !chats || (l.chat !== undefined && chats.includes(l.chat))
   const inWindow = lines.filter(l => l.t >= from && l.t < to && inChats(l))
-  // The subagents list's messages: those its silent sends got, by chat and id.
-  const listMessages = new Set(lines.filter(l => l.silent && l.ok === true && l.message_id !== undefined).map(l => `${l.chat}/${l.message_id}`))
-  const kind = (l: Line) => l.call === 'editMessageText' ? (listMessages.has(`${l.chat}/${l.message_id}`) ? 'editMessageText (list)' : 'editMessageText (other)') : l.call
+  const list = listMessages(lines)
+  const kind = (l: Line) => kindOf(l, list)
   const per = new Map<string, { ok: number; refused: Map<string, number>; none: number }>()
   for (const l of inWindow) {
     const k = kind(l)
@@ -163,35 +139,19 @@ export function report(dir: string, o: { chats?: string[]; to?: number; hours?: 
   return out.join('\n') + '\n'
 }
 
-// A time given with no zone is UTC, never the machine's own zone: a date, or a
-// date and time with T or a space between them, and a zone only as Z or
-// +hh:mm. Anything else is no time (the usage line).
-const TIME = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?)(Z|[+-]\d{2}:\d{2})?)?$/i
-const utc = (v: string) => {
-  const m = TIME.exec(v)
-  return m ? (m[2] ? `${m[1]}T${m[2]}${(m[3] ?? 'Z').toUpperCase()}` : m[1]) : 'no time'
-}
-// A day past its month's end, such as 2026-02-30, is no date: Date.parse rolls
-// it over into the next month, so it gets the usage line too.
-const realDay = (v: string) => {
-  const d = TIME.exec(v)?.[1]
-  const t = d === undefined ? NaN : Date.parse(`${d}T00:00:00Z`)
-  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === d
-}
-
 const USAGE = 'usage: bun calls.ts [--state <folder>] [--chat <id or @name>]... [--to <UTC time>] [--hours <n>]\n'
 
 if (import.meta.main) {
   const args = process.argv.slice(2)
   const chats: string[] = []
-  let dir = process.env.TELEGRAM_STATE_DIR ?? join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'channels', 'telegram')
+  let dir = stateDir()
   let to: number | undefined
   let hours: number | undefined
   for (let i = 0; i < args.length; i++) {
     const v = args[i + 1]
     if (args[i] === '--state' && v) { dir = v; i++ }
     else if (args[i] === '--chat' && v) { chats.push(v.startsWith('@') ? v.toLowerCase() : v); i++ }
-    else if (args[i] === '--to' && v && realDay(v) && Number.isFinite(Date.parse(utc(v)))) { to = Date.parse(utc(v)); i++ }
+    else if (args[i] === '--to' && v && parseTime(v) !== undefined) { to = parseTime(v); i++ }
     else if (args[i] === '--hours' && v && Number.isFinite(Number(v)) && Number(v) > 0) { hours = Number(v); i++ }
     else { process.stdout.write(USAGE); process.exit(1) }
   }

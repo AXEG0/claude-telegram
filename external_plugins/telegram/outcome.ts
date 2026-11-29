@@ -15,16 +15,12 @@
 
 import { GrammyError, HttpError } from 'grammy'
 import { GaveUp } from './buttons.ts'
+import { neverLeft } from './flood.ts'
 
 export type Outcome =
   | { sent: 'no'; wait?: number; cause: string }
   | { sent: 'unknown'; cause: string }
 
-// The codes of a request that never left: Bun names a refused connection
-// ConnectionRefused up to 1.3 (a name not found too) and ECONNREFUSED from
-// 1.4, where a name not found is ENOTFOUND, or EAI_AGAIN while the lookup
-// itself fails.
-const NEVER_LEFT = new Set(['ConnectionRefused', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'])
 
 export const UNKNOWN_SEND = 'delivery unknown: Telegram may still deliver it, even minutes later; do not resend unless the recipient says it did not arrive'
 export const UNKNOWN_EDIT = 'edit outcome unknown; repeating the same edit is safe'
@@ -61,7 +57,7 @@ export function outcomeOf(err: unknown): Outcome | undefined {
     const text = typeof inner?.message === 'string' ? inner.message : err.message
     const code = typeof inner?.code === 'string' ? inner.code : undefined
     const cause = code && !text.includes(code) ? `${code}: ${text}` : text
-    return NEVER_LEFT.has(code ?? '') ? { sent: 'no', cause } : { sent: 'unknown', cause }
+    return neverLeft(code) ? { sent: 'no', cause } : { sent: 'unknown', cause }
   }
   if (err instanceof GaveUp) return { sent: 'unknown', cause: `Telegram did not answer within ${err.ms / 1000} s` }
   return undefined
