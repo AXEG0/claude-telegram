@@ -349,6 +349,9 @@ export function timeline(dir: string, o: Options): string {
         tail = `${r.kind === 'closed' ? 'closed' : 'its event not handed to Claude'} ${iso(closing.t)}, until ${r.until ?? '?'}, by ${r.closed_by ?? '?'}, ${r.probe ? 'the probe' : 'not the probe'}; ${r.entries.length} ${r.entries.length === 1 ? 'send' : 'sends'}`
       } else {
         const last = Math.max(lastCall.get(pid) ?? -Infinity, lastLog.get(pid) ?? -Infinity)
+        // A stall whose server's last line came before the window was over
+        // before it, as a call that settled before it is.
+        if (last < from) continue
         const shut = shutdowns.some(s => s.pid === pid && s.t >= open.t)
         const quiet = (lastCall.get(pid) ?? -Infinity) < now - STOPPED_MS && (lastLog.get(pid) ?? -Infinity) < now - STOPPED_MS
         tail = shut || quiet

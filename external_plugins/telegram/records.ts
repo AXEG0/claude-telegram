@@ -230,9 +230,11 @@ export function readArrivals(dir: string, o: { io?: Partial<RecordsIo> } = {}): 
   const read = (name: string) => {
     const path = join(dir, name)
     let r = readWhole(io, path)
-    // A copy a compaction rewrote during its own read is read again.
+    // A copy a compaction rewrote during its own read is read again. The live
+    // file is not: a compaction renames a new file over it, which leaves the
+    // handle read whole, and the copy read after it holds every line it held.
     for (;;) {
-      if (r.text === undefined || !r.id) break
+      if (name !== 'arrivals.jsonl.1' || r.text === undefined || !r.id) break
       let now: FileId | undefined
       try { now = io.stat(path) } catch {}
       if (now && same(now, r.id)) break

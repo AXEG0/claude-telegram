@@ -237,6 +237,11 @@ describe('the summary', () => {
     expect(out).toContain(`  server 4: since ${at(D + 14 * M)}, opened ${at(D + 15 * M)}; ended with its server: its last line is at ${at(D + H - 10 * S)}; a restart loses the record\n`)
     expect(out).toContain(`  server 5: since ${at(D + 44 * M)}, opened ${at(D + 45 * M)}; still open; its server's last line is at ${at(D + H - 30 * S)}\n`)
     expect(rowsOf(out)).toContain(`${at(D + 5 * M)} log  1 [flood] telegram channel: ${FLOOD_LINE}sendMessage to chat 1: 429, retry after 5 s, held until 09:05:05 UTC (Telegram: Too Many Requests)`)
+    // A window after a stopped server's last line holds none of its stall.
+    const later = run(dir, { from: D + 55 * M })
+    expect(later).not.toContain('  server 3: ')
+    expect(later).toContain('  server 4: ')
+    expect(later).toContain('  server 5: ')
     // A past window: the server's files run an hour past it with no close.
     const past = run(dir, { from: D + 40 * M, to: D + 50 * M + S, now: D + 5 * H })
     expect(past).toContain(`  server 5: since ${at(D + 44 * M)}, opened ${at(D + 45 * M)}; ended with its server: its last line is at ${at(D + H - 30 * S)}; a restart loses the record\n`)
