@@ -205,6 +205,19 @@ describe('the summary', () => {
     expect(rows).toContain(`${at(D + 7 * M - 3)} call 1 sendMessage chat 1: no answer HttpError/ECONNREFUSED, never left, 3 ms`)
   })
 
+  test('T5: the writes left unanswered are listed in the order they left, across a rotation and servers whose names sort against their times', () => {
+    const dir = folder()
+    const send = (pid: number, t: number) => call(pid, t, { call: 'sendMessage', chat: '1', ok: null, error: 'HttpError/AbortError' })
+    // Read in the files' order: 40, then the older .1's 5, then server 10's
+    // 50, then server 2's 10.
+    put(dir, 'calls-1.jsonl.1', [send(1, D + 5 * M)])
+    put(dir, 'calls-1.jsonl', [send(1, D + 40 * M)])
+    put(dir, 'calls-2.jsonl', [send(2, D + 10 * M)])
+    put(dir, 'calls-10.jsonl', [send(10, D + 50 * M)])
+    const list = run(dir).split('writes Telegram left unanswered:\n')[1]!.split('\nfailed polls')[0]!.split('\n')
+    expect(list).toEqual([5, 10, 40, 50].map(m => `  ${at(D + m * M - 100)} sendMessage chat 1: no answer HttpError/AbortError, 100 ms`))
+  })
+
   test('T6: failed polls, conflicts and polling errors apart; stalls paired per server, closed, not handed, ended with their server or still open; a 429 line marked', () => {
     const dir = folder()
     const entry = { tool: 'reply', chat: '1', began: at(D), ended: at(D), words: 'odd ): { words' }
@@ -244,6 +257,23 @@ describe('the summary', () => {
     // A past window: the server's files run an hour past it with no close.
     const past = run(dir, { from: D + 40 * M, to: D + 50 * M + S, now: D + 5 * H })
     expect(past).toContain(`  server 5: since ${at(D + 44 * M)}, opened ${at(D + 45 * M)}; ended with its server: its last line is at ${at(D + H - 30 * S)}; a restart loses the record\n`)
+  })
+
+  test('T6: failed polls, conflicts and polling errors give their first and last by time, across a rotation and servers whose names sort against their times', () => {
+    const dir = folder()
+    const lines = (pid: number, t: number) => [
+      log(pid, t, `${POLL_FAILED}45.0 s: no answer within 45 s`),
+      log(pid, t + S, `${CONFLICT}, retrying in 1s`),
+      log(pid, t + 2 * S, `${POLLING_ERROR}GrammyError: 401, retrying in 1s`),
+    ]
+    // Read in the files' order: 20, then the older .1's 1, then server 10's
+    // 30, then server 2's 10.
+    put(dir, 'server-1.jsonl.1', lines(1, D + M))
+    put(dir, 'server-1.jsonl', lines(1, D + 20 * M))
+    put(dir, 'server-2.jsonl', lines(2, D + 10 * M))
+    put(dir, 'server-10.jsonl', lines(10, D + 30 * M))
+    const span = (off: number) => `4, first ${at(D + M + off)}, last ${at(D + 30 * M + off)}`
+    expect(run(dir)).toContain(`\nfailed polls: ${span(0)}; conflicts: ${span(S)}; polling errors: ${span(2 * S)}\n`)
   })
 })
 

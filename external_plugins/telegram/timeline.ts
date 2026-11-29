@@ -175,6 +175,12 @@ export function timeline(dir: string, o: Options): string {
 
   const read = readLogs(dir, { onCall, onLog, io: o.io, chunk: o.chunk })
   const arrivals = readArrivals(dir, { io: o.io })
+  // The reader hands the lines over file by file, the servers in their
+  // names' order and a live file before its older .1, so a window across a
+  // rotation or several servers reads them out of time order. Every part
+  // below reads them by time: a call by when it left, a log line by its own.
+  calls.sort((a, b) => leftAt(a) - leftAt(b))
+  logs.sort((a, b) => a.t - b.t)
 
   // The arrivals: each entry's update read once, the ties its bot senders
   // give, and the ids its new messages hold.
