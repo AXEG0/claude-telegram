@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, readFileSync, writeFileSync } from 'fs'
-import { join } from 'path'
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'fs'
+import { dirname, join } from 'path'
 import { calls, cleanup, driveClock, inTexts, start, state, until, wait } from './fixtures/harness.ts'
 import fixture from './fixtures/channel-argv.json'
 import { BOT_FILE_GAP_MS } from './batch.ts'
@@ -57,8 +57,8 @@ async function bridged(access: object = {}) {
 
 // The one message Claude gets: the text whole, every file and every id. One
 // that holds words also names text_path, a file in the receiver's inbox/texts
-// holding its content byte for byte; one of file labels alone names none (see
-// inbound-text.ts).
+// holding its content byte for byte, 0600 in a 0700 folder; one of file labels
+// alone names none (see inbound-text.ts).
 function expectOne(dir: string, inbound: { content: string; meta: Record<string, string> }[], content: string, names: string[], messages: number, words = true) {
   expect(inbound.map(n => n.content)).toEqual([content])
   const { meta } = inbound[0]!
@@ -73,6 +73,7 @@ function expectFile(dir: string, n: { content: string; meta: Record<string, stri
   if (!words) return expect('text_path' in n.meta).toBe(false)
   expect(n.meta.text_path).toEqual(inTexts(dir))
   expect(readFileSync(n.meta.text_path!).equals(Buffer.from(n.content, 'utf8'))).toBe(true)
+  expect([statSync(n.meta.text_path!).mode & 0o777, statSync(dirname(n.meta.text_path!)).mode & 0o777]).toEqual([0o600, 0o700])
 }
 
 describe.skipIf(process.platform !== 'linux')('a reply from this plugin to another bot running it', () => {
