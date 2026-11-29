@@ -28,7 +28,7 @@ import { fetchPhoto, inboxId, STT_KINDS, sttConfig, transcribeTelegramFile, type
 import { createArrivals, PERMISSION_NOT_REPLAYED, type DoneSeed, type ReplayEntry, type ResultLine, type ResultSeed } from './arrivals.ts'
 import { AGENT_TICK_MS, agentEventFile, CHAT_GAP_MS, CLOSING_EDIT_MS, createAgentStream, createEventReader } from './agents.ts'
 import { createPanelStore } from './panels.ts'
-import { createCopy, logCall, setupLog, type Copy, type CopyLine } from './log.ts'
+import { createCopy, logCall, logWords, readWords, setupLog, type Copy, type CopyLine } from './log.ts'
 import { editRichParsed, formatOf, formatSchema, paragraphsText, plainFallback, RICH_INSTRUCTIONS, RICH_PART_BYTES, richEditParse, richEnabled, sendRich, type RawApi } from './rich.ts'
 import { metaText, replyMeta } from './reply.ts'
 import { messageKind, readRich, richFileMeta, richOf, safeName } from './received.ts'
@@ -760,18 +760,41 @@ class WentElsewhere extends Error {}
 
 // The opening words of each recent message the bot sent through reply, or
 // last wrote with edit_message, for the reaction event. See reaction.ts.
+// Each message it takes is also written to the call record as a words line
+// (see logWords in log.ts).
 const sentWords = createTextMemory()
 
 // What each recent message the bot sent through reply holds: text, a file
 // with no text, or a file whose caption holds text, as Telegram's answer for
 // the file says. A reply with files names it, and edit_message edits the
 // text where it lives. Like sentWords, it lives in this process and keeps the
-// latest thousand messages, so a message sent before the server started, or
-// followed by a thousand newer ones through reply, is edited as before.
+// latest thousand messages. A message it does not hold is read from the words
+// lines of the call record (see readWords in log.ts), and one neither holds
+// is edited as before.
 type Holds = 'text' | 'file' | 'caption'
 const sentHolds = createTextMemory()
 const HOLDS_LABEL: Record<Holds, string> = { text: 'text', file: 'file', caption: 'file with text caption' }
 const fileHolds = (sent: { caption?: string }): Holds => sent.caption ? 'caption' : 'file'
+
+// A message Telegram took from a reply, or a text or caption edit_message
+// wrote: its opening words, and for a reply's message what it holds, go to
+// this server's memories as before, then its words line to the call record,
+// handed the text itself, never its opening.
+function remember(chat: string | number, message_id: number, text: string, holds?: Holds): void {
+  sentWords.remember(String(chat), message_id, opening(text))
+  if (holds !== undefined) sentHolds.remember(String(chat), message_id, holds)
+  logWords(chat, message_id, text, holds)
+}
+
+// A sent message's opening words, for a reaction or a press that arrives
+// without them: the newest words line of any server's call record first, so
+// another session's edit counts too, then this server's own memory.
+const sentOpening = (chat: string | number, message_id: number): string | undefined =>
+  readWords(STATE_DIR, chat, message_id).words ?? sentWords.get(String(chat), message_id)
+// What a sent message holds, for edit_message with text: this server's memory
+// first, which is exact for every message it holds, then the call record.
+const holdsOf = (chat: string | number, message_id: number): Holds | undefined =>
+  (sentHolds.get(String(chat), message_id) ?? readWords(STATE_DIR, chat, message_id).holds) as Holds | undefined
 
 const mcp = new Server(
   { name: 'telegram', version: '1.0.0' },
@@ -1380,8 +1403,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         }
         const wentTo = (sent: { message_id: number; chat: { id: number } }, words: string, holds: Holds) => {
           if (!toBot || String(sent.chat.id) === chat_id) {
-            sentWords.remember(String(sent.chat.id), sent.message_id, opening(words))
-            sentHolds.remember(String(sent.chat.id), sent.message_id, holds)
+            remember(String(sent.chat.id), sent.message_id, words, holds)
             return
           }
           peers.forget(chat_id)
@@ -1486,10 +1508,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
                   replyTo: n => reply_to != null && replyMode !== 'off' && (replyMode === 'all' || n === 0) ? reply_to : undefined,
                   plainChunks: t => chunk(t, limit, mode),
                   progress: rich,
-                  sent: (id, words) => {
-                    sentWords.remember(chat_id, id, opening(words))
-                    sentHolds.remember(chat_id, id, 'text')
-                  },
+                  sent: (id, words) => remember(chat_id, id, words, 'text'),
                   markup: textMarkup,
                 })
               } catch (err) {
@@ -1610,9 +1629,10 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // recorded: a file's caption takes what Telegram keeps of it, 1 to
         // 1024 characters as Telegram counts them on a send and an edit alike,
         // and a file with no text
-        // takes none. A message the record does not hold is edited as before.
+        // takes none. A message neither this server's memory nor the call
+        // record holds is edited as before.
         // See telegramTrim and captionLength in bots.ts for the evidence.
-        const holds = text !== undefined ? sentHolds.get(chat_id, message_id) as Holds | undefined : undefined
+        const holds = text !== undefined ? holdsOf(chat_id, message_id) : undefined
         if (holds === 'file') throw new Error(`message ${message_id} holds a file with no text, so it has no text to edit; nothing was edited`)
         const caption = holds === 'caption' ? telegramTrim(text!) : undefined
         if (caption === '') throw new Error('a caption needs text once its ends are trimmed; nothing was edited')
@@ -1644,7 +1664,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           // A caption goes plain, as every message to a bot does.
           await edited(() => changeKeyboard(chat_id, message_id, rows, (markup, limit) =>
             noted(copy, 'editMessageCaption', { caption }, () => limit(signal => bot.api.editMessageCaption(chat_id, message_id, { caption, ...(markup ? { reply_markup: markup as never } : {}) }, signal)), message_id), text))
-          sentWords.remember(chat_id, message_id, opening(text))
+          remember(chat_id, message_id, text)
           return { content: [{ type: 'text', text: `edited (id: ${args.message_id}); its caption holds the new text${copyNote()}` }] }
         }
         // An edit in a bot's chat goes plain, like a reply. See bots.ts.
@@ -1663,7 +1683,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
               ...(markup ? { reply_markup: markup as never } : {}),
             }, signal)), message_id), text))
         // A reaction to the message then quotes its new text.
-        sentWords.remember(chat_id, message_id, opening(text))
+        remember(chat_id, message_id, text)
         return { content: [{ type: 'text', text: `edited (id: ${args.message_id})${copyNote()}` }] }
       }
       default:
@@ -1772,6 +1792,11 @@ function sendVerdict(request_id: string, behavior: string, seed: { update_id: nu
 // The text Claude last got for each recent message, so an edit that leaves it
 // unchanged sends nothing. See edit.ts.
 const texts = createTextMemory()
+// The messages that came in as the record of arrivals held them when polling
+// started, as "<chat>:<id>", read by the polling server's replay before its
+// first reaction, so a reaction on one of the sender's own messages sends
+// nothing after a restart too. See arrivals.ts.
+let cameIn = new Set<string>()
 
 function shutdown(): void {
   if (shuttingDown) return
@@ -1916,6 +1941,11 @@ async function press(ctx: Context): Promise<void> {
   const chat_id = String(msg.chat.id)
   const message_id = msg.message_id
   const update_id = ctx.update.update_id
+  // The message's opening words: from the message Telegram returned, else,
+  // once and before any lock is taken, from the call record or this server's
+  // memory.
+  const shown = msg.text ?? msg.caption ?? richOf(msg)?.plain
+  const words = shown?.trim() ? opening(shown) : sentOpening(chat_id, message_id)
   // Whether the keyboard gets its swap once the lock is let go.
   let swapping = false
   // When the press's start line was written.
@@ -1925,13 +1955,12 @@ async function press(ctx: Context): Promise<void> {
   // on: the start line and the take stand for the next server, and the press
   // gets the answer a delivered one gets, never the notice to press again.
   const handOver = () => {
-    const words = msg.text ?? msg.caption ?? richOf(msg)?.plain
     const item = pressEvent({
       chat_id,
       message_id,
       label,
       from: ctx.from,
-      words: words?.trim() ? opening(words) : sentWords.get(chat_id, message_id),
+      words,
       // A replayed press keeps the time the server first got it.
       at: stored?.sent ?? at,
     })
@@ -2272,7 +2301,11 @@ bot.on('message_reaction', async ctx => {
   const r = ctx.messageReaction
   if (r.chat.type !== 'private') return
   if (!admitted(loadAccess(), ctx)) return
-  const item = reactionEvent(r, ctx.reactions().emojiAdded, texts, sentWords)
+  // The sender's own messages: those Claude got since the start, then those
+  // the record of arrivals held at it. The bot's: the call record's newest
+  // words, then this server's memory.
+  const inbound = { get: (chat: string, id: number) => texts.get(chat, id) ?? (cameIn.has(`${chat}:${id}`) ? '' : undefined) }
+  const item = reactionEvent(r, ctx.reactions().emojiAdded, inbound, { get: sentOpening })
   if (!item) return
   // The owner's own reaction counts by its emoji alone, never the quoted
   // opening words, and a replayed one not at all. See owner-words.ts.
@@ -2588,7 +2621,8 @@ async function replayArrivals(): Promise<void> {
   if (replayed) return
   replayed = true
   try {
-    const { replay, skip } = arrivals.open()
+    const { replay, skip, inbound } = arrivals.open()
+    cameIn = inbound
     await arrivals.replay(replay, async (update: unknown, entry: ReplayEntry) => {
       if (update && typeof update === 'object') {
         arrived.set(update, Date.now())

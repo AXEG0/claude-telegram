@@ -598,7 +598,7 @@ describe.skipIf(process.platform !== 'linux')('answer buttons in the running ser
     await srv.close()
   }, 15000)
 
-  test('a press Telegram returns without the message’s text takes the opening words from what the server sent, else names the message by its number', async () => {
+  test('a press Telegram returns without the message’s text takes the opening words from what a server sent, after a restart too, else names the message by its number', async () => {
     const dir = state()
     const srv = await channel(dir)
     const m = await ask(srv, 'Ship the release?')
@@ -607,7 +607,7 @@ describe.skipIf(process.platform !== 'linux')('answer buttons in the running ser
     await until(() => pressed(srv).length === 1)
     expect(pressed(srv)[0].content).toBe(`Pressed "No" on message ${m}: "Ship the release?"`)
     await srv.close()
-    // A message the restarted server never sent goes by its number alone.
+    // The restarted server reads what the first one sent from the call record.
     const again = await channel(dir, { ids: 200 })
     ok(await tool(again, 'edit_message', { chat_id: '1', message_id: String(m), buttons: [['Yes', 'No']] }))
     // Under an update id the record does not hold, as Telegram never reuses
@@ -615,7 +615,13 @@ describe.skipIf(process.platform !== 'linux')('answer buttons in the running ser
     const q = press(dir, m, 'Yes')
     deliver(dir, [{ update_id: 2, ...q.update }])
     await until(() => pressed(again).length === 1)
-    expect(pressed(again)[0].content).toBe(`Pressed "Yes" on message ${m}`)
+    expect(pressed(again)[0].content).toBe(`Pressed "Yes" on message ${m}: "Ship the release?"`)
+    // A message no server on the state folder sent goes by its number alone.
+    ok(await tool(again, 'edit_message', { chat_id: '1', message_id: '9001', buttons: [['Yes', 'No']] }))
+    const n = press(dir, 9001, 'No')
+    deliver(dir, [{ update_id: 3, ...n.update }])
+    await until(() => pressed(again).length === 2)
+    expect(pressed(again)[1].content).toBe('Pressed "No" on message 9001')
     await again.close()
   }, 20000)
 

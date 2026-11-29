@@ -1,9 +1,10 @@
 // The writer, run in a child process on a temporary state folder, so the test
 // runner's own stderr and console stay untouched.
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { readWords } from './log.ts'
 
 const CHILD = join(import.meta.dir, 'fixtures', 'log-child.ts')
 // The server log's bound, 1 MiB.
@@ -191,5 +192,138 @@ describe('the call record', () => {
     expect(JSON.parse(r.out)).toEqual({ logs: false })
     expect(r.err).toBe('')
     expect(readdirSync(dir)).toEqual([])
+  })
+})
+
+// The raw lines of a file, an empty one where a line starts fresh.
+const rawLines = (f: string) => read(f).split('\n').slice(0, -1).map(l => (l ? JSON.parse(l) : ''))
+// A words line or a call line as a server writes it, for planted files.
+const wordsLine = (at: string, pid: number, chat: unknown, message_id: number, words: string, holds?: string) =>
+  JSON.stringify({ at, pid, version: 'v', chat, message_id, words, ...(holds ? { holds } : {}) })
+const callLine = (at: string, pid: number, fields: object) => JSON.stringify({ at, pid, version: 'v', ...fields })
+const T0 = Date.UTC(2026, 10, 29, 8, 0, 0)
+const iso = (s: number) => new Date(T0 + s * 1000).toISOString()
+function plant(dir: string, files: Record<string, string[]>): void {
+  mkdirSync(join(dir, 'logs'), { recursive: true })
+  for (const [name, ls] of Object.entries(files)) writeFileSync(join(dir, 'logs', name), ls.map(l => `${l}\n`).join(''))
+}
+
+describe('the words lines', () => {
+  test('L1 a words line lands in the call file with the envelope, the chat as text and holds when given, never in the server log or on stderr, and before setup nowhere', async () => {
+    const dir = fresh()
+    const r = await run(dir, 'words')
+    expect(r.code).toBe(0)
+    expect(records(callFile(dir, r.pid))).toEqual([
+      { at: expect.any(String), pid: r.pid, version: VERSION, chat: '1', message_id: 7, words: 'Deploy finished. Merge?', holds: 'text' },
+      { at: expect.any(String), pid: r.pid, version: VERSION, chat: '7050', message_id: 8, words: 'an edit, given a numeric chat' },
+    ])
+    expect(read(callFile(dir, r.pid))).toContain('"chat":"7050"')
+    expect(statSync(callFile(dir, r.pid)).mode & 0o777).toBe(0o600)
+    expect(existsSync(logFile(dir, r.pid))).toBe(false)
+    expect(r.err).toBe('')
+    const before = fresh()
+    const b = await run(before, 'words-before-setup')
+    expect(JSON.parse(b.out)).toEqual({ logs: false })
+    expect(b.err).toBe('')
+    expect(readdirSync(before)).toEqual([])
+  })
+
+  test('L1 the bot token, and a token-shaped text, that the cut at 100 code points would split are masked whole before the cut, and the words run on after the mask', async () => {
+    const dir = fresh()
+    const r = await run(dir, 'words-mask')
+    expect(r.code).toBe(0)
+    const [token, shaped] = records(callFile(dir, r.pid))
+    expect(token.words).toBe('a'.repeat(60) + '<masked>' + 'b'.repeat(31) + '…')
+    expect(shaped.words).toBe('a'.repeat(70) + '<masked>' + '.'.repeat(21) + '…')
+    // No part of either, their first characters included.
+    const words = `${token.words}${shaped.words}`.split('<masked>').join('')
+    for (const part of ['Q', '7', '5', ':', 'k']) expect([part, words.includes(part)]).toEqual([part, false])
+  })
+
+  test('L2 a words line that cannot be written leaves the next line on its own line and no lost; a call line that cannot be written is counted on the next call line, never on a words line', async () => {
+    const dir = fresh()
+    const r = await run(dir, 'words-lost')
+    expect(r.code).toBe(0)
+    expect(rawLines(callFile(dir, r.pid)).map(x => (x ? [x.call ?? x.words, x.lost] : ''))).toEqual([
+      '', ['b', undefined], '', ['w2', undefined], ['d', 1],
+    ])
+    expect(r.err).toBe('')
+  })
+
+  test('L3 words lines count toward the 16 MiB bound: the file they push past it moves to .1, where the reader still finds them', async () => {
+    const dir = fresh()
+    const r = await run(dir, 'words-bound')
+    expect(JSON.parse(r.out)).toEqual({ calls: false, moved: true })
+    expect(readWords(dir, '1', 9)).toEqual({ words: 'before the crossing' })
+    expect(readWords(dir, '1', 10)).toEqual({ words: 'the crossing line' })
+  })
+
+  test('L4 the reader takes the newest words across servers and a .1, holds from the reply, keeps chats apart, and takes no call line, no other id, no torn line and no id inside words', () => {
+    const dir = fresh()
+    const tricky = 'a "quote", a back\\slash and "message_id":44, inside'
+    plant(dir, {
+      // Server 101 rotated: the reply's line in its .1, an edit in its live file.
+      'calls-101.jsonl.1': [wordsLine(iso(0), 101, '1', 44, 'the reply', 'text')],
+      'calls-101.jsonl': [
+        wordsLine(iso(10), 101, '1', 44, 'the first edit'),
+        callLine(iso(11), 101, { call: 'editMessageText', chat: '1', ok: true, message_id: 44 }),
+        callLine(iso(12), 101, { call: 'editMessageText', chat: '1', ok: false, message_id: 44, error_code: 400 }),
+        // A line with a call is never a words line, whatever it carries.
+        callLine(iso(50), 101, { call: 'sendMessage', chat: '1', ok: true, message_id: 44, words: 'a call line' }),
+      ],
+      // Server 202: a newer edit of 44, ids 441 and 4410, 44 in chat 2, a
+      // file's reply, words that quote, and a torn last line.
+      'calls-202.jsonl': [
+        wordsLine(iso(20), 202, '1', 44, 'the newest edit'),
+        wordsLine(iso(60), 202, '1', 441, 'message 441'),
+        wordsLine(iso(60), 202, '1', 4410, 'message 4410'),
+        wordsLine(iso(60), 202, '2', 44, 'chat 2 message 44', 'file'),
+        wordsLine(iso(30), 202, '1', 45, tricky, 'caption'),
+        '{"at":"2026-11-29T09:00:00.000Z","pid":202,"version":"v","chat":"1","message_id":44,"words":"torn',
+      ],
+    })
+    expect(readWords(dir, '1', 44)).toEqual({ words: 'the newest edit', holds: 'text' })
+    expect(readWords(dir, 1, 44)).toEqual({ words: 'the newest edit', holds: 'text' })
+    expect(readWords(dir, '2', 44)).toEqual({ words: 'chat 2 message 44', holds: 'file' })
+    expect(readWords(dir, '1', 441)).toEqual({ words: 'message 441' })
+    expect(readWords(dir, '1', 45)).toEqual({ words: tricky, holds: 'caption' })
+    expect(readWords(dir, '1', 4)).toEqual({})
+    expect(readWords(dir, '3', 44)).toEqual({})
+  })
+
+  test('L4 a chat written as a number is found asked as text, and one written as text asked as a number', () => {
+    const dir = fresh()
+    plant(dir, { 'calls-7.jsonl': [wordsLine(iso(0), 7, 7050, 1, 'numeric chat'), wordsLine(iso(0), 7, '7051', 2, 'text chat')] })
+    expect(readWords(dir, '7050', 1)).toEqual({ words: 'numeric chat' })
+    expect(readWords(dir, 7051, 2)).toEqual({ words: 'text chat' })
+  })
+
+  test('L4 a missing logs folder, or a regular file at logs, gives nothing, and a folder planted at a call file\'s name is passed over while every other file is read', () => {
+    const missing = fresh()
+    expect(readWords(missing, '1', 44)).toEqual({})
+    const regular = fresh()
+    writeFileSync(join(regular, 'logs'), 'a regular file where the folder goes')
+    expect(readWords(regular, '1', 44)).toEqual({})
+    const dir = fresh()
+    plant(dir, { 'calls-202.jsonl': [wordsLine(iso(0), 202, '1', 44, 'read past the folder')] })
+    // Listed first, so the file after it must still be read.
+    mkdirSync(join(dir, 'logs', 'calls-100.jsonl'))
+    expect(readWords(dir, '1', 44)).toEqual({ words: 'read past the folder' })
+  })
+
+  test('L5 a rotation after the listing, or between the live file\'s read and the .1\'s, hides no line', () => {
+    const live = (dir: string) => join(dir, 'logs', 'calls-5.jsonl')
+    const rotate = (dir: string) => renameSync(live(dir), `${live(dir)}.1`)
+    // Renamed after the listing, before the reads.
+    const a = fresh()
+    plant(a, { 'calls-5.jsonl': [wordsLine(iso(0), 5, '1', 44, 'kept across the rotation')] })
+    const listed = readWords(a, '1', 44, { list: d => { const names = readdirSync(d); rotate(a); return names } })
+    expect(listed).toEqual({ words: 'kept across the rotation' })
+    // Renamed after the first file read, before the second.
+    const b = fresh()
+    plant(b, { 'calls-5.jsonl': [wordsLine(iso(0), 5, '1', 44, 'kept across the rotation')] })
+    let reads = 0
+    const between = readWords(b, '1', 44, { read: f => { const body = readFileSync(f, 'utf8'); if (++reads === 1) rotate(b); return body } })
+    expect(between).toEqual({ words: 'kept across the rotation' })
   })
 })

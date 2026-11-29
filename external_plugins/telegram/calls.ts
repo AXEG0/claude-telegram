@@ -4,7 +4,9 @@
 // log.ts), lists every hold Telegram put on a chat, and prints the hours
 // before the block's first refusal. It reads only, writes nothing, calls
 // nothing, and prints to stdout alone, a usage error included. Node's
-// built-ins only, so it runs with no install.
+// built-ins only, so it runs with no install. The files also hold words lines
+// (see logWords in log.ts), which it reads past: a line with no call and a
+// text words is neither a call nor a line that does not parse.
 //
 //   bun calls.ts [--state <folder>] [--chat <id or @name>]... [--to <UTC time>] [--hours <n>]
 import { readdirSync, readFileSync } from 'fs'
@@ -53,6 +55,8 @@ export function readLines(dir: string): { lines: Line[]; files: FileInfo[]; skip
       // counted and skipped, and the lines after it are read.
       let l: Line
       try { l = JSON.parse(text) } catch { skipped++; continue }
+      // A words line is read past, before the skip count.
+      if (l && typeof l === 'object' && l.call === undefined && typeof (l as { words?: unknown }).words === 'string') continue
       const t = typeof l?.at === 'string' ? Date.parse(l.at) : NaN
       if (!Number.isFinite(t) || typeof l.call !== 'string') { skipped++; continue }
       lines.push({ ...l, t, file: name })
