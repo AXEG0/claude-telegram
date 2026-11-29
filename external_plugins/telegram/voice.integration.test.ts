@@ -430,6 +430,26 @@ describe.skipIf(process.platform !== 'linux')('the replay of the record at start
     await channel.close()
   }, 20000)
 
+  test('I13b a recorded text quoting part of a rich reply, its entry unfinished, reaches the next server once with the words quoted', async () => {
+    const dir = state()
+    const replied = {
+      message_id: 90, date: seconds(), chat: dmOf(OWNER), from: { id: 123, is_bot: true, first_name: 'Test', username: BOT },
+      rich_message: { blocks: [{ type: 'paragraph', text: ['Two ways on. ', { type: 'bold', text: 'Roll back first.' }] }] },
+    }
+    const quote = { text: '', rich_texts: [{ type: 'bold', text: 'Roll back first.' }], position: 13, is_manual: true }
+    writeRecord(dir, [startLine(message(1, OWNER, { text: 'why this one?', reply_to_message: replied, quote }))])
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => channel.inbound().length > 0, 6000)
+    await until(() => doneLine(dir, 1) !== undefined, 4000)
+    await wait(500)
+    expect(channel.inbound().map(n => [n.content, n.meta.reply_to_message_id, n.meta.reply_to_user, n.meta.reply_quote])).toEqual([
+      ['why this one?', '90', 'this bot', 'Roll back first.'],
+    ])
+    expect(doneLine(dir, 1)).toMatchObject({ outcome: 'delivered' })
+    await channel.close()
+  }, 20000)
+
   test('I14 entries over 24 h old are closed, not replayed, while a younger one is, and an old finished id never drops a new update', async () => {
     const dir = state()
     const now = Date.now()

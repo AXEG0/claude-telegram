@@ -359,7 +359,9 @@ message (a voice note, audio file, video, video note, sticker, or a person's
 text starting with `/`) sends the waiting batch first and then goes alone; a
 bot's text starting with `/` joins like any text. A message from another sender
 in the chat, or one replying to a different message than an earlier reply in
-the batch, sends the waiting batch first and starts its own.
+the batch, or, when the message it replies to is in another chat whose messages
+Telegram gives no id (a private chat or a basic group), quoting different words,
+sends the waiting batch first and starts its own.
 
 ### Replies and quotes
 
@@ -368,7 +370,9 @@ A message that replies to another carries what it replies to on the tag:
 `reply_to_text` on one line and shortened to 300 characters, `reply_to_kind`
 for a photo, voice note or other media, and `reply_quote` for the part the
 sender highlighted. A reply to one of the bot's rich messages carries the text
-of its blocks.
+of its blocks. A quote from a rich message carries the words highlighted too,
+on one line, a quote across several paragraphs with a space between them, a
+custom emoji as its emoji and a formula as its source.
 
 ### Edits
 
