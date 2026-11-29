@@ -132,7 +132,7 @@ describe('the window', () => {
 })
 
 describe("a bot's two names", () => {
-  test('T3: tied by its own message, the opened chat line, a stall opened or closed line and one message seen under both, by a call or an arrival; a name nothing ties said so; refused, unanswered and group calls tie nothing; the name a stall line gives read in lower case; --chat naming the chat by both in the window line and the calls heading; a bot renamed joined by both names; a name given to --chat that nothing ties said so', () => {
+  test('T3: tied by its own message, the opened chat line, a stall opened or closed line and one message seen under both, by a call or an arrival; a name nothing ties said so; refused, unanswered and group calls tie nothing; the name a stall line gives read in lower case; --chat naming the chat by both in the window line and the calls heading; a bot renamed joined by both names; a name given to --chat that nothing ties said so; the opened chat line marked in its row', () => {
     const dir = folder()
     const [A, B, C, E, F, G, U] = ['peer_one', 'peer_two', 'peer_three', 'peer_four', 'peer_five', 'peer_six', 'peer_seven'].map(bot)
     // A reaction in private chat 7010 naming message 600, from a sender that
@@ -183,6 +183,7 @@ describe("a bot's two names", () => {
     expect(out).toContain(`  ${F} is tied to 7008 and 7009, so joined to neither\n`)
     expect(out).toContain(`  ${G} is 7010, by message 600, seen under both\n`)
     expect(out).toContain(`  ${U}: no record ties it to a number, read as a chat of its own\n`)
+    expect(rowsOf(out)).toContain(`${at(D + 2 * M)} log  1 [opened chat] telegram channel: ${openedChatLine('7003', 'peer_two')}`)
     const in7002 = run(dir, { chats: ['7002'] })
     expect(in7002).toContain(`\nwindow: ${tg(D)} to ${tg(D + H)}, chat 7002 ${A}\n`)
     expect(in7002).toContain(`\ncalls in the window, chat 7002 ${A}: accepted, refused by code, no answer\n`)
@@ -304,7 +305,7 @@ describe('the summary', () => {
     expect(rowsOf(one).filter(r => r.includes(' chat 1'))).toHaveLength(2)
   })
 
-  test('T6: failed polls, conflicts and polling errors apart; stalls paired per server, closed, not handed, ended with their server or still open; a 429 line marked; a log line outside the window neither counted nor listed', () => {
+  test('T6: failed polls, conflicts and polling errors apart; stalls paired per server, closed, not handed, ended with their server or still open; each kind of line the timeline marks carrying its mark, a 429 line among them; a log line outside the window neither counted nor listed', () => {
     const dir = folder()
     const entry = { tool: 'reply', chat: '1', began: at(D), ended: at(D), words: 'odd ): { words' }
     const closeObj = (since: number, until: number, by: string) => ({ since: at(since), until: at(until), closed_by: by, probe: by === 'setMyCommands', entries: [entry, entry] })
@@ -340,6 +341,14 @@ describe('the summary', () => {
     expect(out).toContain(`  server 5: since ${at(D + 44 * M)}, opened ${at(D + 45 * M)}; still open; its server's last line is at ${at(D + H - 30 * S)}\n`)
     expect(rowsOf(out)).toContain(`${at(D + 5 * M)} log  1 [flood] telegram channel: ${FLOOD_LINE}sendMessage to chat 1: 429, retry after 5 s, held until 09:05:05 UTC (Telegram: Too Many Requests)`)
     expect(rowsOf(out).filter(r => r.startsWith(`${at(D - M)} `) || r.startsWith(`${at(D + H)} `))).toEqual([])
+    // Each kind of line the timeline marks carries its mark in its row.
+    const marked = rowsOf(out)
+    expect(marked).toContain(`${at(D + 3 * M)} log  1 [conflict] telegram channel: ${CONFLICT}, retrying in 1s`)
+    expect(marked).toContain(`${at(D + 4 * M)} log  1 [polling error] telegram channel: ${POLLING_ERROR}GrammyError: 401, retrying in 1s`)
+    expect(marked).toContain(`${at(D + 10 * M)} log  1 [stall opened] telegram channel: ${stallLine('opened', { since: at(D + 9 * M), by: entry })}`)
+    expect(marked).toContain(`${at(D + 20 * M)} log  1 [stall closed] telegram channel: ${stallLine('closed', closeObj(D + 9 * M, D + 20 * M, 'setMyCommands'))}`)
+    expect(marked).toContain(`${at(D + 40 * M)} log  2 [stall not handed] telegram channel: ${stallLine('not handed', closeObj(D + 29 * M, D + 40 * M, 'sendChatAction'), 'pipe closed ): { odd')}`)
+    expect(marked).toContain(`${at(D + 16 * M)} log  4 [shutting down] telegram channel: ${SHUTTING_DOWN}`)
     // A window after a stopped server's last line holds none of its stall.
     const later = run(dir, { from: D + 55 * M })
     expect(later).not.toContain('  server 3: ')
