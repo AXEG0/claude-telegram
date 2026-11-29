@@ -171,8 +171,8 @@ describe('createBatcher', () => {
 
   test('a burst whose first text quotes part of a rich reply goes as one message carrying that quote', () => {
     const h = harness()
-    h.b.add('k', 'c', quoting(1, 'why this?', 'second part', richReply), TEXT_GAP_MS)
-    h.b.add('k', 'c', built(2, 'and how long?'), TEXT_GAP_MS)
+    h.b.handOn('k', 'c', quoting(1, 'why this?', 'second part', richReply), TEXT_GAP_MS)
+    h.b.handOn('k', 'c', built(2, 'and how long?'), TEXT_GAP_MS)
     h.advance(TEXT_GAP_MS)
     expect(h.out).toHaveLength(1)
     expect(h.out[0]!.content).toBe('why this?\nand how long?')
@@ -181,9 +181,9 @@ describe('createBatcher', () => {
 
   test('two quotes of different words from a rich message in another chat with no id go as two messages, each with its quote, and two of the same words join', () => {
     const h = harness()
-    h.b.add('k', 'c', quoting(1, 'this one?', 'first part', farReply), TEXT_GAP_MS)
-    h.b.add('k', 'c', quoting(2, 'or this?', 'second part', farReply), TEXT_GAP_MS)
-    h.b.add('k', 'c', quoting(3, 'yes, this', 'second part', farReply), TEXT_GAP_MS)
+    h.b.handOn('k', 'c', quoting(1, 'this one?', 'first part', farReply), TEXT_GAP_MS)
+    h.b.handOn('k', 'c', quoting(2, 'or this?', 'second part', farReply), TEXT_GAP_MS)
+    h.b.handOn('k', 'c', quoting(3, 'yes, this', 'second part', farReply), TEXT_GAP_MS)
     h.advance(TEXT_GAP_MS)
     expect(h.out.map(o => [o.meta.message_ids ?? o.meta.message_id, o.meta.reply_quote, o.meta.reply_to_user])).toEqual([
       ['1', 'first part', 'far'],
