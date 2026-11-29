@@ -122,7 +122,7 @@ describe('the window', () => {
 })
 
 describe("a bot's two names", () => {
-  test('T3: tied by its own message, the opened chat line, a stall line and one message seen under both, by a call or an arrival; a name nothing ties said so; refused, unanswered and group calls tie nothing', () => {
+  test('T3: tied by its own message, the opened chat line, a stall line and one message seen under both, by a call or an arrival; a name nothing ties said so; refused, unanswered and group calls tie nothing; the name a stall line gives read in lower case; --chat naming the chat by both in the window line and the calls heading', () => {
     const dir = folder()
     const [A, B, C, E, F, G, U] = ['peer_one', 'peer_two', 'peer_three', 'peer_four', 'peer_five', 'peer_six', 'peer_seven'].map(bot)
     // A reaction in private chat 7010 naming message 600, from a sender that
@@ -134,7 +134,9 @@ describe("a bot's two names", () => {
     ])
     put(dir, 'server-1.jsonl', [
       log(1, D + 2 * M, openedChatLine('7003', 'peer_two')),
-      log(1, D + 3 * M, stallLine('opened', { since: at(D + 3 * M), by: { tool: 'reply', chat: '7004', bot: C, began: at(D + 3 * M), words: 'hi' } })),
+      // A stall entry names the bot in Telegram's case, while the call record
+      // writes the name lower-cased: the tie reads it in lower case.
+      log(1, D + 3 * M, stallLine('opened', { since: at(D + 3 * M), by: { tool: 'reply', chat: '7004', bot: bot('Peer_Three'), began: at(D + 3 * M), words: 'hi' } })),
       log(1, D + 4 * M, openedChatLine('7008', 'peer_five')),
       log(1, D + 5 * M, openedChatLine('7009', 'peer_five')),
     ])
@@ -161,7 +163,10 @@ describe("a bot's two names", () => {
     expect(out).toContain(`  ${F} is tied to 7008 and 7009, so joined to neither\n`)
     expect(out).toContain(`  ${G} is 7010, by message 600, seen under both\n`)
     expect(out).toContain(`  ${U}: no record ties it to a number, read as a chat of its own\n`)
-    const by7002 = rowsOf(run(dir, { chats: ['7002'] }))
+    const in7002 = run(dir, { chats: ['7002'] })
+    expect(in7002).toContain(`\nwindow: ${tg(D)} to ${tg(D + H)}, chat 7002 ${A}\n`)
+    expect(in7002).toContain(`\ncalls in the window, chat 7002 ${A}: accepted, refused by code, no answer\n`)
+    const by7002 = rowsOf(in7002)
     expect(by7002.some(r => r.includes(`sendMessage chat 7002 ${A}: ok, message 60`))).toBe(true)
     expect(by7002.some(r => r.includes(' getMe: ok'))).toBe(true)
     expect(by7002.some(r => r.includes(' log  1 '))).toBe(true)
