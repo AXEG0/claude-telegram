@@ -1406,4 +1406,8 @@ no token for it; `live-check.test.ts` runs it with the stand-in in both
 places, and once more with Telegram replayed offline from Telegram's own
 answers in the last live run, kept in `fixtures/live-check-telegram.json`, so
 the suite fails once the stand-in stops answering a case as Telegram did. A
-case added to the check needs its answer from a live run in that file.
+case added to the check needs its answer from a live run in that file. A byte
+count in Telegram's words goes there as `{upload}` where it is the size of the
+case's upload and as `{max}` where it is the plugin's bound for a photo
+(`PHOTO_MAX_BYTES` in `photo.ts`), never as its digits, and the replay fills
+both in before it answers.

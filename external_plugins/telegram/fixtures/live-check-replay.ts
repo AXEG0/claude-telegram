@@ -7,7 +7,8 @@
 // name, method and `on`. A case's call is answered with Telegram's answer to
 // that case, the message an edit case edits with a message as Telegram sends
 // one, and each delete with success; a call out of that order fails the run.
-// grammY's client calls the fetch its Bot is given, not globalThis.fetch, so
+// A byte count Telegram's saved words hold as a placeholder is filled in from
+// the call's own upload (withCounts in uploads.ts). grammY's client calls the fetch its Bot is given, not globalThis.fetch, so
 // the replay takes the place of that fetch, as telegram-preload.ts does, under
 // an API root on a closed local port, and globalThis.fetch refuses every call.
 import { mock } from 'bun:test'
@@ -15,6 +16,7 @@ import { readFileSync } from 'fs'
 import { join } from 'path'
 import * as grammy from 'grammy'
 import type { Seen } from '../live-check.ts'
+import { requestFields, withCounts } from './uploads.ts'
 
 type Case = { name: string; method: string; on?: 'text' | 'file' }
 const answers = JSON.parse(readFileSync(join(import.meta.dir, 'live-check-telegram.json'), 'utf8')) as Record<string, Seen>
@@ -34,9 +36,9 @@ const replayFetch = (async (input: string | URL | Request, init?: RequestInit) =
   const url = input instanceof Request ? input.url : String(input)
   if (!url.startsWith(`${API_ROOT}/bot`)) throw new TypeError(`the replay refuses a call to ${url}`)
   const method = url.slice(url.lastIndexOf('/') + 1)
-  // An upload's stream is read to its end, as Telegram reads it.
-  const body = init?.body
-  if (body != null && typeof body !== 'string') for await (const _ of body as unknown as AsyncIterable<Uint8Array>) {}
+  // An upload's stream is read to its end, as Telegram reads it, each file's
+  // bytes counted as the stand-in counts them (uploads.ts).
+  const { sizes } = await requestFields(init)
   if (method === 'deleteMessage') return answer({ ok: true, result: true })
   const c = cases[next]
   if (!c) throw new TypeError(`the replay has no case left for ${method}`)
@@ -52,7 +54,19 @@ const replayFetch = (async (input: string | URL | Request, init?: RequestInit) =
   if (method !== c.method) throw new TypeError(`case ${c.name}: the replay expects ${c.method}, not ${method}`)
   next++
   based = false
-  if ('refused' in seen) return answer({ ok: false, error_code: 400, description: seen.refused }, 400)
+  // A refusal goes with its saved code, 400 where none is saved, and its
+  // words with their byte counts filled in: {upload} with the bytes of the
+  // call's one file, {max} with PHOTO_MAX_BYTES; a photo case's take with a
+  // message holding a photo, or a document where Telegram's answer held none.
+  if ('refused' in seen) {
+    const upload = () => {
+      const files = Object.values(sizes)
+      if (files.length !== 1) throw new TypeError(`case ${c.name}: the replay fills {upload} with the bytes of one file, and the call uploads ${files.length}`)
+      return files[0]!
+    }
+    return answer({ ok: false, error_code: seen.code ?? 400, description: withCounts(seen.refused, upload) }, seen.code ?? 400)
+  }
+  if ('photo' in seen) return answer({ ok: true, result: message(seen.photo ? { photo: [{ file_id: 'replayed', file_unique_id: 'replayed', width: 1, height: 1 }] } : { document }) })
   if ('text' in seen) return answer({ ok: true, result: message(seen.text === null ? {} : { text: seen.text }) })
   if ('captions' in seen) {
     return answer({ ok: true, result: seen.captions.map(caption => message({ document, media_group_id: 'replayed', ...(caption === null ? {} : { caption }) })) })
