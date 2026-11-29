@@ -5,11 +5,21 @@ import { join } from 'path'
 import * as grammy from 'grammy'
 import { pollFetch } from '../deadline.ts'
 import { BOT_CAPTION_MAX, captionLength, telegramClean, telegramTrim } from '../bots.ts'
+import { PHOTO_MAX_BYTES } from '../photo.ts'
+
+// The byte count of each file an upload carries, by its field, kept beside
+// the payload it was read into, never in it, so the log still shows each
+// file as its name alone.
+const uploadSizes = new WeakMap<object, Record<string, number>>()
 
 // A file upload goes as a multipart stream; its fields are logged as text and
 // each file as its name.
 async function payloadOf(options?: RequestInit): Promise<Record<string, unknown>> {
-  return attached(await fieldsOf(options))
+  const fields = await fieldsOf(options)
+  const out = attached(fields)
+  const sizes = uploadSizes.get(fields)
+  if (sizes) uploadSizes.set(out, sizes)
+  return out
 }
 async function fieldsOf(options?: RequestInit): Promise<Record<string, unknown>> {
   const body = options?.body
@@ -37,6 +47,8 @@ function multipartFields(body: Buffer, type: string): Record<string, unknown> {
   // The body's first boundary has no line break before it.
   const whole = Buffer.concat([Buffer.from('\r\n'), body])
   const out: Record<string, unknown> = {}
+  const sizes: Record<string, number> = {}
+  uploadSizes.set(out, sizes)
   for (let at = whole.indexOf(delimiter); at !== -1;) {
     const start = at + delimiter.length
     if (whole.subarray(start, start + 2).toString() === '--') break
@@ -49,6 +61,7 @@ function multipartFields(body: Buffer, type: string): Record<string, unknown> {
     if (name === undefined) throw new Error(`the test fixture finds no field name in a multipart part: ${JSON.stringify(head)}`)
     const file = /;filename=([^\r\n]*)/.exec(head)
     out[name] = file ? `file:${file[1]}` : FIELD_TEXT.decode(part.subarray(split + 4))
+    if (file) sizes[name] = part.length - split - 4
     at = next
   }
   return out
@@ -415,7 +428,24 @@ const textRefused = (method: string, payload: Record<string, unknown>) => {
 // no-break spaces, blank and over 1024, and for an album's first caption of
 // 1025 'x', and read the words of the edit's.
 const captionKept = telegramTrim
-const LONG_CAPTION = { error_code: 400, description: 'Bad Request: message caption is too long' }
+
+// An upload Telegram refuses for its bytes, whatever the call's other fields:
+// a photo over PHOTO_MAX_BYTES (photo.ts), the size Telegram takes as a
+// photo, and a file of no bytes, sent by any method. The words are TDLib's
+// own, "File of size N bytes is too big for a photo; the maximum size is M
+// bytes", M its constant of 10 times 2 to the 20th, and "File must be
+// non-empty" (FileLoaderUtils.cpp), as the Bot API server hands them on, its
+// first letter lowered; the live check's photo-over-bound and document-empty
+// cases hold them to Telegram's.
+const EMPTY_UPLOAD = { error_code: 400, description: 'Bad Request: file must be non-empty' }
+const uploadRefused = (method: string, payload: Record<string, unknown>) => {
+  const sizes = Object.values(uploadSizes.get(payload) ?? {})
+  if (sizes.includes(0)) return EMPTY_UPLOAD
+  const size = method === 'sendPhoto' ? Math.max(0, ...sizes) : 0
+  if (size <= PHOTO_MAX_BYTES) return undefined
+  return { error_code: 400, description: `Bad Request: file of size ${size} bytes is too big for a photo; the maximum size is ${PHOTO_MAX_BYTES} bytes` }
+}
+const LONG_CAPTION ={ error_code: 400, description: 'Bad Request: message caption is too long' }
 const LONG_EDIT_CAPTION = { error_code: 400, description: 'Bad Request: MEDIA_CAPTION_TOO_LONG' }
 const longCaption = (method: string, payload: Record<string, unknown>) => {
   const captions = method === 'sendMediaGroup' ? (payload.media as Record<string, unknown>[]).map(m => m.caption)
@@ -570,7 +600,7 @@ const answerCall = (async (url: string | URL | Request, options: RequestInit | u
     appendFileSync(process.env.TELEGRAM_TEST_API_LOG!, JSON.stringify({ pid: process.pid, method, payload, at: Date.now(), failed: rule.network }) + '\n')
     throw Object.assign(new TypeError(`${rule.network}: Unable to connect. Is the computer able to access the url?`), { code: rule.network })
   }
-  const refusal = textRefused(method, payload) ?? longCaption(method, payload) ?? editRefused(method, payload) ?? (rule?.lands ? undefined : rule?.error)
+  const refusal = uploadRefused(method, payload) ?? textRefused(method, payload) ?? longCaption(method, payload) ?? editRefused(method, payload) ?? (rule?.lands ? undefined : rule?.error)
   if (rule?.preMs) await Bun.sleep(rule.preMs)
   const to = n && !refusal ? recipient(payload.chat_id) : undefined
   if (to && nextId !== undefined && !redirectNumbers(payload.chat_id)) to.message_id = nextId++

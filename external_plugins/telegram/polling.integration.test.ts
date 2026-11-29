@@ -1277,6 +1277,19 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await t.sender.close()
   }, 15000)
 
+  test('to a bot, a lone image goes as a document with Telegram\'s content type detection as it was, and an empty file is refused naming it, before any call', async () => {
+    const t = await toPeerBot()
+    expect((await t.reply({ text: 'the chart', files: [t.file('chart.png')] })).isError).not.toBe(true)
+    expect(sends(t.dir).map(c => [c.method, c.payload.document, c.payload.disable_content_type_detection])).toEqual([['sendDocument', 'file:chart.png', undefined]])
+    const empty = t.file('empty.txt')
+    writeFileSync(empty, '')
+    const before = calls(t.dir).length
+    expect(failure(await t.reply({ text: 'an empty file', files: [empty] }))).toBe(`reply failed: file is empty: ${empty}`)
+    await wait(500)
+    expect(calls(t.dir).length).toBe(before)
+    await t.sender.close()
+  }, 15000)
+
   test('to a bot, a photo goes as a document, and a text empty once trimmed sends no text message, while an empty text alone is still refused', async () => {
     const t = await toPeerBot()
     for (const text of ['', ' \n ']) {

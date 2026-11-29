@@ -35,7 +35,8 @@ import { messageKind, readRich, richFileMeta, richOf, safeName } from './receive
 import { heartbeatTransformer } from './heartbeat.ts'
 import { deadlineTransformer, pollFetch } from './deadline.ts'
 import { createHolds, floodTransformer } from './flood.ts'
-import { inStall, outcomeOf, outcomeText, SendOutcome, stopped, UNKNOWN_EDIT } from './outcome.ts'
+import { inStall, outcomeOf, outcomeText, photoRefused, SendOutcome, stopped, UNKNOWN_EDIT } from './outcome.ts'
+import { asPhoto, PHOTO_EXTS, PHOTO_MAX_BYTES } from './photo.ts'
 import { createStall, type Entry as StallEntry } from './stall.ts'
 import { batchGap, createBatcher } from './batch.ts'
 import { createTextMemory, editEvent } from './edit.ts'
@@ -753,10 +754,6 @@ if (!STATIC) setInterval(checkApprovals, 5000).unref()
 // Telegram caps messages at 4096 chars: a long reply to a person or a group
 // is split by chunk, in bots.ts, and one to another bot by botReply there.
 
-// .jpg/.jpeg/.png/.gif/.webp go as photos (Telegram compresses + shows inline);
-// everything else goes as documents (raw file, no compression).
-const PHOTO_EXTS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp'])
-
 // A message of a reply to a bot that Telegram says went to another chat. Its
 // text is final: the bot path throws it out of the reply as it is.
 class WentElsewhere extends Error {}
@@ -881,7 +878,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
           files: {
             type: 'array',
             items: { type: 'string' },
-            description: 'Absolute file paths to attach. Images send as photos (inline preview); other types as documents. To a bot, every file goes as a document, before the text. Max 50MB each.',
+            description: 'Absolute file paths to attach. Images (.jpg, .jpeg, .png, .gif, .webp) send as photos (inline preview); one over 10 MB, or one Telegram refuses as a photo, such as one whose width and height pass 10000 in total or whose width and height ratio passes 20, goes as a document in its place, and the answer names it. Other types go as documents. To a bot, every file goes as a document, before the text. Max 50MB each.',
           },
           format: formatSchema(RICH),
           buttons: {
@@ -1282,13 +1279,19 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
 
         assertAllowedChat(chat_id)
 
-        for (const f of files) {
+        // Each file's size, read before anything is sent: one over 50MB is
+        // refused, and so is an empty one, which Telegram refuses however it
+        // is sent ("File must be non-empty" in TDLib), so no text goes alone
+        // before it. An image over PHOTO_MAX_BYTES goes as a document (below).
+        const sizes = files.map(f => {
           assertSendable(f)
           const st = statSync(f)
           if (st.size > MAX_ATTACHMENT_BYTES) {
             throw new Error(`file too large: ${f} (${(st.size / 1024 / 1024).toFixed(1)}MB, max 50MB)`)
           }
-        }
+          if (st.size === 0) throw new Error(`file is empty: ${f}`)
+          return st.size
+        })
         // The text read from files, before anything is looked up, reserved or
         // sent. See textfiles.ts.
         const read = from === 'text_files' ? await readTextFiles(args.text_files as string[], STATE_DIR, 'nothing was sent') : undefined
@@ -1419,12 +1422,20 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // keeps its reservation: the message may still arrive with it, and a
         // press on it then counts.
         const parts = () => (rich ? rich.total : chunks.length) + files.length
+        // Each image that went as a document in a photo's place, as its
+        // message id, its name and why, which the answer names after what
+        // each message holds, a stop's included.
+        const asDocuments: string[] = []
+        const documentsNote = () => asDocuments.length ? `; went as a document, not a photo: ${asDocuments.join(', ')}` : ''
         let kept = false
-        const stop = (err: unknown, part: number, carrying: boolean, otherwise: () => Error): Error => {
+        // photo: Telegram's words for the photo it refused with a 400 before
+        // the document whose send failed, which the cause names first.
+        const stop = (err: unknown, part: number, carrying: boolean, otherwise: () => Error, photo?: string): Error => {
           const outcome = outcomeOf(err)
           if (!outcome) return otherwise()
           kept = carrying && outcome.sent === 'unknown'
-          return stopped({ outcome, part, total: parts(), sent: sentIds, kept })
+          const told = photo === undefined ? outcome : { ...outcome, cause: `as a photo, Telegram answered 400: ${photo}; as a document, ${outcome.cause}` }
+          return stopped({ outcome: told, part, total: parts(), sent: sentIds, kept, note: documentsNote() })
         }
 
         try {
@@ -1480,11 +1491,21 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           }
 
           // Files go as separate messages (Telegram doesn't mix text+file in one
-          // sendMessage call). Thread under reply_to if present.
+          // sendMessage call). Thread under reply_to if present. An image goes
+          // as a photo by asPhoto (photo.ts): one over PHOTO_MAX_BYTES goes as
+          // a document from the start, and a photo Telegram refuses with a 400
+          // (photoRefused in outcome.ts) goes once more as a document, in the
+          // same part, from a fresh upload of the same path with the photo's
+          // options, so the reply goes on past it. Each such document goes
+          // with Telegram's content type detection off, so it arrives as a
+          // file, never as an animation or a sticker. A photo answered any
+          // other way stops the reply as any file does, and nothing is sent
+          // again.
           for (let k = 0; k < files.length; k++) {
             const f = files[k]!
-            const ext = extname(f).toLowerCase()
-            const input = new InputFile(f)
+            const size = sizes[k]!
+            const photo = asPhoto(f, size)
+            const overBound = !photo && PHOTO_EXTS.has(extname(f).toLowerCase())
             const withKeyboard = markup && k === files.length - 1
             const opts = reply_to != null && replyMode !== 'off' || withKeyboard
               ? {
@@ -1492,7 +1513,6 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
                   ...(withKeyboard ? { reply_markup: markup as never } : {}),
                 }
               : undefined
-            const photo = PHOTO_EXTS.has(ext)
             const fileFailed = (err: unknown) => new Error(`reply failed after ${sentIds.length} of ${sentIds.length + files.length - k} message(s) sent${ids()}: ${reason(err)}`)
             let sent: { message_id: number; chat: { id: number }; caption?: string }
             let at: string
@@ -1501,12 +1521,26 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
             } catch (err) {
               throw fileFailed(err)
             }
+            const asDocument = () => bot.api.sendDocument(at, new InputFile(f), { ...opts, disable_content_type_detection: true })
+            // Telegram's words for the photo it refused with a 400.
+            let refused: string | undefined
             try {
-              sent = photo ? await bot.api.sendPhoto(at, input, opts) : await bot.api.sendDocument(at, input, opts)
+              if (photo) {
+                try {
+                  sent = await bot.api.sendPhoto(at, new InputFile(f), opts)
+                } catch (err) {
+                  refused = photoRefused(err)
+                  if (refused === undefined) throw err
+                  sent = await asDocument()
+                }
+              } else sent = overBound ? await asDocument() : await bot.api.sendDocument(at, new InputFile(f), opts)
             } catch (err) {
-              throw stop(err, parts() - files.length + k + 1, !!withKeyboard, () => fileFailed(err))
+              throw stop(err, parts() - files.length + k + 1, !!withKeyboard, () => fileFailed(err), refused)
             }
-            sentTo(sent, photo ? `(photo: ${basename(f)})` : `(document: ${basename(f)})`, fileHolds(sent))
+            const asPhotoSent = photo && refused === undefined
+            sentTo(sent, asPhotoSent ? `(photo: ${basename(f)})` : `(document: ${basename(f)})`, fileHolds(sent))
+            if (refused !== undefined) asDocuments.push(`${sent.message_id} ${basename(f)} (as a photo, Telegram answered 400: ${refused})`)
+            else if (overBound) asDocuments.push(`${sent.message_id} ${basename(f)} (${size} bytes, over the ${PHOTO_MAX_BYTES} Telegram takes as a photo)`)
             if (withKeyboard) carrier = sent.message_id
           }
         } catch (err) {
@@ -1520,7 +1554,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           await joinKeyboard(chat_id, keyboard, carrier, sentIds, files.length === 0 && sentIds.length === 1 ? text : undefined)
         }
 
-        const result = sentText() + (carrier !== undefined ? `; buttons on message ${carrier}` : '') + holdsText() + copyNote()
+        const result = sentText() + (carrier !== undefined ? `; buttons on message ${carrier}` : '') + holdsText() + documentsNote() + copyNote()
         return { content: [{ type: 'text', text: result }] }
       }
       case 'react': {
