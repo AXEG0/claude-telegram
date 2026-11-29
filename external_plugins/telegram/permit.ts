@@ -12,11 +12,13 @@
 //
 // Any other mode, session or tool, and any failure, leaves the ask as it is.
 //
-// This file carries no dependencies beyond Node's, so the hook can import it
-// before `bun install` has run.
+// This file carries no dependencies beyond Node's, and imports only cut.ts,
+// which imports nothing, so the hook can import it before `bun install` has
+// run.
 
 import { appendFileSync, closeSync, mkdirSync, openSync, readSync, statSync } from 'fs'
 import { join } from 'path'
+import { cutAt } from './cut.ts'
 
 export type PermitEvent = {
   t: number
@@ -71,12 +73,13 @@ export function permitText(ev: PermitEvent): string {
   return `🔓 Allowed · ${ev.tool_name} · ${who}\n${ev.description ?? 'Run shell command'}`
 }
 
-// The notice with the command under it, cut to fit one message.
+// The notice with the command under it, cut between whole characters to fit
+// one message (see cutAt in cut.ts).
 export function permitDetail(ev: PermitEvent): string {
   const head = `${permitText(ev)}\n\n`
   const command = ev.command ?? ''
   const room = PERMIT_MESSAGE_LIMIT - head.length
-  return head + (command.length > room ? `${command.slice(0, room - 1)}…` : command)
+  return head + (command.length > room ? `${command.slice(0, cutAt(command, room - 1))}…` : command)
 }
 
 // Reads the events appended to each file since the reader was made.

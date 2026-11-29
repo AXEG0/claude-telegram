@@ -26,6 +26,20 @@ mock.module('fs/promises', () => ({
 }))
 const { readTextFiles } = await import('./textfiles.ts')
 
+// A file with nothing Telegram keeps as text is refused by name before any
+// call, as an empty one is (see telegramTrim in bots.ts); one Telegram keeps
+// is read.
+test('a file of only no-break spaces, U+200B, the two mixed, 0x01 or U+2028 holds no text, while one of U+2060 alone is read', async () => {
+  for (const [name, text] of [['nbsp', '\u00a0\u00a0'], ['u200b', '\u200b'], ['mixed', '\u00a0\u200b\n\u00a0'], ['x01', '\x01'], ['u2028', '\u2028\u2028']]) {
+    const path = join(dir, `${name}.md`)
+    writeFileSync(path, text)
+    await expect(readTextFiles([path], join(dir, 'state'), 'nothing was sent')).rejects.toThrow(`text_files: ${path} holds no text, so nothing was sent`)
+  }
+  const joiner = join(dir, 'u2060.md')
+  writeFileSync(joiner, '\u2060')
+  expect((await readTextFiles([joiner], join(dir, 'state'), 'nothing was sent')).text).toBe('\u2060')
+})
+
 test('a link put at a file\'s real path after the path resolves makes the open fail, and its target is not read', async () => {
   writeFileSync(swapped, 'The text meant to go.')
   writeFileSync(secret, 'SECRET-CONTENT')

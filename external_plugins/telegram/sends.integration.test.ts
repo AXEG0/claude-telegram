@@ -321,3 +321,80 @@ describe.skipIf(process.platform !== 'linux')('calls after an update run beside 
     await srv.close()
   }, 20000)
 })
+
+describe.skipIf(process.platform !== 'linux')('a long or blank reply to a person', () => {
+  const BLANKS = ['', ' \n ']
+  const NBSP_GAP = `a\n\n${'\u00a0'.repeat(15_001)}\n\nb`
+  // The words a send carries: a rich message's Markdown or a plain text.
+  const words = (c: Call) => (c.payload.rich_message as { markdown?: string } | undefined)?.markdown ?? c.payload.text
+  // Whether Telegram would find a text blank: nothing but the characters its
+  // rule drops, turns into spaces, trims or holds blank (see telegramTrim).
+  const blank = (s: unknown) => typeof s === 'string' && /^[\s\u00a0\u200b-\u200f\u2028-\u202f\ufeff]*$/u.test(s)
+  const withFile = (dir: string) => {
+    mkdirSync(join(dir, 'inbox'), { recursive: true })
+    writeFileSync(join(dir, 'inbox', 'notes.txt'), 'notes')
+    return [join(dir, 'inbox', 'notes.txt')]
+  }
+
+  test('cuts between whole characters: 4,095 x, U+1F600 and 10 y go as 4,095 x and then the emoji with the y, in text and in markdownv2, and 4,096 x then CRLF with a file sends the text and the file', async () => {
+    const dir = state()
+    const srv = await server(dir)
+    for (const format of ['text', 'markdownv2']) {
+      const from = sends(dir).length
+      ok(await tool(srv, 'reply', { chat_id: '1', text: 'x'.repeat(4095) + '\u{1F600}' + 'y'.repeat(10), format }))
+      expect(sends(dir).slice(from).map(c => c.payload.text)).toEqual(['x'.repeat(4095), '\u{1F600}' + 'y'.repeat(10)])
+    }
+    const from = sends(dir).length
+    ok(await tool(srv, 'reply', { chat_id: '1', text: 'x'.repeat(4096) + '\r\n', files: withFile(dir) }))
+    expect(sends(dir).slice(from).map(c => [c.method, c.payload.text, c.refused])).toEqual([['sendMessage', 'x'.repeat(4096), undefined], ['sendDocument', undefined, undefined]])
+    await srv.close()
+  }, 20000)
+
+  test('an empty or blank text with one file and buttons sends the file alone with the buttons on it, in text and in markdownv2, and in rich with rich messages on no rich or text message goes', async () => {
+    const dir = state()
+    const srv = await server(dir, { env: { TELEGRAM_RICH_MESSAGES: 'true' } })
+    const files = withFile(dir)
+    for (const format of ['text', 'markdownv2', 'rich']) {
+      for (const text of BLANKS) {
+        const from = sends(dir).length
+        const buttons = format === 'rich' ? undefined : [['Yes', 'No']]
+        const answer = ok(await tool(srv, 'reply', { chat_id: '1', text, files, format, ...(buttons ? { buttons } : {}) }))
+        const sent = sends(dir).slice(from)
+        expect({ format, text, methods: sent.map(c => c.method) }).toEqual({ format, text, methods: ['sendDocument'] })
+        if (buttons) {
+          expect(markupOf(sent[0]!).inline_keyboard.flat().map((b: any) => b.text)).toEqual(['Yes', 'No'])
+          expect(answer).toStartWith(`sent (id: ${sent[0]!.message_id}); buttons on message ${sent[0]!.message_id}`)
+        } else expect(answer).toStartWith(`sent (id: ${sent[0]!.message_id})`)
+      }
+    }
+    await srv.close()
+  }, 20000)
+
+  test('an empty or blank text with no files goes as one plain message Telegram refuses in its own words, in text, markdownv2 and rich, and with buttons leaves no reservation', async () => {
+    const dir = state()
+    const srv = await server(dir, { env: { TELEGRAM_RICH_MESSAGES: 'true' } })
+    for (const format of ['text', 'markdownv2', 'rich']) {
+      for (const [text, says] of [['', 'message text is empty'], [' \n ', 'text must be non-empty']]) {
+        const from = sends(dir).length
+        expect(failed(await tool(srv, 'reply', { chat_id: '1', text, format, buttons: [['Yes']] }))).toContain(says)
+        const sent = sends(dir).slice(from)
+        expect({ format, text, sent: sent.map(c => [c.method, c.payload.text]) }).toEqual({ format, text, sent: [['sendMessage', text]] })
+        expect(record(dir).entries).toEqual([])
+      }
+    }
+    await srv.close()
+  }, 20000)
+
+  test('with rich messages on, a rich reply with a paragraph of 15,001 no-break spaces between two words, a file and buttons sends the two words and the file, the buttons on the file, and no blank text', async () => {
+    const dir = state()
+    const srv = await server(dir, { env: { TELEGRAM_RICH_MESSAGES: 'true' } })
+    const answer = ok(await tool(srv, 'reply', { chat_id: '1', text: NBSP_GAP, files: withFile(dir), buttons: [['Yes', 'No']] }))
+    const sent = sends(dir)
+    expect(sent.map(c => [c.method, words(c)])).toEqual([['sendRichMessage', 'a'], ['sendRichMessage', 'b'], ['sendDocument', undefined]])
+    expect(sent.filter(c => blank(words(c)))).toEqual([])
+    expect(markupOf(sent[2]!).inline_keyboard.flat().map((b: any) => b.text)).toEqual(['Yes', 'No'])
+    expect(sent.slice(0, 2).map(c => c.payload.reply_markup)).toEqual([undefined, undefined])
+    expect(answer).toStartWith(`sent 3 parts (ids: ${sent.map(c => c.message_id).join(', ')}); buttons on message ${sent[2]!.message_id}`)
+    await srv.close()
+  }, 20000)
+})

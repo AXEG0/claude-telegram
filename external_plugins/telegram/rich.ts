@@ -13,6 +13,8 @@ import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { gfm } from 'micromark-extension-gfm'
 import type { Nodes, Parents, Root, RootContent, Table } from 'mdast'
 import { keyboardRefused } from './buttons.ts'
+import { telegramTrim } from './bots.ts'
+import { cutAt } from './cut.ts'
 
 // Telegram rejects a rich message over 32768 characters, rejected one of 600
 // paragraphs (the docs say 500 blocks; list items and table rows did not
@@ -637,13 +639,16 @@ function cutBlock(r: Rendered, from: number, to: number, node: RootContent | und
     if (start !== undefined) out.push(wrap(start, end))
     start = a
     end = b
-    // Inside a fence a line too long alone is cut by size; a low surrogate
-    // costs no bytes, so the cut never lands inside a pair. Elsewhere a cut
-    // line would change what it is, so the block goes out plain.
+    // Inside a fence a line too long alone is cut by size, then moved back to
+    // the last place between whole characters (see cutAt in cut.ts), so a
+    // flag or a ZWJ sequence lands whole in one part, as a surrogate pair
+    // already did. Elsewhere a cut line would change what it is, so the block
+    // goes out plain.
     if (r.size(start, end) > room && !hardCut) return plain
     while (r.size(start, end) > room) {
       let cut = start + 1
       while (cut < end && r.size(start, cut + 1) <= room) cut++
+      cut = start + cutAt(md.slice(start, end), cut - start)
       out.push(wrap(start, cut))
       start = cut
     }
@@ -800,7 +805,11 @@ export function richPartsAsync(text: string, limits?: Limits, ms = RICH_PARSE_MS
 }
 
 // Sends text as rich messages; a part Telegram rejects, or one only plain
-// text keeps whole, goes out plain, cut by plainChunks. Message ids land in
+// text keeps whole, goes out plain, cut by plainChunks. A part whose text
+// Telegram would find blank (see telegramTrim in bots.ts), such as a
+// paragraph of only no-break spaces, goes as no message and is not counted,
+// so the markup rides the last part that is not blank. The caller sends a
+// text that is not blank, so at least one part goes. Message ids land in
 // progress.ids as they are sent, and progress.done counts finished parts of
 // progress.total, so a failure part way reports what already went out;
 // with markup given, progress.carrying says whether the send in flight
@@ -821,7 +830,7 @@ export async function sendRich(opts: {
   markup?: object
 }): Promise<void> {
   const { raw, chatId, progress } = opts
-  const parts = await richPartsAsync(opts.text)
+  const parts = (await richPartsAsync(opts.text)).filter(part => telegramTrim(part.plain) !== '')
   progress.total = parts.length
   const replyParams = () => {
     const to = opts.replyTo(progress.ids.length)

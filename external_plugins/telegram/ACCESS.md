@@ -106,9 +106,9 @@ Configure outbound behavior with `/telegram:access set <key> <value>`.
 
 **`textChunkLimit`** sets the split threshold. Telegram rejects messages over 4096 characters.
 
-**`chunkMode`** chooses the split strategy: `length` cuts exactly at the limit; `newline` prefers paragraph boundaries.
+**`chunkMode`** chooses the split strategy: `length` cuts at the limit, moved back to the last place between two whole characters, so an emoji, a flag or an accented letter never breaks across two messages unless the limit is shorter than that one character; `newline` prefers paragraph boundaries and falls back the same way. Neither sends a part Telegram would find blank, such as a line break left after a cut, unless the whole text is blank, which goes, in any format, as one plain message Telegram refuses, or as none when the reply carries files.
 
-Neither applies to a reply with files to [another bot](#other-bots): its text rides as the first file's caption, or follows the files in pieces of up to 4096 characters, each cut where Telegram keeps every character, as the README's Other bots section describes.
+Neither applies to a reply to [another bot](#other-bots), with files or none: its text rides as the first file's caption, or goes in pieces of up to 4096 characters after any files, each cut where Telegram keeps every character whenever the text can be cut so, as the README's Other bots section describes.
 
 ## Skill reference
 
