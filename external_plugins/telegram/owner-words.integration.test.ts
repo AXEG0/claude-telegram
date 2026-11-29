@@ -10,6 +10,7 @@ import { failing, type Failing } from './fixtures/failing.ts'
 import { prompt, type Line } from './fixtures/turns.ts'
 import { MAX_WAIT_MS } from './batch.ts'
 import { REFRESH_MS } from './typing.ts'
+import { idleText } from './alerts.ts'
 
 beforeEach(driveClock)
 afterEach(cleanup)
@@ -32,8 +33,8 @@ const fold = (n: { content: string; meta: Record<string, string> }, t: number): 
 // A prompt of channel origin holding the message: it started a turn.
 const started = (n: { content: string; meta: Record<string, string> }, t: number, turn: number): Line => ({ ...prompt(`p-${n.meta.message_id}`, t, n.meta.chat_id, turn), message: { role: 'user', content: tag(n) } })
 
-async function session(allowFrom = ['1', '5']): Promise<Failing> {
-  const s = await failing({}, state({ dmPolicy: 'allowlist', allowFrom }))
+async function session(env: Record<string, string> = {}): Promise<Failing> {
+  const s = await failing(env, state({ dmPolicy: 'allowlist', allowFrom: ['1', '5'] }))
   await until(() => s.channel.stderr().includes('polling as '))
   return s
 }
@@ -209,18 +210,50 @@ describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in
     await srv.close()
   }, 20000)
 
-  test('the call starts no typing and lifts no pause a waiting permission prompt holds', async () => {
+  // Before the server's first call, the turn-end markers its tick reads bound
+  // its list. Each marker is read by a tick before the next is written.
+  async function markersThenCall(stops: number) {
     const s = await session()
+    const start = Date.now() - 2000
+    s.write(prompt('p0', Date.now(), '5', 1))
+    deliver(s.dir, [dm(OWNER, 90, 'merge it')])
+    await until(() => s.channel.inbound().length === 1, 6000)
+    const [n] = s.channel.inbound()
+    s.write(...fold(n!, Date.now()))
+    await wait(500)
+    for (let i = 0; i < stops; i++) {
+      expect(s.stop('done')).toEqual([0])
+      await wait(REFRESH_MS + 1000)
+    }
+    const a = await due(s, start)
+    await s.channel.close()
+    return { a, ts: n!.meta.ts! }
+  }
+
+  test('before the first call, his message goes at the second turn-end marker the server reads after its hand-over', async () => {
+    expect((await markersThenCall(2)).a).toEqual({ user_id: '1', due: [], keys: [] })
+  }, 60000)
+
+  test('before the first call, one turn-end marker after the hand-over keeps his message', async () => {
+    const { a, ts } = await markersThenCall(1)
+    expect(a.keys).toEqual([{ chat_id: '1', message_id: '90', ts }])
+    expect(a.due.map(d => d.words)).toEqual(['merge it'])
+  }, 60000)
+
+  test('the call starts no typing and lifts no pause a waiting permission prompt holds on typing and the idle clock', async () => {
+    // An idle time the wait after the call outlasts.
+    const s = await session({ TELEGRAM_ALERT_IDLE_MINUTES: '0.25' })
     deliver(s.dir, [dm(OWNER, 60, 'do the thing')])
     await until(() => s.channel.inbound().length === 1, 6000)
     s.channel.notify('notifications/claude/channel/permission_request', { request_id: 'abcde', tool_name: 'Write', description: 'Write a file', input_preview: '{}' })
     await until(() => calls(s.dir).some(c => c.method === 'sendMessage' && String(c.payload.text).startsWith('🔐')))
     await wait(REFRESH_MS * 2)
     const typed = () => calls(s.dir).filter(c => c.method === 'sendChatAction').length
-    const before = typed()
+    const idled = () => s.texts('1').filter(t => t === idleText(15_000)).length
+    const before = [typed(), idled()]
     await due(s, Date.now() - 1000)
     await wait(REFRESH_MS * 8)
-    expect(typed()).toBe(before)
+    expect([typed(), idled()]).toEqual(before)
     await s.channel.close()
   }, 60000)
 })
