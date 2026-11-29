@@ -4,7 +4,7 @@
 // keeps no history to look them up later.
 
 import type { Message } from 'grammy/types'
-import { richOf } from './received.ts'
+import { quotablePlain, richOf } from './received.ts'
 
 const TEXT_MAX = 300
 const QUOTE_MAX = 500
@@ -22,12 +22,24 @@ export function metaText(s: string, max: number): string {
   return points.length > max ? points.slice(0, max - 1).join('') + '…' : flat
 }
 
+// The words of the part the sender quoted: the quote's text, or, for a quote
+// chosen from a rich message, whose text Telegram leaves empty, the plain
+// words of its rich_texts, one element per quoted text, joined by a line feed
+// that metaText turns into a space. The pinned types predate rich_texts, so
+// it is read through a cast, as rich_message is.
+function quoteText(msg: Message): string {
+  const quote = msg.quote as (NonNullable<Message['quote']> & { rich_texts?: unknown }) | undefined
+  if (!quote) return ''
+  if (quote.text?.trim()) return quote.text
+  return quote.rich_texts === undefined ? '' : quotablePlain(quote.rich_texts)
+}
+
 export function replyMeta(msg: Message | undefined, botUsername?: string): Record<string, string> {
   if (!msg) return {}
   // In a forum topic every message replies to the topic's first message.
   const reply = msg.reply_to_message?.forum_topic_created ? undefined : msg.reply_to_message
   const external = msg.external_reply
-  const quote = msg.quote?.text ?? ''
+  const quote = quoteText(msg)
   if (!reply && !external && !quote.trim()) return {}
 
   const meta: Record<string, string> = {}

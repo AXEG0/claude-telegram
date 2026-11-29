@@ -71,6 +71,14 @@ describe('editEvent', () => {
     expect(e.item.meta).toMatchObject({ reply_to_message_id: '40', reply_to_user: 'this bot', reply_to_text: 'Which one?' })
   })
 
+  test('an edited reply that quotes part of a rich message keeps the words quoted', () => {
+    const bot = { id: 7, is_bot: true, first_name: 'Helper', username: 'helper_bot' }
+    const rich = { blocks: [{ type: 'paragraph', text: 'Two options. Ship it today.' }] }
+    const quote = { text: '', rich_texts: [['Ship it ', { type: 'bold', text: 'today' }, '.']], position: 13, is_manual: true }
+    const e = editEvent(edited({ text: 'this, but tomorrow', reply_to_message: { message_id: 40, date: 0, chat, from: bot, rich_message: rich }, quote }), 'helper_bot')!
+    expect(e.item.meta).toMatchObject({ reply_to_message_id: '40', reply_to_user: 'this bot', reply_to_text: 'Two options. Ship it today.', reply_quote: 'Ship it today.' })
+  })
+
   test('a sender without a username goes by id; ts falls back to the send time', () => {
     const e = editEvent(edited({ text: 'x', from: { id: 9, is_bot: false, first_name: 'N' }, edit_date: undefined }))!
     expect(e.item.meta.user).toBe('9')
