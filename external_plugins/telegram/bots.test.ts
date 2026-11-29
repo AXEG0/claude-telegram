@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import { BOT_TEXT_MAX, botReply, botTextPieces, BOT_USERNAME, CHAT_ID, createBotLookup, createConfirm, createPeers, listed, noticeChat, PeerError, plainObject, sendStyle, telegramClean, telegramTrim, captionLength, type Peer } from './bots.ts'
-import { FRAGMENT_CHARS } from './batch.ts'
+import { BOT_TEXT_MAX, botReply, botTextPieces, BOT_USERNAME, CHAT_ID, chunk, createBotLookup, createConfirm, createPeers, listed, noticeChat, PeerError, plainObject, sendStyle, telegramClean, telegramTrim, captionLength, type Peer } from './bots.ts'
+import { FRAGMENT_CHARS, mergeInbound } from './batch.ts'
+import { splitsPair } from './cut.ts'
 
 // Another bot, made up for these tests.
 const OTHER_BOT = { id: 7491000, username: 'peer_7491_bot' }
@@ -806,35 +807,48 @@ describe('a reply with files to a bot', () => {
     // alone, where the Bot API server would refuse the raw text as too long
     // (code: Client.cpp:11957-11959 at e3e9dd8e; no read).
     expect(botReply('\t'.repeat(33000), files(1))).toEqual({ groups: [files(1)], pieces: [] })
-    // A longer text goes as text messages, as before: only spaces and line
-    // breaks are trimmed from its ends, and its tabs and carriage returns go
-    // as written.
+    // A longer text goes as text messages, as Telegram keeps a message: its
+    // tabs become spaces and its carriage returns go, then spaces and line
+    // breaks are trimmed from its ends.
     const long = '\t' + 'x'.repeat(600) + '\r\n\t' + 'y'.repeat(600) + '\r'
-    expect(botReply(` \n${long}\n `, files(1))).toEqual({ groups: [files(1)], pieces: [long] })
+    expect(botReply(` \n${long}\n `, files(1))).toEqual({ groups: [files(1)], pieces: ['x'.repeat(600) + '\n ' + 'y'.repeat(600)] })
   })
 })
 
-describe('a long text to a bot', () => {
-  const glued = (pieces: string[]) => pieces.join('')
+// What the receiving plugin's session reads of a reply's pieces: each piece
+// as Telegram keeps it, joined by the receiver's own join (mergeInbound in
+// batch.ts), with nothing between after a piece of FRAGMENT_CHARS or more and
+// a line break after a shorter one.
+const received = (pieces: string[]) => mergeInbound(pieces.map(p => ({ content: telegramTrim(p), meta: {} }))).content
+// The same join at scaled sizes, for a cutter run with frag in place of
+// FRAGMENT_CHARS.
+const receivedAt = (frag: number, kept: string[]) => kept.map((c, i) => i < kept.length - 1 ? c + (c.length >= frag ? '' : '\n') : c).join('')
+// Whether a text holds half of a surrogate pair on its own.
+const wellFormed = (s: string) => !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s)
+// A text with every character the rule finds blank taken out, so two texts
+// that differ only in spaces, line breaks and blank characters are equal.
+const BLANKS = /[ \n\u00a0\u1680\u180e\u2000-\u200f\u202f\u205f\u2800\u3000\ufeff\ufffc\u{e0000}-\u{e007f}]/gu
+const unblank = (s: string) => s.replace(BLANKS, '')
 
+describe('a long text to a bot', () => {
   test('goes in pieces of 4096 characters when the cut falls between two characters Telegram keeps', () => {
     const text = 'a'.repeat(2000) + '\n\n' + 'b'.repeat(2998)
     const pieces = botTextPieces(text)
     expect(pieces.map(p => p.length)).toEqual([4096, 904])
-    expect(glued(pieces)).toBe(text)
+    expect(received(pieces)).toBe(text)
   })
 
   test('moves the cut back past spaces and line breaks, so no piece starts or ends with one, and the pieces glue back whole', () => {
     // A line break at 4095 and a space at 4096: the cut moves back to 4094.
     const text = 'w'.repeat(4091) + 'word\n end' + 'z'.repeat(900)
     const pieces = botTextPieces(text)
-    expect(glued(pieces)).toBe(text)
+    expect(received(pieces)).toBe(text)
     expect(pieces[0]!.length).toBe(4094)
     for (const p of pieces) expect(p).not.toMatch(/^[ \n]|[ \n]$/)
     // Prose: every cut between two letters of a word.
     const prose = 'the quick brown fox jumps over the lazy dog\n'.repeat(400).trim()
     const cut = botTextPieces(prose)
-    expect(glued(cut)).toBe(prose)
+    expect(received(cut)).toBe(prose)
     for (const p of cut) expect(p).not.toMatch(/^[ \n]|[ \n]$/)
     for (const p of cut.slice(0, -1)) {
       expect(p.length).toBeLessThanOrEqual(BOT_TEXT_MAX)
@@ -848,17 +862,306 @@ describe('a long text to a bot', () => {
     expect(pieces).toEqual(['a'.repeat(4095), '😀' + 'b'.repeat(10)])
     const emoji = '😀'.repeat(3000)
     const split = botTextPieces(emoji)
-    expect(glued(split)).toBe(emoji)
+    expect(received(split)).toBe(emoji)
     expect(split.map(p => p.length)).toEqual([4096, 1904])
   })
 
-  test('with no such cut from 4096 back to the receiver\'s piece size, cuts at 4096, never shorter', () => {
+  test('where no cutting carries the text whole, ends a piece after its last character at or before 4096 that is neither a space nor a line break, and leaves out the spaces after it', () => {
     const text = 'a '.repeat(2500)
-    const pieces = botTextPieces(text)
-    expect(pieces.map(p => p.length)).toEqual([4096, 904])
-    expect(glued(pieces)).toBe(text)
-    // A clean cut at 3499 would make a piece the receiver glues with a line break.
+    const pieces = botTextPieces(telegramTrim(text))
+    expect(pieces.map(p => p.length)).toEqual([4095, 903])
+    // The receiver joins them into the kept text without the space at 4,095.
+    const kept = telegramTrim(text)
+    expect(received(pieces)).toBe(kept.slice(0, 4095) + kept.slice(4096))
+    // A clean cut at 3499 would make a piece the receiver glues with a line
+    // break, and a short piece ends only before a lone line break, not a space.
     const spaced = 'x'.repeat(3500) + ' a'.repeat(800)
-    expect(botTextPieces(spaced).map(p => p.length)).toEqual([4096, 1004])
+    const cut = botTextPieces(telegramTrim(spaced))
+    expect(cut.map(p => p.length)).toEqual([4096, 1003])
+    expect(received(cut)).toBe(spaced.slice(0, 4096) + spaced.slice(4097))
+  })
+})
+
+describe('a reply to a bot, with files or none', () => {
+  const files = (n: number) => Array.from({ length: n }, (_, i) => `/in/f${i + 1}.txt`)
+  // The pieces a reply of text goes in, with no files and with one file,
+  // which must be the same for a kept text over 1024 characters.
+  const pieces = (text: string) => {
+    const none = botReply(text, [])
+    expect(none.groups).toEqual([])
+    expect(none.caption).toBeUndefined()
+    if (captionLength(telegramTrim(text)) > 1024) expect(botReply(text, files(1))).toEqual({ groups: [files(1)], pieces: none.pieces })
+    return none.pieces
+  }
+  // Every piece is kept by Telegram as sent and is not blank, holds at most
+  // 4096 characters and no half of a surrogate pair, and the receiver's join
+  // of them is the text as Telegram keeps it.
+  const whole = (text: string, got = pieces(text)) => {
+    for (const p of got) {
+      expect(p).not.toBe('')
+      expect(telegramTrim(p)).toBe(p)
+      expect(p.length).toBeLessThanOrEqual(BOT_TEXT_MAX)
+      expect(wellFormed(p)).toBe(true)
+    }
+    expect(received(got)).toBe(telegramTrim(text))
+    return got
+  }
+  // The pieces are whole and each but the last is a long one.
+  const long = (text: string) => {
+    const got = whole(text)
+    for (const p of got.slice(0, -1)) expect(p.length).toBeGreaterThanOrEqual(FRAGMENT_CHARS)
+    return got
+  }
+  const x = (n: number) => 'x'.repeat(n)
+
+  test('carries each text the issue found losing a character or stopping, whole, in long pieces, with files and with none', () => {
+    const texts = [
+      x(4095) + '\t' + 'y'.repeat(100),
+      x(4095) + '\x01' + 'y'.repeat(100),
+      x(4094) + ' \r' + 'y'.repeat(100),
+      x(4095) + ' ' + 'y'.repeat(100),
+      x(4096) + '\n\n' + 'y'.repeat(100),
+      x(4096) + '\r\n',
+      x(4096) + '\u00a0'.repeat(5),
+      x(4096) + '\u200b'.repeat(3),
+      Array.from({ length: 120 }, () => x(39) + '\r\n').join('') + 'y'.repeat(200),
+    ]
+    for (const text of texts) long(text)
+    expect(pieces(x(4096) + '\u00a0'.repeat(5)).map(p => p.length)).toEqual([4095, 6])
+  })
+
+  test('sends a short text with no files as one cleaned piece, a blank text with files as none, and a blank text with no files as its first 4096 characters as written, cut between whole characters', () => {
+    expect(botReply(' \tshort\r\n', [])).toEqual({ groups: [], pieces: ['short'] })
+    expect(botReply(' \n', files(1))).toEqual({ groups: [files(1)], pieces: [] })
+    expect(botReply('\u00a0\u200b', files(1))).toEqual({ groups: [files(1)], pieces: [] })
+    expect(botReply(' '.repeat(33000), [])).toEqual({ groups: [], pieces: [' '.repeat(4096)] })
+    expect(botReply('\u00a0'.repeat(17000), [])).toEqual({ groups: [], pieces: ['\u00a0'.repeat(4096)] })
+    expect(botReply('', [])).toEqual({ groups: [], pieces: [''] })
+    expect(botReply(' \n ', [])).toEqual({ groups: [], pieces: [' \n '] })
+    // A blank text whose cut at 4096 would fall between the two halves of
+    // a tag character, which the rule finds blank, is cut before that
+    // character.
+    const tags = ' ' + '\u{e0041}'.repeat(3000)
+    expect(botReply(tags, [])).toEqual({ groups: [], pieces: [tags.slice(0, 4095)] })
+    expect(botReply(tags, []).pieces[0]!.isWellFormed()).toBe(true)
+  })
+
+  test('carries whole a text that only an earlier cut can carry, with files and with none', () => {
+    expect(long(x(4096) + '\u00a0'.repeat(5000) + 'y').map(p => p.length)).toEqual([4095, 4096, 906])
+    expect(long(x(4096) + '\u200b'.repeat(7000) + 'y').map(p => p.length)).toEqual([4095, 4096, 2906])
+    expect(long(x(8050) + ' '.repeat(200) + 'y'.repeat(1000)).map(p => p.length)).toEqual([4049, 4000, 1201])
+    expect(long(x(8050) + '\n'.repeat(150) + 'y'.repeat(1000)).map(p => p.length)).toEqual([4049, 4000, 1151])
+    // A tag character, which the rule finds blank, is a surrogate pair: no
+    // piece may hold tags alone, so the first piece leaves an x for the second.
+    expect(long(x(4096) + '\u{e0041}'.repeat(3000) + 'y').map(p => p.length)).toEqual([4095, 4095, 1907])
+  })
+
+  test('carries whole a text only a short piece can carry, ending it before a lone line break the receiver puts back, with as few short pieces as any whole cutting needs', () => {
+    const first = 'a'.repeat(3000) + '\n' + 'b'.repeat(500) + ' '.repeat(1000) + 'c'.repeat(2000)
+    expect(whole(first).map(p => p.length)).toEqual([3000, 3500])
+    // A cutting with two short pieces also carries this one; one is enough.
+    const second = first + '\n' + 'd'.repeat(500) + ' '.repeat(1000) + 'e'.repeat(3000)
+    expect(whole(second).map(p => p.length)).toEqual([3000, 4000, 4001])
+  })
+
+  test('cuts a long piece wherever one needs as few short pieces as a short piece would, and a short piece only where no long one does', () => {
+    // At sizes 6 and 4, two cuttings carry this text whole with one short
+    // piece each: a long piece then a short one, or a short piece then a long
+    // one. The first cut takes the long piece.
+    const got = botTextPieces('x\nxxx\nxx  x', 6, 4)
+    expect(got).toEqual(['x\nxx', 'x', 'xx  x'])
+    expect(receivedAt(4, got)).toBe('x\nxxx\nxx  x')
+  })
+
+  test('cuts a flag or a ZWJ sequence between its code points, which the receiver glues back whole', () => {
+    const flag = whole(x(4094) + '\u{1F1E9}\u{1F1EA}' + 'y'.repeat(100))
+    expect(flag.map(p => p.length)).toEqual([4096, 102])
+    expect(flag[1]!.startsWith('\u{1F1EA}')).toBe(true)
+    const zwj = whole(x(4094) + '\u{1F469}\u200d\u{1F4BB}' + 'y'.repeat(100))
+    expect(zwj.map(p => p.length)).toEqual([4096, 103])
+    expect(zwj[1]!.startsWith('\u200d')).toBe(true)
+  })
+
+  test('loses only spaces, line breaks and blank characters where no cutting carries the text whole, and sends no piece Telegram would refuse', () => {
+    const emoji = pieces(x(4000) + ' '.repeat(95) + '\u{1F600}' + 'y'.repeat(200))
+    expect(emoji).toEqual([x(4000), '\u{1F600}' + 'y'.repeat(200)])
+    for (const p of emoji) expect([wellFormed(p), telegramTrim(p) === p]).toEqual([true, true])
+    expect(pieces('a'.repeat(4000) + ' '.repeat(5000) + 'b'.repeat(4000))).toEqual(['a'.repeat(4000), 'b'.repeat(4000)])
+    expect(received(pieces('a'.repeat(4000) + ' '.repeat(5000) + 'b'.repeat(4000)))).toBe('a'.repeat(4000) + 'b'.repeat(4000))
+    expect(pieces('x' + ' '.repeat(5000) + 'y')).toEqual(['x', 'y'])
+    expect(received(pieces('x' + ' '.repeat(5000) + 'y'))).toBe('x\ny')
+    expect(pieces('a '.repeat(2500)).map(p => p.length)).toEqual([4095, 903])
+    expect(pieces('x' + '\u00a0'.repeat(8200) + 'y').map(p => p.length)).toEqual([4096, 10])
+    // Each tag character is blank and a surrogate pair: the 4,096 tags no
+    // piece can carry go as no message, and no piece holds tags alone.
+    expect(pieces('x' + '\u{e0041}'.repeat(8000) + 'y').map(p => p.length)).toEqual([4095, 3715])
+  })
+
+  test('comes back whole for 500 texts built of long pieces and 500 with short pieces among them, from a fixed seed', () => {
+    let seed = 114
+    const rand = (n: number) => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) % n }
+    const words = ['word', 'Telegram', 'cut', '\u{1F600}', '\u{1F1E9}\u{1F1EA}', 'e\u0301', '\u00e9t\u00e9', 'seven']
+    // A stretch of length chars that starts and ends with a letter, with words,
+    // spaces and long runs of spaces and no-break spaces inside.
+    const stretch = (length: number) => {
+      let mid = ''
+      while (mid.length < length - 2) {
+        const r = rand(20)
+        mid += r === 0 ? ' '.repeat(1 + rand(3000)) : r === 1 ? '\u00a0'.repeat(1 + rand(3000)) : r < 10 ? ' ' : words[rand(words.length)]!
+      }
+      mid = mid.slice(0, length - 2)
+      if (/[\ud800-\udbff]$/.test(mid)) mid = mid.slice(0, -1) + 'z'
+      return 'b' + mid + 'e'
+    }
+    const build = (shorts: boolean) => {
+      const built: { piece: string; short: boolean }[] = []
+      const count = 1 + rand(4)
+      for (let i = 0; i < count; i++) {
+        const short = shorts && rand(2) === 0
+        built.push({ piece: stretch(short ? 1 + rand(3999) : 4000 + rand(97)), short })
+      }
+      built.push({ piece: stretch(2 + rand(4095)), short: false })
+      // The builder's own check, so a piece shortened while building fails
+      // here and not as the rule's.
+      for (const [i, { piece, short }] of built.entries()) {
+        const last = i === built.length - 1
+        const size = piece.length
+        expect(last ? size <= 4096 : short ? size < 4000 : size >= 4000 && size <= 4096).toBe(true)
+        expect([telegramTrim(piece) === piece, /^[ \n]|[ \n]$/.test(piece), /^[\udc00-\udfff]|[\ud800-\udbff]$/.test(piece)]).toEqual([true, false, false])
+      }
+      return { text: built.map(({ piece, short }) => piece + (short ? '\n' : '')).join(''), shorts: built.filter(b => b.short).length }
+    }
+    for (const shorts of [false, true]) {
+      for (let t = 0; t < 500; t++) {
+        const { text, shorts: built } = build(shorts)
+        const got = pieces(text)
+        // Collected first, so a failing text costs one assertion, not a thousand.
+        const bad = received(got) !== text || got.some(p => p === '' || telegramTrim(p) !== p || p.length > 4096 || !wellFormed(p))
+        expect({ shorts, t, bad }).toEqual({ shorts, t, bad: false })
+        const short = got.slice(0, -1).filter(p => p.length < FRAGMENT_CHARS).length
+        expect(short).toBeLessThanOrEqual(built)
+      }
+    }
+    // Its own bound, as the integration tests set theirs, so a busy machine
+    // fails it only on a wrong cut.
+  }, 60_000)
+
+  // Every way a reply could go: each sequence of pieces, each a stretch of the
+  // text in order of at most max characters with anything left out between
+  // them, kept as Telegram keeps a message, refused when blank or split
+  // inside a pair, and joined as the receiver joins them at frag. undefined
+  // when none carries the text whole, else the fewest short pieces one needs.
+  function search(text: string, max: number, frag: number, kept: (s: string) => string): number | undefined {
+    const n = text.length
+    const memo = new Map<number, number | undefined>()
+    const best = (p: number, m: number): number | undefined => {
+      const key = p * (n + 1) + m
+      if (memo.has(key)) return memo.get(key)
+      let out: number | undefined
+      for (let s = p; s < n; s++) {
+        if (splitsPair(text, s)) continue
+        for (let e = s + 1; e <= Math.min(n, s + max); e++) {
+          if (splitsPair(text, e)) continue
+          const c = kept(text.slice(s, e))
+          if (c === '' || !text.startsWith(c, m)) continue
+          const after = m + c.length
+          if (after === n) { out = 0; continue }
+          const short = c.length < frag
+          if (short && text[after] !== '\n') continue
+          const rest = best(e, after + (short ? 1 : 0))
+          if (rest !== undefined && (out === undefined || rest + (short ? 1 : 0) < out)) out = rest + (short ? 1 : 0)
+        }
+      }
+      memo.set(key, out)
+      return out
+    }
+    return best(0, 0)
+  }
+
+  test('at sizes 6 and 4, carries a text whole exactly when some cutting does, with as few short pieces, and otherwise loses only spaces, line breaks and blank characters', () => {
+    const cache = new Map<string, string>()
+    const kept = (s: string) => { let k = cache.get(s); if (k === undefined) cache.set(s, k = telegramTrim(s)); return k }
+    const alphabet = ['x', ' ', '\u00a0', '\n']
+    const failed: string[] = []
+    let texts = 0
+    for (let len = 7; len <= 9; len++) {
+      for (let code = 0; code < 4 ** len; code++) {
+        let text = ''
+        for (let i = 0, c = code; i < len; i++, c = Math.floor(c / 4)) text += alphabet[c % 4]
+        if (kept(text) !== text) continue
+        texts++
+        const oracle = search(text, 6, 4, kept)
+        const got = botTextPieces(text, 6, 4)
+        const join = receivedAt(4, got.map(kept))
+        const sound = got.every(p => p !== '' && kept(p) === p && p.length <= 6)
+        const shorts = got.slice(0, -1).filter(p => p.length < 4).length
+        const ok = sound && (oracle !== undefined ? join === text && shorts === oracle : join !== text && unblank(join) === unblank(text))
+        if (!ok && failed.length < 5) failed.push(JSON.stringify({ text, got, oracle }))
+      }
+    }
+    expect(texts).toBe(82857)
+    expect(failed).toEqual([])
+  }, 60_000)
+})
+
+describe('the rule\'s step for U+200E and U+200F', () => {
+  test('turns each U+200E or U+200F directly followed by another of the two into U+200C, after the drop step', () => {
+    expect(telegramClean('a\u200e\u200fb')).toBe('a\u200c\u200fb')
+    expect(telegramClean('a\u200e\r\u200fb')).toBe('a\u200c\u200fb')
+    expect(telegramClean('\u200e\u200e\u200e')).toBe('\u200c\u200c\u200e')
+    expect(telegramClean('a\u200eb\u200f')).toBe('a\u200eb\u200f')
+    expect(telegramTrim('\u200e\u200f')).toBe('')
+  })
+
+  test('carries whole a reply to a bot cut right inside such a pair', () => {
+    const text = 'x'.repeat(4095) + '\u200e\u200f' + 'y'.repeat(100)
+    const got = botReply(text, []).pieces
+    expect(got.map(p => p.length)).toEqual([4096, 101])
+    expect(got[0]!.endsWith('\u200c')).toBe(true)
+    expect(received(got)).toBe(telegramTrim(text))
+  })
+})
+
+describe('chunk', () => {
+  // Issue 115's texts, which cut between the two halves of U+1F600.
+  const TEXTS = [
+    'x'.repeat(4095) + '\u{1F600}' + 'y'.repeat(10),
+    'a' + '\u{1F600}'.repeat(3000),
+    'x'.repeat(999) + '\u{1F600}' + 'y'.repeat(10),
+    '\u{1F600}yyy',
+    'x'.repeat(4094) + '\u{1F600}' + 'y'.repeat(10),
+    '\u{1F600}'.repeat(3000),
+  ]
+
+  test('cuts only between whole characters, within the limit but for one character longer than it, and the chunks join back to the text, in both modes', () => {
+    for (const mode of ['length', 'newline'] as const) {
+      for (const limit of [4096, 1000, 1]) {
+        for (const text of TEXTS) {
+          const chunks = chunk(text, limit, mode)
+          const bad = chunks.filter(c => !wellFormed(c) || (c.length > limit && [...c].length !== 1))
+          expect({ mode, limit, bad }).toEqual({ mode, limit, bad: [] })
+          expect(chunks.join('')).toBe(text)
+        }
+      }
+    }
+  })
+
+  test('keeps a family emoji and a flag at the limit whole, in both modes', () => {
+    const family = '\u{1F468}\u200d\u{1F469}\u200d\u{1F467}'
+    const flag = '\u{1F1E9}\u{1F1EA}'
+    for (const mode of ['length', 'newline'] as const) {
+      expect(chunk('x'.repeat(4093) + family + 'y', 4096, mode)).toEqual(['x'.repeat(4093), family + 'y'])
+      expect(chunk('x'.repeat(4094) + flag + 'y', 4096, mode)).toEqual(['x'.repeat(4094), flag + 'y'])
+    }
+  })
+
+  test('returns no chunk Telegram would find blank, and the first alone when every chunk is', () => {
+    for (const mode of ['length', 'newline'] as const) {
+      for (const tail of ['\r\n', '\t', '\u00a0\u00a0', '\u200b']) {
+        expect(chunk('x'.repeat(4096) + tail, 4096, mode)).toEqual(['x'.repeat(4096)])
+      }
+      expect(chunk('', 4096, mode)).toEqual([''])
+      expect(chunk('\t'.repeat(5000), 4096, mode)).toEqual(['\t'.repeat(4096)])
+    }
   })
 })

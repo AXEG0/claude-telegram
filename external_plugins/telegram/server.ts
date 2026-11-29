@@ -42,7 +42,7 @@ import { opening, reactionEvent } from './reaction.ts'
 import { channelMode, UPDATE_KINDS } from './polling.ts'
 import { alertConfig, createIdleAlarm, idleText, NO_OWNER, RECOVERED_TEXT, stuckText } from './alerts.ts'
 import { channelState, filesLine, readTextFiles, stateRefusal, textArgument, TEXT_FILES_MAX, type FileText } from './textfiles.ts'
-import { BOT_CAPTION_MAX, botReply, captionLength, CHAT_ID, createBotLookup, createConfirm, createPeers, listed, noticeChat, plainObject, sendStyle, telegramTrim } from './bots.ts'
+import { BOT_CAPTION_MAX, botReply, captionLength, CHAT_ID, chunk, createBotLookup, createConfirm, createPeers, listed, noticeChat, plainObject, sendStyle, telegramTrim } from './bots.ts'
 import { cleanFiles, createFailureWatch, failureFiles, HOLD_MS } from './failures.ts'
 import { askOwner, NO_ASKS, ownerAnswers } from './asks.ts'
 import { createPermitReader, permitDetail, permitFile, permitText, type PermitEvent } from './permit.ts'
@@ -723,36 +723,15 @@ function checkApprovals(): void {
 
 if (!STATIC) setInterval(checkApprovals, 5000).unref()
 
-// Telegram caps messages at 4096 chars. Split long replies, preferring
-// paragraph boundaries when chunkMode is 'newline'.
-
-function chunk(text: string, limit: number, mode: 'length' | 'newline'): string[] {
-  if (text.length <= limit) return [text]
-  const out: string[] = []
-  let rest = text
-  while (rest.length > limit) {
-    let cut = limit
-    if (mode === 'newline') {
-      // Prefer the last double-newline (paragraph), then single newline,
-      // then space. Fall back to hard cut.
-      const para = rest.lastIndexOf('\n\n', limit)
-      const line = rest.lastIndexOf('\n', limit)
-      const space = rest.lastIndexOf(' ', limit)
-      cut = para > limit / 2 ? para : line > limit / 2 ? line : space > 0 ? space : limit
-    }
-    out.push(rest.slice(0, cut))
-    rest = rest.slice(cut).replace(/^\n+/, '')
-  }
-  if (rest) out.push(rest)
-  return out
-}
+// Telegram caps messages at 4096 chars: a long reply to a person or a group
+// is split by chunk, in bots.ts, and one to another bot by botReply there.
 
 // .jpg/.jpeg/.png/.gif/.webp go as photos (Telegram compresses + shows inline);
 // everything else goes as documents (raw file, no compression).
 const PHOTO_EXTS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp'])
 
 // A message of a reply to a bot that Telegram says went to another chat. Its
-// text is final: the chunk loop passes it on as it is.
+// text is final: the bot path throws it out of the reply as it is.
 class WentElsewhere extends Error {}
 
 // The opening words of each recent message the bot sent through reply, or
@@ -1276,11 +1255,17 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         const limit = Math.max(1, Math.min(access.textChunkLimit ?? MAX_CHUNK_LIMIT, MAX_CHUNK_LIMIT))
         const mode = access.chunkMode ?? 'length'
         const replyMode = access.replyToMode ?? 'first'
-        const chunks = chunk(text, limit, mode)
-        // A reply with files to another bot goes files first. See bots.ts.
-        const toBotPlan = toBot && files.length > 0 ? botReply(text, files) : undefined
+        // A text Telegram would find blank never goes as a rich message, and
+        // with files it sends no text message at all: the files go alone, as
+        // to another bot. With none it goes as its first plain chunk, so
+        // Telegram refuses it in its own words. See chunk in bots.ts.
+        const blank = telegramTrim(text) === ''
+        const chunks = blank && files.length > 0 ? [] : chunk(text, limit, mode)
+        // A reply to another bot, with files or none, goes as botReply cuts
+        // it, textChunkLimit and chunkMode aside. See bots.ts.
+        const toBotPlan = toBot ? botReply(text, files) : undefined
         const sentIds: number[] = []
-        const rich = RICH && style === 'rich' ? { ids: sentIds, done: 0, total: 0, carrying: false } : undefined
+        const rich = RICH && style === 'rich' && !blank ? { ids: sentIds, done: 0, total: 0, carrying: false } : undefined
         // Each message to a bot takes the bot's @username from the cache right
         // before it goes, and Telegram's answer must name the bot's chat: else
         // nothing more goes, and the next message to the bot waits for its
@@ -1311,7 +1296,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           throw new WentElsewhere(line)
         }
 
-        // To another bot: the files, then the text unless it rode as the first
+        // To another bot: any files, then the text unless it rode as the first
         // file's caption. Every file message and album carries the reply
         // target, as the files below do, and the text's pieces as the text
         // chunks below do. A bot's chat carries no buttons, so nothing is
@@ -1435,7 +1420,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
               if (withKeyboard) carrier = sent.message_id
             }
           } catch (err) {
-            if (err instanceof WentElsewhere || err instanceof SendOutcome) throw err
+            if (err instanceof SendOutcome) throw err
             throw textFailed(err)
           }
 

@@ -44,6 +44,7 @@
 
 import { appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from 'fs'
 import { join } from 'path'
+import { cutAt } from './cut.ts'
 import { createLogFollower } from './log-follower.ts'
 import { REFRESH_MS } from './typing.ts'
 
@@ -78,19 +79,15 @@ export type FailureRecord = { t: number; error?: string; text?: string; details?
 export type CleanRecord = { t: number; text?: string; transcript?: string }
 
 // The notice: the error's class on its own line, unknown included, then Claude
-// Code's error text, or else its details, cut so the message fits Telegram's
-// 4096 characters.
+// Code's error text, or else its details, cut between whole characters (see
+// cutAt in cut.ts) so the message fits Telegram's 4096 characters.
 export function failureText(rec: Pick<FailureRecord, 'error' | 'text' | 'details'>): string {
   const head = [FAILURE_HEAD, `Type: ${rec.error || 'unknown'}`]
   const body = rec.text ?? rec.details
   if (!body) return [...head, FAILURE_TAIL].join('\n')
   const room = TEXT_LIMIT - [...head, '', FAILURE_TAIL].join('\n').length
   let cut = body
-  if (cut.length > room) {
-    let end = room - 1
-    if (/[\uDC00-\uDFFF]/.test(cut[end] ?? '')) end--
-    cut = cut.slice(0, end) + '…'
-  }
+  if (cut.length > room) cut = cut.slice(0, cutAt(cut, room - 1)) + '…'
   return [...head, cut, FAILURE_TAIL].join('\n')
 }
 

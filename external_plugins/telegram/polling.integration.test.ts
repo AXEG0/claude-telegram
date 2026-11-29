@@ -10,6 +10,7 @@ import { idleText, NO_OWNER, RECOVERED_TEXT, stuckText } from './alerts.ts'
 import { NO_ASKS } from './asks.ts'
 import { REFRESH_MS } from './typing.ts'
 import { MAX_WAIT_MS } from './batch.ts'
+import { botTextPieces, telegramTrim } from './bots.ts'
 import { API_CONSTANTS } from 'grammy'
 
 beforeEach(driveClock)
@@ -1191,16 +1192,18 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
       TELEGRAM_TEST_CHATS: JSON.stringify({ redirect: { username: PEER20.username, to: 9998, from: 2, ids: 600 }, hold: { send: 1, ms: 1500 } }),
     })
     await sender.ready()
-    const first = toolCall(sender, 'reply', { chat_id: '7020', text: 'a'.repeat(10) + 'b'.repeat(10) })
+    // A reply to a bot goes in pieces of up to 4096 characters, textChunkLimit
+    // aside, so this one goes as two.
+    const first = toolCall(sender, 'reply', { chat_id: '7020', text: 'a'.repeat(4096) + 'b'.repeat(10) })
     await until(() => sends(dir).length === 1)
     const second = failure(await toolCall(sender, 'reply', { chat_id: '7020', text: 'second' }))
     expect(second).toBe('reply failed: reply failed after 1 of 1 message(s) sent (ids: 601): message 601 went to chat 9998, not 7020')
-    expect(failure(await first)).toBe('reply failed: reply failed after 1 of 2 chunk(s) sent (ids: 600): the username Telegram gives for 7020 is chat 9998, not 7020')
+    expect(failure(await first)).toBe('reply failed: reply failed after 1 of 2 message(s) sent (ids: 600): the username Telegram gives for 7020 is chat 9998, not 7020')
     expect(calls(dir).map(c => [c.method, c.payload.chat_id ?? c.payload.text])).toEqual([
       ['getChatMember', '7020'], ['sendMessage', at(PEER20.username)], ['sendMessage', at(PEER20.username)],
       ['getChatMember', '7020'], ['getChat', at(PEER20.username)],
     ])
-    expect(sends(dir).map(c => c.payload.text)).toEqual(['a'.repeat(10), 'second'])
+    expect(sends(dir).map(c => c.payload.text)).toEqual(['a'.repeat(4096), 'second'])
     await sender.close()
   }, 15000)
 
@@ -1327,6 +1330,38 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     expect(sent.slice(1).map(c => c.payload.text.length)).toEqual([4096, 904])
     expect(sent.slice(1).map(c => c.payload.text).join('')).toBe(text)
     expect(sent.map(threadOf)).toEqual([{ message_id: 9 }, { message_id: 9 }, undefined])
+    await t.sender.close()
+  }, 15000)
+
+  test('to a bot, a long text with no files goes in the bot\'s pieces whatever chunkMode and textChunkLimit say, each kept by Telegram as sent', async () => {
+    const t = await toPeerBot({ chunkMode: 'newline', textChunkLimit: 1000 })
+    const text = 'a'.repeat(2000) + '\n\n' + 'b'.repeat(1500) + '\n' + 'c'.repeat(1497) + '\r\n\t' + 'd'.repeat(600)
+    const result = await t.reply({ text, reply_to: '9' })
+    expect(result.isError).not.toBe(true)
+    const sent = sends(t.dir)
+    expect(sent.map(c => [c.method, c.payload.chat_id])).toEqual([['sendMessage', t.to], ['sendMessage', t.to]])
+    expect(sent.map(c => c.payload.text)).toEqual(botTextPieces(telegramTrim(text)))
+    expect(sent.map(c => c.payload.text.length)).toEqual([4096, 1506])
+    for (const c of sent) expect(telegramTrim(c.payload.text)).toBe(c.payload.text)
+    expect(sent.map(threadOf)).toEqual([{ message_id: 9 }, undefined])
+    await t.sender.close()
+  }, 15000)
+
+  test('to a bot, a text with no files that only a short piece carries whole goes as pieces of 3,000 and 3,500 characters, each kept by Telegram as sent', async () => {
+    const t = await toPeerBot()
+    const text = 'a'.repeat(3000) + '\n' + 'b'.repeat(500) + ' '.repeat(1000) + 'c'.repeat(2000)
+    expect((await t.reply({ text })).isError).not.toBe(true)
+    const sent = sends(t.dir).map(c => c.payload.text)
+    expect(sent.map(s => s.length)).toEqual([3000, 3500])
+    expect(sent.join('\n')).toBe(text)
+    for (const s of sent) expect(telegramTrim(s)).toBe(s)
+    await t.sender.close()
+  }, 15000)
+
+  test('to a bot, a blank text with no files goes as one message of its first 4096 characters, which Telegram refuses in its own words', async () => {
+    const t = await toPeerBot()
+    expect(failure(await t.reply({ text: ' '.repeat(33000) }))).toContain('text must be non-empty')
+    expect(sends(t.dir).map(c => c.payload.text)).toEqual([' '.repeat(4096)])
     await t.sender.close()
   }, 15000)
 

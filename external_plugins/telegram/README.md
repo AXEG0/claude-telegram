@@ -154,22 +154,47 @@ keeps this in its memory, so a restarted server, or the server of another
 session on the same bot, stops at its own first message that goes elsewhere.
 `react` and `edit_message` keep the numeric ID.
 
-A reply or an edit to a bot goes as plain text, exactly as Claude wrote it,
-whichever listed `format` Claude passes. The receiving plugin hands its session a
+A reply or an edit to a bot goes as plain text, whichever listed `format`
+Claude passes: an edit as Claude wrote it, and a reply as Telegram keeps a
+message, cleaned and trimmed by the plugin as Telegram would (see
+`telegramTrim` in `bots.ts`), so the other session reads what Telegram shows.
+The receiving plugin hands its session a
 message's text, caption or media, and a [rich message](#rich-messages) or
 its edit carries none of them. A person's chat keeps the format Claude passes.
 
 A reply with files to a bot sends the files first, every file as a document,
 so up to ten go as one album; more go as albums of ten, and a single file left
 over goes by itself. The text rides as the first file's caption when it is 1024
-characters or fewer. A longer text follows the files in pieces of up to 4096
-characters, each cut between two characters that are neither a space nor a line
-break, since Telegram trims those from both ends of a message. `textChunkLimit`
-and `chunkMode` do not apply to such a reply, and a text that is empty once
-trimmed sends no text message. Another copy of this plugin holds a bot's files
-for the text that follows them (see [Bursts](#bursts)), so the whole reply
-reaches its session as one message, however long the upload took. A reply to a
-person or a group sends its text first and then each file, as before.
+characters or fewer. Any other text, the whole text of a reply with no files
+included, goes in pieces of up to 4096 characters, after the files when there
+are any, whatever `textChunkLimit` and `chunkMode` say. Another copy of this
+plugin joins a piece of 4000 characters or more to the next with nothing
+between, and a shorter one with a line break, so the plugin cuts the text,
+whenever it can, into pieces that Telegram keeps as sent and that join back
+into the whole text: no piece is blank, and each but the last either holds at
+least 4000 characters and is cut between two characters that are neither a
+space nor a line break, never between the two UTF-16 halves of one character,
+or is shorter and ends right before a line break that stands between two such
+characters, leaving that line break for the join to put back. It uses as few
+shorter pieces as it can, and none where longer ones carry the text, since the
+receiving plugin waits only briefly after a shorter piece, so a reply with one
+can reach its session as two messages, split where that line break stood. An
+emoji or a flag can be cut between its parts, which the receiving plugin glues
+back whole. A text no such cutting carries, such as one holding a run of
+thousands of spaces, loses only spaces, line breaks and characters Telegram
+would find blank: the spaces and line breaks at a cut that cannot avoid them
+are left out, as Telegram would trim them, and a piece Telegram would find
+blank is not sent. The receiving plugin then glues the text on either side with
+nothing between after a piece of 4000 characters or more, and with one line
+break after a shorter one. A text Telegram finds blank sends no text message
+when the reply has files, and with none goes as one message of its first 4096
+characters, as written, so Telegram refuses it. Another copy of this plugin
+holds a bot's files for the text that follows them (see [Bursts](#bursts)), so
+the whole reply reaches its session as one message, however long the upload
+took, within a burst's limits, but for a piece under 4000 characters, after
+which the receiver waits only briefly for the next. A reply to a person or a
+group sends its text first, none when its text is blank, and then each file, as
+before.
 
 When the private chat that last wrote is a bot's, the [subagent
 message](#subagents-and-shells), the [stuck notice](#stuck-alerts) and "Back to
@@ -183,7 +208,7 @@ can answer no prompt. The typing indicator still goes to the bot's chat.
 
 | Tool | Purpose |
 | --- | --- |
-| `reply` | Sends to a chat, and to [another bot](#other-bots) by its `@username`, as plain text. Takes a numeric `chat_id` and `text`, or in its place `text_files`, absolute paths of UTF-8 text files whose text, joined with a blank line between files, is the message, exactly one of the two, up to 256 KiB in all, each refusal naming the path and the reason, and the answer naming a saved copy of the words sent (see [Messages from files](#messages-from-files)), with `reply_to` (a message ID) for native threading and `files` (absolute paths) for attachments. Images (`.jpg`/`.jpeg`/`.png`/`.gif`/`.webp`) go as photos with an inline preview, other files as documents, up to 50MB each, after the text. To [another bot](#other-bots), the files go first, every one as a document, with the text as the first file's caption or after the files, whatever `textChunkLimit` and `chunkMode` say. `format` picks `text` or `markdownv2`, and with rich messages on also `rich`, which is then the default. Any other `format`, such as `markdown` or `null`, is refused with an error naming it and the formats, and nothing is sent. Long text goes out in several messages. `buttons` puts [answer buttons](#button-presses) under the last message sent, a text part or a file: 1 to 4 rows of 1 to 4 labels, each 1 to 40 characters and distinct across the keyboard, with single spaces between words and none of `"` `<` `>` `[` `]` `;`, control characters, or the invisible and combining characters Telegram would change. Buttons are refused in another bot's chat, in a server that does not poll the bot, and in one whose poll ended in a conflict (409) with no poll completed since. Returns the sent message IDs, and with buttons also the message that carries them. With files, the answer also says what each message holds: text, a file, or a file with a text caption, as Telegram's answer for each file says. A send Telegram refuses, with a 4xx or a 429 and the wait it asks for, or that never leaves, its connection refused or its host's name not found, says not sent. One Telegram answers with a 5xx, or never answers, says delivery unknown, in a result that is no error, since Telegram may still deliver it, even minutes later, and the plugin never sends it again itself. In a server that polls the bot, the result reads `delivery unknown: Telegram has left this bot's sends unanswered since <time>; do not send it again yet: once Telegram answers a write again, one event names this send and says what to do`, and once Telegram answers again, [that event](#after-telegram-leaves-sends-unanswered) names it, and Claude sends again what still matters, marked as a possible repeat. In a server that does not poll the bot, such as one under `claude -p`, the result says, as before, that Claude sends it again only if the recipient says it did not arrive. A reply of several parts that stops names the parts sent with their IDs, the part it stopped at and the parts never tried; when the part whose outcome is unknown carries the buttons, they are kept, and a press on them counts once the message arrives. |
+| `reply` | Sends to a chat, and to [another bot](#other-bots) by its `@username`, as plain text. Takes a numeric `chat_id` and `text`, or in its place `text_files`, absolute paths of UTF-8 text files whose text, joined with a blank line between files, is the message, exactly one of the two, up to 256 KiB in all, each refusal naming the path and the reason, and the answer naming a saved copy of the words sent (see [Messages from files](#messages-from-files)), with `reply_to` (a message ID) for native threading and `files` (absolute paths) for attachments. Images (`.jpg`/`.jpeg`/`.png`/`.gif`/`.webp`) go as photos with an inline preview, other files as documents, up to 50MB each, after the text. To [another bot](#other-bots), the text goes as Telegram keeps it, whatever `textChunkLimit` and `chunkMode` say, and any files go first, every one as a document, with the text as the first file's caption or after the files. `format` picks `text` or `markdownv2`, and with rich messages on also `rich`, which is then the default. Any other `format`, such as `markdown` or `null`, is refused with an error naming it and the formats, and nothing is sent. Long text goes out in several messages, none of them blank unless the whole text is blank, which goes, in any format, as one plain message Telegram refuses, or as none when the reply carries files. Each is cut between whole characters, so an emoji or a flag stays in one message unless the split limit is shorter than it; a reply to another bot can cut one between its parts, which the receiving plugin glues back whole. `buttons` puts [answer buttons](#button-presses) under the last message sent, a text part or a file: 1 to 4 rows of 1 to 4 labels, each 1 to 40 characters and distinct across the keyboard, with single spaces between words and none of `"` `<` `>` `[` `]` `;`, control characters, or the invisible and combining characters Telegram would change. Buttons are refused in another bot's chat, in a server that does not poll the bot, and in one whose poll ended in a conflict (409) with no poll completed since. Returns the sent message IDs, and with buttons also the message that carries them. With files, the answer also says what each message holds: text, a file, or a file with a text caption, as Telegram's answer for each file says. A send Telegram refuses, with a 4xx or a 429 and the wait it asks for, or that never leaves, its connection refused or its host's name not found, says not sent. One Telegram answers with a 5xx, or never answers, says delivery unknown, in a result that is no error, since Telegram may still deliver it, even minutes later, and the plugin never sends it again itself. In a server that polls the bot, the result reads `delivery unknown: Telegram has left this bot's sends unanswered since <time>; do not send it again yet: once Telegram answers a write again, one event names this send and says what to do`, and once Telegram answers again, [that event](#after-telegram-leaves-sends-unanswered) names it, and Claude sends again what still matters, marked as a possible repeat. In a server that does not poll the bot, such as one under `claude -p`, the result says, as before, that Claude sends it again only if the recipient says it did not arrive. A reply of several parts that stops names the parts sent with their IDs, the part it stopped at and the parts never tried; when the part whose outcome is unknown carries the buttons, they are kept, and a press on them counts once the message arrives. |
 | `react` | Adds an emoji reaction to a message by ID, from Telegram's fixed set of reaction emoji (👍 👎 ❤ 🔥 👀 and others). |
 | `download_attachment` | Downloads an attachment by the `attachment_file_id` on its message to the inbox and returns the local path. Telegram serves bot downloads up to 20MB. |
 | `edit_message` | Edits a message the bot sent, for progress updates such as "working…" turning into the result. Takes `text` or `text_files`, which reads the new text from files as `reply` does, at most one of the two, each refusal naming the path and the reason, and the answer naming a saved copy of the words sent (see [Messages from files](#messages-from-files)), `buttons`, or both, and the same `format` as `reply`: any other is refused and nothing is edited, an edit of the buttons alone included. With `text`, the edit carries `buttons` in the same call, so a text edit without `buttons` leaves the message without buttons, a shown choice included. With `buttons` alone only the buttons change, under a file too, and an empty list removes them, which works from any server. Text on a file whose caption holds a reply's text, as the first file of a reply to another bot can, edits that caption, 1 to 1024 characters once trimmed as Telegram trims it; text on a file with no text is refused, and nothing is edited. The server knows what each message holds from the reply that sent it until the server restarts, or until a thousand newer messages have gone out through `reply`; a message it no longer knows is edited as before. An edit Telegram answers with "message is not modified" counts as done. An edit Telegram refuses says not edited, and one whose outcome is unknown says so in a result that is no error: in a server that polls the bot, `edit outcome unknown: Telegram has left this bot's sends unanswered since <time>; do not send it again yet: once Telegram answers a write again, one event names this send and says what to do`, and [that event](#after-telegram-leaves-sends-unanswered) then names it under Edits, to repeat as it stands; in a server that does not poll the bot, as before, that repeating the same edit is safe. Repeating it is safe either way: an edit that repeats the message's text, or sets no text, with the buttons the message already carries, unpressed, keeps their keyboard, so either copy carries the same buttons. An edit to other text gets a new keyboard, the same labels included, so a press made under the old text gets the closed notice. An edit stays one message, so longer text goes in a new reply, and an edit sends no notification, so a finished task gets a new reply too. |
@@ -220,8 +245,10 @@ opened once, read-only, not following a link at its last step and not waiting
 on a pipe; it must be a regular file, so a directory, a pipe or a device is
 refused; all the call's files together hold at most 256 KiB as read, a file
 that reports no size included; the bytes must be UTF-8 with no NUL byte; and a
-file of nothing but spaces, tabs and line breaks, an empty one included, is
-refused. Each refusal names the path and the reason, never the file's content,
+file with nothing Telegram keeps as text, an empty one included, is refused,
+such as one of only spaces, tabs, line breaks, control characters, no-break
+spaces or zero-width characters (see `telegramTrim` in `bots.ts`). Each refusal
+names the path and the reason, never the file's content,
 and nothing is sent or edited, no buttons are reserved, and no file stays open.
 256 KiB is about five times the largest real report so far, and no more than
 one typed call can carry: a session's response stops at 128K output tokens.
@@ -869,9 +896,13 @@ part, and one too big for a part goes out plain. A block too big for one part is
 cut where Markdown allows it: a code block is closed and reopened, a table
 repeats its header, and a list or quote is cut between its items. Any other
 block that big, and any part Telegram refuses as invalid, goes out plain as
-written, in ordinary messages. The parsing runs in a worker, so the bot keeps
-polling meanwhile, and text the worker has not split within a few seconds goes
-out plain. `format: 'text'` or `'markdownv2'` on a call picks those modes
+written, in ordinary messages. A reply whose text Telegram would find blank
+goes as no rich message: with files the files go alone, and with none the text
+goes plain, as one message Telegram refuses in its own words. A part of a
+longer reply that Telegram would find blank, such as a paragraph of only
+no-break spaces, goes as no message. The parsing runs in a worker, so the bot
+keeps polling meanwhile, and text the worker has not split within a few seconds
+goes out plain. `format: 'text'` or `'markdownv2'` on a call picks those modes
 instead. A reply or an edit to [another bot](#other-bots) goes as plain text in
 any mode. Rich messages are off by default, as some Telegram clients show them as
 unsupported.
@@ -1219,8 +1250,12 @@ The tests answer the plugin's Bot API calls with a stand-in for Telegram,
 plugin's own caption rule in `bots.ts`. `live-check.ts` runs every rule the
 stand-in keeps for them against Telegram itself and against the stand-in, and
 names each case where the two differ, so a case that differs in what is kept is
-a place where the plugin's rule and Telegram part. It covers plain texts and captions;
-rich messages, whose answers the stand-in also shapes, are not covered:
+a place where the plugin's rule and Telegram part. It covers plain texts and
+captions, the pieces a long reply to another bot goes in, a text holding half
+of a surrogate pair, each character Telegram finds blank at both ends of a
+text, a text starting with a combining accent or a variation selector, and a
+text and a caption holding U+200E then U+200F; rich messages, whose answers
+the stand-in also shapes, are not covered:
 
     TELEGRAM_LIVE_CHECK_TOKEN=<bot token> bun live-check.ts --chat <chat id>
 
