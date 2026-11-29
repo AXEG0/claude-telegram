@@ -1024,6 +1024,10 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
   const GROUP_ADD = (id: string) => `chat ${id} is not allowlisted: only the owner allowlists a chat, in the terminal, with /telegram:access group add ${id}, since a negative id is a group's or a channel's`
   const UNMET = (id: string) => `; a person is reached once they write to this bot in a private chat, and another bot once its username is stored, which only the owner does, in the terminal, with /telegram:access bot ${id} @username`
   const FIX = (id: string) => `; only the owner stores the bot's own username, in the terminal, with /telegram:access bot ${id} @username, which replaces the one stored`
+  // A chat_id that is not numeric: the given text holds no id, so <id> stays.
+  const NOT_NUMERIC = (id: string) => `chat ${id} is not allowlisted: chat ids are numeric, and only the owner adds another bot, in the terminal, with /telegram:access bot <id> @username`
+  // The three outbound tools, each called on one chat.
+  const toolArgs = (chat_id: string) => ({ reply: { chat_id, text: 'x' }, react: { chat_id, message_id: '7', emoji: '👍' }, edit_message: { chat_id, message_id: '7', text: 'x' } })
   const command = (from: { id: number }, message_id: number, name: string) => ({ message: {
     message_id, date: Math.floor(Date.now() / 1000), from, chat: { id: from.id, type: 'private' }, text: `/${name}`,
     entities: [{ type: 'bot_command', offset: 0, length: name.length + 1 }],
@@ -1673,7 +1677,7 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     for (const id of [at('fifty_peer_bot'), 'fifty_peer_bot', 'constructor', 'toString', '__proto__', 'hasOwnProperty', '0', '01', '-0100', '1.0', '']) {
       for (const [name, a] of Object.entries(args(id))) {
         expect(failure(await toolCall(sender, name, a))).toBe(
-          `${name} failed: chat ${id} is not allowlisted: chat ids are numeric, and only the owner adds another bot, in the terminal, with /telegram:access bot <id> @username${RESTART}`)
+          `${name} failed: ${NOT_NUMERIC(id)}${RESTART}`)
       }
     }
     // A positive id the server has not heard from could be a person's or a
@@ -1832,18 +1836,25 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
       TELEGRAM_TEST_CHATS: JSON.stringify({ unopened: [7060, 7061] }),
     })
     await sender.ready()
-    // A live server reads a change at once, so no form names a restart.
-    expect(failure(await toolCall(sender, 'reply', { chat_id: '7060', text: 'x' }))).toBe(`reply failed: ${BOTH('7060')}`)
+    // A live server reads a change at once, so no form names a restart, the
+    // non-numeric refusal's included, for any of the three tools.
+    for (const [id, words] of [['7060', BOTH('7060')], ['-300', GROUP_ADD('-300')], ['abc', NOT_NUMERIC('abc')]]) {
+      for (const [name, a] of Object.entries(toolArgs(id!))) {
+        expect(failure(await toolCall(sender, name, a))).toBe(`${name} failed: ${words}`)
+      }
+    }
     expect(failure(await toolCall(sender, 'reply', { chat_id: '7061', text: 'x' }))).toBe(
       `reply failed: could not tell whether chat 7061 is a bot: Call to 'getChatMember' failed! (400: Bad Request: chat not found)${UNMET('7061')}`)
-    expect(failure(await toolCall(sender, 'reply', { chat_id: '-300', text: 'x' }))).toBe(`reply failed: ${GROUP_ADD('-300')}`)
+    // A refused chat gets no call; 7061 is allowlisted, so its lookup asks Telegram.
+    const refused = ['7060', '-300', 'abc']
+    expect(calls(dir).filter(c => refused.includes(String(c.payload?.chat_id)) || refused.includes(String(c.payload?.user_id)))).toEqual([])
     // What the access skill's bot verb writes for 7060.
     writeFileSync(join(dir, 'access.json'), JSON.stringify({ dmPolicy: 'allowlist', allowFrom: ['1', '7060'], groups: {}, pending: {}, botUsernames: { '7060': 'sixty_peer_bot' } }))
     expect((await toolCall(sender, 'reply', { chat_id: '7060', text: 'now' })).isError).not.toBe(true)
     expect(sends(dir).map(c => c.payload.chat_id)).toEqual([at('sixty_peer_bot')])
     expect(sender.stderr()).toContain(`opened chat 7060 by ${at('sixty_peer_bot')}`)
     await sender.close()
-  }, 15000)
+  }, 20000)
 
   test('a bot and a person heard in an allowlisted group are each refused in private with the one command that fits, and a chat never heard with both', async () => {
     const SELF = { username: 'test_bot' }
@@ -1859,9 +1870,8 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     const channel = start(dir, fixture.argv)
     await channel.ready()
     await until(() => channel.inbound().length === 2, 6000)
-    const args = (chat_id: string) => ({ reply: { chat_id, text: 'x' }, react: { chat_id, message_id: '7', emoji: '👍' }, edit_message: { chat_id, message_id: '7', text: 'x' } })
     for (const [id, words] of [['7070', ONE_BOT('7070')], ['7071', ONE_PERSON('7071')], ['7072', BOTH('7072')]]) {
-      for (const [name, a] of Object.entries(args(id!))) {
+      for (const [name, a] of Object.entries(toolArgs(id!))) {
         expect(failure(await toolCall(channel, name, a))).toBe(`${name} failed: ${words}${RESTART}`)
       }
     }
@@ -1890,6 +1900,12 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
   }
   const MOVED_100 = `; Telegram moved group -100 to chat -1009, where its messages now go: only the owner allowlists that chat, in the terminal, with /telegram:access group add -1009 --no-mention --allow 5, which keeps the settings of group -100; keep group -100 on the allowlist, so a later send to it names chat -1009${RESTART}`
   const MOVED_4123 = `; Telegram moved group -4123 to chat -1009, where its messages now go: only the owner allowlists that chat, in the terminal, with /telegram:access allow -1009; keep group -4123 on the allowlist, so a later send to it names chat -1009${RESTART}`
+  // The words for -100 on a server that reads access.json at each call.
+  const MOVED_100_LIVE = `; Telegram moved group -100 to chat -1009, where its messages now go: only the owner allowlists that chat, in the terminal, with /telegram:access group add -1009 --no-mention --allow 5, which keeps the settings of group -100; keep group -100 on the allowlist, so a later send to it names chat -1009`
+  // The words for -100 once the access the server reads lets -1009 through.
+  const ALREADY_100 = '; Telegram moved group -100 to chat -1009, which is already allowlisted, so a new message to that group goes to chat -1009'
+  // What the access skill's group add writes for -1009, the flags of -100 copied.
+  const WITH_1009 = { dmPolicy: 'allowlist', allowFrom: ['1'], groups: { ...MOVED_GROUPS, '-1009': { requireMention: false, allowFrom: ['5'] } }, pending: {} }
   const movedArgs = (chat_id: string) => ({
     reply: { chat_id, text: 'to the moved group' },
     react: { chat_id, message_id: '7', emoji: '👍' },
@@ -1928,8 +1944,37 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await sender.ready()
     for (const [name, a] of Object.entries(movedArgs('-100'))) {
       const words = failure(await toolCall(sender, name, a))
-      expect(words).toBe(`${TODAY[name]}; Telegram moved group -100 to chat -1009, which is already allowlisted, so a new message to that group goes to chat -1009`)
+      expect(words).toBe(TODAY[name] + ALREADY_100)
       expect(words).not.toContain('/telegram:access')
+    }
+    await sender.close()
+  }, 15000)
+
+  test('on a live server a moved group names its command with no restart, and once the new id is in the access file says a new message goes there', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: MOVED_GROUPS, pending: {} })
+    const sender = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_ACCESS_MODE: '', TELEGRAM_TEST_RULES: JSON.stringify(MOVED_RULES) })
+    await sender.ready()
+    for (const [name, a] of Object.entries(movedArgs('-100'))) {
+      expect(failure(await toolCall(sender, name, a))).toBe(TODAY[name] + MOVED_100_LIVE)
+    }
+    // This server reads the owner's group add at its next call.
+    writeFileSync(join(dir, 'access.json'), JSON.stringify(WITH_1009))
+    for (const [name, a] of Object.entries(movedArgs('-100'))) {
+      expect(failure(await toolCall(sender, name, a))).toBe(TODAY[name] + ALREADY_100)
+    }
+    await sender.close()
+  }, 20000)
+
+  test('on a pinned server a new id added to the access file after its start still gets the command and the restart', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: MOVED_GROUPS, pending: {} })
+    const sender = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_TEST_RULES: JSON.stringify(MOVED_RULES) })
+    await sender.ready()
+    // The owner's group add, which this server reads only at its next start.
+    writeFileSync(join(dir, 'access.json'), JSON.stringify(WITH_1009))
+    for (const [name, a] of Object.entries(movedArgs('-100'))) {
+      const words = failure(await toolCall(sender, name, a))
+      expect(words).toBe(TODAY[name] + MOVED_100)
+      expect(words).not.toContain('already allowlisted')
     }
     await sender.close()
   }, 15000)
