@@ -267,11 +267,13 @@ describe.skipIf(process.platform !== 'linux')('every message the gate admits rea
       rich(1, MEMBER, [p([{ type: 'mention', text: SHOUTED, username: SHOUTED.slice(1) }, ' check this'])], g),
       rich(2, MEMBER, [p('hey claude, look')], g),
       rich(3, MEMBER, [p([{ type: 'text_mention', text: 'Test', user: SELF }, ', are you there'])], g),
-      message(4, MEMBER, { text: `${HANDLE} sentinel`, entities: [{ type: 'mention', offset: 0, length: HANDLE.length }] }, g),
+      // A mention piece whose username carries its @.
+      rich(4, MEMBER, [p([{ type: 'mention', text: HANDLE, username: HANDLE }, ' over here'])], g),
+      message(5, MEMBER, { text: `${HANDLE} sentinel`, entities: [{ type: 'mention', offset: 0, length: HANDLE.length }] }, g),
     ])
     await until(() => contents(channel).includes(`${HANDLE} sentinel`), 8000)
     await wait(500)
-    expect(contents(channel)).toEqual([`${SHOUTED} check this`, 'hey claude, look', 'Test, are you there', `${HANDLE} sentinel`])
+    expect(contents(channel)).toEqual([`${SHOUTED} check this`, 'hey claude, look', 'Test, are you there', `${HANDLE} over here`, `${HANDLE} sentinel`])
     await channel.close()
   }, 20000)
 
