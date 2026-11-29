@@ -930,7 +930,7 @@ describe('a reply to a bot, with files or none', () => {
     expect(pieces(x(4096) + '\u00a0'.repeat(5)).map(p => p.length)).toEqual([4095, 6])
   })
 
-  test('sends a short text with no files as one cleaned piece, a blank text with files as none, and a blank text with no files as its first 4096 characters as written', () => {
+  test('sends a short text with no files as one cleaned piece, a blank text with files as none, and a blank text with no files as its first 4096 characters as written, cut between whole characters', () => {
     expect(botReply(' \tshort\r\n', [])).toEqual({ groups: [], pieces: ['short'] })
     expect(botReply(' \n', files(1))).toEqual({ groups: [files(1)], pieces: [] })
     expect(botReply('\u00a0\u200b', files(1))).toEqual({ groups: [files(1)], pieces: [] })
@@ -938,6 +938,12 @@ describe('a reply to a bot, with files or none', () => {
     expect(botReply('\u00a0'.repeat(17000), [])).toEqual({ groups: [], pieces: ['\u00a0'.repeat(4096)] })
     expect(botReply('', [])).toEqual({ groups: [], pieces: [''] })
     expect(botReply(' \n ', [])).toEqual({ groups: [], pieces: [' \n '] })
+    // A blank text whose cut at 4096 would fall between the two halves of
+    // a tag character, which the rule finds blank, is cut before that
+    // character.
+    const tags = ' ' + '\u{e0041}'.repeat(3000)
+    expect(botReply(tags, [])).toEqual({ groups: [], pieces: [tags.slice(0, 4095)] })
+    expect(botReply(tags, []).pieces[0]!.isWellFormed()).toBe(true)
   })
 
   test('carries whole a text that only an earlier cut can carry, with files and with none', () => {
