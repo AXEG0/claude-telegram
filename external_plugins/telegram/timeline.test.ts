@@ -444,6 +444,8 @@ describe('message ids', () => {
       '  arrived: none',
       `  accounted for by no record: 51 (after 50 sent, settled ${at(D + 11 * M)}, before 52 sent, settled ${at(D + 12 * M + 30 * S)}; sends left unanswered that left before it: 1, ${send(D + 5 * M, SUPER)})`,
     ])
+    // An album's call row gives each of its ids.
+    expect(rowsOf(out)).toContain(`${at(D + 3 * M - 100)} call 1 sendMediaGroup chat 1: ok, messages 503, 504, 100 ms`)
   })
 
   test("T7: --chat leaves the ids as they are", () => {
