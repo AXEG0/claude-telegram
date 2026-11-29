@@ -158,9 +158,9 @@ A reply or an edit to a bot goes as plain text, whichever listed `format`
 Claude passes: an edit as Claude wrote it, and a reply as Telegram keeps a
 message, cleaned and trimmed by the plugin as Telegram would (see
 `telegramTrim` in `bots.ts`), so the other session reads what Telegram shows.
-The receiving plugin hands its session a
-message's text, caption or media, and a [rich message](#rich-messages) or
-its edit carries none of them. A person's chat keeps the format Claude passes.
+A receiving plugin on an older release, and other bridges, hand their session
+only a message's text, caption or media, which a [rich message](#rich-messages)
+or its edit lacks. A person's chat keeps the format Claude passes.
 
 A reply with files to a bot sends the files first, every file as a document,
 so up to ten go as one album; more go as albums of ten, and a single file left
@@ -311,10 +311,37 @@ sit in the transcript, and its answer stays as it was.
 
 ## Messages Claude receives
 
-Texts, photos, files, voice and audio, videos, video notes and stickers reach
-Claude as a `<channel source="plugin:telegram:telegram" chat_id="…" message_id="…" user="…" user_id="…" ts="…">`
-tag around the message's text or caption, with further attributes for what the
-message carries.
+Texts, photos, files, voice and audio, videos, video notes, stickers and rich
+messages reach Claude as a `<channel source="plugin:telegram:telegram" chat_id="…" message_id="…" user="…" user_id="…" ts="…">`
+tag around the message's text or caption, a rich message's read as Markdown
+whether or not rich messages are on, with further attributes for what the
+message carries. A message of any other kind reaches Claude by name, so nothing
+the server admits is dropped.
+
+### Rich messages and other kinds
+
+A rich message, sent or forwarded, such as a reply from another bot with rich
+messages on, arrives as the Markdown that renders its blocks, with
+`rich="true"`. Its files are numbered in the text, `(file 1: document plan.pdf)`,
+and carried on the tag as a burst's files are, for `download_attachment`;
+nothing downloads on arrival.
+
+A message the server cannot show, such as a poll, a location, a contact, a
+checklist, a story or a service message such as a pin, arrives as its caption,
+if any, and `(unsupported message: <kind>)`, with `unsupported="<kind>"`, the
+kind as the Bot API's Message type names it, or `unknown` for a message that
+holds no content field the Bot API names, such as a screenshot notice. Each
+goes alone. A rich message never answers a permission prompt, and a message the
+server cannot show answers one only through its caption, as a photo's caption
+does.
+
+A pin or a background change made for both sides, and an auto-delete change,
+that someone the bot admits makes in their private chat with it arrives as such
+a notice, and so do joins, leaves and pins in a group that takes every member's
+message, while a pin or a background change made for oneself alone never
+reaches the bot, so nothing reaches Claude. A message the bot itself sent, such
+as Telegram's notice of a pin it made, never reaches Claude and never gets a
+pairing code.
 
 ### Photos and files
 
@@ -383,13 +410,14 @@ message limit, and a few seconds after its first message at the latest. A
 photo or document from another bot waits 3 seconds, for the text another copy
 of this plugin sends right after a reply's files (see [Other bots](#other-bots)).
 A message that would take it past its size limit starts a new batch. Any other
-message (a voice note, audio file, video, video note, sticker, a forward, a
-message sent through an inline bot, or a person's text starting with `/`)
-sends the waiting batch first and then goes alone; the photos and documents of
-one forwarded album, from one origin, join as one forward, a forward joins
-nothing else, and nothing else joins a forwarded album, so a message sent while
-its photos download arrives after it as its own; a bot's text starting with
-`/` joins like any text. A message from another sender
+message (a voice note, audio file, video, video note, sticker, a rich message, a
+message the server cannot show, a forward, a message sent through an inline
+bot, or a person's text starting with `/`) sends the waiting batch first and
+then goes alone; the photos and documents of one forwarded album, from one
+origin, join as one forward, a forward joins nothing else, and nothing else
+joins a forwarded album, so a message sent while its photos download arrives
+after it as its own; a bot's text starting with `/` joins like any text. A
+message from another sender
 in the chat, or one replying to a different message than an earlier reply in
 the batch, or, when the message it replies to is in another chat whose messages
 Telegram gives no id (a private chat or a basic group), quoting different words,
@@ -401,10 +429,11 @@ A message that replies to another carries what it replies to on the tag:
 `reply_to_message_id`, `reply_to_user` (`this bot` for the bot's own messages),
 `reply_to_text` on one line and shortened to 300 characters, `reply_to_kind`
 for a photo, voice note or other media, and `reply_quote` for the part the
-sender highlighted. A reply to one of the bot's rich messages carries the text
-of its blocks. A quote from a rich message carries the words highlighted too,
-on one line, a quote across several paragraphs with a space between them, a
-custom emoji as its emoji and a formula as its source.
+sender highlighted. A reply to a rich message carries the text of its blocks,
+captions and credits included, in the order Telegram reads them. A quote from a
+rich message carries the words highlighted too, on one line, a quote across
+several paragraphs with a space between them, a custom emoji as its emoji and a
+formula as its source.
 
 ### Edits
 
@@ -428,8 +457,9 @@ it never answers a permission prompt. It goes alone, after any burst still
 waiting in the chat and after any message of the sender's still being
 prepared, such as a voice note in transcription, so the chat keeps its order.
 Telegram also reports changes that are not someone correcting text, such as a live location moving or a
-formatting change, so an edit without text or a caption sends nothing, and so
-does one whose text is what Claude last got for that message. The server
+formatting change, so an edit without text, a caption or rich content sends
+nothing, and so does one whose text is what Claude last got for that message.
+An edit of a rich message carries its new reading and `rich="true"`. The server
 remembers that text for the last 1000 messages since it started; an edit of a
 message outside that memory always goes through.
 
@@ -594,7 +624,7 @@ sends it again once, through Claude Code's documented way for a plugin to send
 the user's own words, in a `<telegram_owner_message>` tag with the same
 `chat_id`, `message_id` and `ts`, and `edited`, `reaction`, `button` or
 `transcribed_by` where the message had one: his text, caption, voice note's
-transcript, edit, press and reaction. A voice transcript keeps
+transcript, rich message, edit, press and reaction. A voice transcript keeps
 `transcribed_by` and its `[transcript]` marker, so it still reads as heard, not
 typed. A burst comes back as one copy of his words alone, with its
 `message_ids`, never a placeholder, a long paste Telegram split joined back
@@ -850,8 +880,9 @@ Code sends following a cut refusal, so its group's message ends only once the
 next tick finds the same entry still the newest, and a tail with no whole
 entry confirms nothing. A stop hook's ending is final: one that arrives after
 the group ended edits that message once more with it, at the chat's next slot,
-unless the row has already left the message, and the rest of the message stays
-as its last frame showed it. A newer group in that chat keeps its own message,
+unless the row has already left the message or the message already reads as
+that edit would leave it, and the rest of the message stays as its last frame
+showed it. A newer group in that chat keeps its own message,
 and a row that went on in a newer message keeps its earlier line in the first.
 A subagent resumed after such an ending takes its earlier run's place, in the
 chat where it first appeared. A subagent's failure leaves the turn's
@@ -866,8 +897,9 @@ outage; a first send that did land stays in the chat beside the message's next
 copy. Any other failure is tried again at the chat's next slot, and five
 failures in a row end the message, as before.
 
-When the server shuts down, it makes one last edit of the live message: each
-row still running reads `🔌 No longer followed after …`, with how long it ran
+When the server shuts down, it makes one last edit of the live message, unless
+the message already reads as that edit would leave it: each row still running
+reads `🔌 No longer followed after …`, with how long it ran
 until then and, for a subagent, its last step and tokens, and every finished
 row stays as it was. The server shuts down when its session ends, when the
 plugin reloads, and when a running workflow moves to a background session, and
@@ -879,13 +911,16 @@ A server can die before that edit goes out: killed, or with the edit refused,
 lost or out of time. So each open message keeps a record under `panels/` in
 the state directory, holding the text it should read once its server is gone,
 and, while the message is a rich message, the same rows whole as rich text,
-rewritten before each edit; and each server holds a lock file there for as long
-as it lives, which the system releases however it dies. The server that polls
-the bot checks those locks on each tick, edits each message of a server that is
-gone to its stored text at the chat's next slot, as a rich message when the
-record holds rich text, and deletes its records, then its lock file. A record
-whose rich edit Telegram refuses keeps only its plain text, which the next slot
-edits in. A message whose server was killed is closed that way once the
+rewritten before each edit and, between edits, within 12 seconds of that text
+changing while the message already shows its latest frame, and removed while
+the message already shows that text, as once every row's ending shows; and
+each server holds a lock file there for as long as it lives, which the system
+releases however it dies. The server that polls the bot checks those locks on
+each tick, edits each message of a server that is gone to its stored text at the
+chat's next slot, as a rich message when the record holds rich text, and deletes
+its records, then its lock file. A record whose rich edit Telegram refuses keeps
+only its plain text, which the next slot edits in. A message whose server was
+killed is closed that way once the
 next server polls the bot. After a plugin reload, the new server shows the rows
 still running in a new message once a chat writes to the bot, for subagents
 started in the last 30 minutes.
@@ -914,10 +949,21 @@ appeared. The stream checks every three seconds and sends or edits the message
 into a chat at most once every 12 seconds: 300 times an hour and 7,200 a day,
 below the roughly 10,800 sends and edits into a chat in 24 hours after which
 Telegram held two installations' chats for hours. A new step or token count
-shows at the next of those slots. The clocks move at least every 12 seconds
-while nothing else changes, and a rate limit on any of the plugin's calls in
-the chat holds it for as long as Telegram asks
-([flood control](#flood-control)). With [rich messages](#rich-messages) on,
+shows at the next of those slots. While nothing else changes, the clocks move
+at that pace: a clock shows seconds under one hour, so it moves every 12
+seconds, and minutes from one hour on, so it moves once a minute, at the first
+slot after its minute changes. Apart from the frame right after an edit that
+got no answer or a server error, an edit still on its way when its server died
+included, the message is never edited to the text it already shows in its
+form, by its own server or by the server that closes it after a crash: a frame
+that reads as Telegram last took it counts as shown, as a "message is not
+modified" answer does, and takes no slot. After an edit that gets no answer or
+a server error the message's text counts as unknown, and the next frame goes
+at the next slot whatever it reads; after a rate limit or any other refusal
+Telegram changed nothing, and the message still counts as showing what it
+showed. A rate limit on any of the plugin's calls in the chat holds it for as
+long as Telegram asks ([flood control](#flood-control)). With
+[rich messages](#rich-messages) on,
 the message goes as one rich message, one plain paragraph holding every line,
 which keeps every row whole up to the cap of 100 rows for rows in English.
 Rows shorten only past its size, about 30,000 bytes, or in the plain message
@@ -1185,16 +1231,19 @@ the process; the server never reads it.
 
 `arrivals.jsonl` in the state directory keeps every message, edit, reaction,
 button press and permission answer the server admits until it has reached
-Claude. Before Telegram counts one delivered, the server writes a first line
-with its raw update. When a photo's download or a recording's transcription
-ends, and before Claude is handed what the work made, a result line holds it:
-the transcript, the model that made it and the recording's path, or the saved
-photo's path, or the reason it failed, with the recording's path when it was
-saved. Once the pipe to Claude Code has taken it, a closing line holds each
-step's time in milliseconds (`queued`, `getFile`, `download`, `transcribe`,
-`batched` and `total`) and the outcome (`transcribed`, `untranscribed`,
-`photo saved`, `photo missing`, `delivered`) or the reason. The file survives
-restarts, so the reason a voice note went untranscribed stays readable
+Claude, a message of any kind included: a rich message, and a message of a
+kind the server cannot show, kept with that kind. Before Telegram counts one
+delivered, the server writes a first line with its raw update. When a photo's
+download or a recording's transcription ends, and before Claude is handed what
+the work made, a result line holds it: the transcript, the model that made it
+and the recording's path, or the saved photo's path, or the reason it failed,
+with the recording's path when it was saved. Once the pipe to Claude Code has
+taken it, a closing line holds each step's time in milliseconds (`queued`,
+`getFile`, `download`, `transcribe`, `batched` and `total`) and the outcome
+(`transcribed`, `untranscribed`, `photo saved`, `photo missing`, `delivered`,
+and `unsupported` for a message of a kind the server cannot show, whose notice
+names its kind) or the reason. The file survives restarts, so the reason a
+voice note went untranscribed stays readable
 afterwards.
 
 When the polling server starts, it hands every message, edit, reaction and

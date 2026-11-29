@@ -30,7 +30,8 @@ import { AGENT_TICK_MS, agentEventFile, CHAT_GAP_MS, CLOSING_EDIT_MS, createAgen
 import { createPanelStore } from './panels.ts'
 import { createCopy, logCall, setupLog, type Copy, type CopyLine } from './log.ts'
 import { editRichParsed, formatOf, formatSchema, paragraphsText, plainFallback, RICH_INSTRUCTIONS, RICH_PART_BYTES, richEditParse, richEnabled, sendRich, type RawApi } from './rich.ts'
-import { metaText, replyMeta, richText } from './reply.ts'
+import { metaText, replyMeta } from './reply.ts'
+import { messageKind, readRich, richFileMeta, richOf, safeName } from './received.ts'
 import { heartbeatTransformer } from './heartbeat.ts'
 import { deadlineTransformer, pollFetch } from './deadline.ts'
 import { createHolds, floodTransformer } from './flood.ts'
@@ -156,6 +157,9 @@ const PERMISSION_REPLY_RE = /^\s*(y|yes|n|no)\s+([a-km-z]{5})\s*$/i
 // grammY's own fetch, each poll on a connection of its own. See deadline.ts.
 const bot = new Bot(TOKEN, { client: { fetch: pollFetch } })
 let botUsername = ''
+// The bot's own user id, from getMe at start: a message it sent itself, such as
+// Telegram's notice of a pin it made, is never admitted and never paired.
+let botId: number | undefined
 const arrivals = createArrivals(ARRIVALS_FILE)
 // The update ids the record holds from the last 24 hours, filled once the
 // replay at start has handed in every unfinished entry. A poll that brings one
@@ -608,6 +612,8 @@ function admitted(access: Access, ctx: Context, mention = true): boolean {
   if (access.dmPolicy === 'disabled') return false
   const from = ctx.from
   if (!from) return false
+  // The bot's own message, under every policy and in groups too.
+  if (from.id === botId) return false
   const senderId = String(from.id)
   const chatType = ctx.chat?.type
 
@@ -639,6 +645,8 @@ function gate(ctx: Context): GateResult {
   // Only an unknown sender's DM in pairing mode goes on, to pairing.
   if (access.dmPolicy === 'disabled' || access.dmPolicy === 'allowlist') return { action: 'drop' }
   if (!ctx.from || ctx.chat?.type !== 'private') return { action: 'drop' }
+  // The bot's own message never pairs: no code is sent or stored.
+  if (ctx.from.id === botId) return { action: 'drop' }
   const senderId = String(ctx.from.id)
 
   // pairing mode — check for existing non-expired code for this sender
@@ -683,7 +691,10 @@ function dmCommandGate(ctx: Context): { access: Access; senderId: string } | nul
 function isMentioned(ctx: Context, extraPatterns?: string[]): boolean {
   // ctx.msg is the message, or the edited message for an edit.
   const entities = ctx.msg?.entities ?? ctx.msg?.caption_entities ?? []
-  const text = ctx.msg?.text ?? ctx.msg?.caption ?? ''
+  // A rich message carries no text: its plain form, and its mention pieces,
+  // each naming its user in a field of its own (see received.ts).
+  const rich = ctx.msg?.text === undefined && ctx.msg?.caption === undefined ? richOf(ctx.msg) : undefined
+  const text = ctx.msg?.text ?? ctx.msg?.caption ?? rich?.plain ?? ''
   for (const e of entities) {
     if (e.type === 'mention') {
       const mentioned = text.slice(e.offset, e.offset + e.length)
@@ -692,6 +703,10 @@ function isMentioned(ctx: Context, extraPatterns?: string[]): boolean {
     if (e.type === 'text_mention' && e.user?.is_bot && e.user.username === botUsername) {
       return true
     }
+  }
+  for (const m of rich?.mentions ?? []) {
+    if (m.type === 'mention' && m.username.replace(/^@/, '').toLowerCase() === botUsername.toLowerCase()) return true
+    if (m.type === 'text_mention' && m.user?.is_bot && m.user.username === botUsername) return true
   }
 
   // Reply to one of our messages counts as an implicit mention.
@@ -783,6 +798,8 @@ const mcp = new Server(
       'A message already written to a Markdown file goes by the text_files argument of reply and edit_message, never typed again.',
       '',
       'Messages from Telegram arrive as <channel source="plugin:telegram:telegram" chat_id="..." message_id="..." user="..." ts="...">. If the tag has an image_path attribute, Read that file — it is a photo the sender attached; a burst arrives as one message, all photos in image_paths, all ids in message_ids. If the tag has attachment_file_id, call download_attachment with that file_id, then Read the returned path. With edited="true", the sender edited message message_id: the content is its new text or caption, replacing the old. With reaction="…", the sender reacted with that emoji to message message_id: a reaction, not typed text. With button="…", the sender pressed that button under message message_id: a press, not typed text. Reply with the reply tool — pass chat_id back. Pass reply_to (a message_id) only to answer an earlier message; omit it for the latest.',
+      '',
+      'With rich="true", the content is a rich message read as Markdown; file N is the Nth of attachment_file_ids, or attachment_file_id alone. With unsupported="…", the message is of that kind, which this server cannot show: the content is its caption, if any, and that notice.',
       '',
       "Telegram's Bot API exposes no history or search — you only see messages as they arrive. If you need earlier context, ask the user to paste it or summarize.",
       '',
@@ -1865,7 +1882,7 @@ async function press(ctx: Context): Promise<void> {
   // on: the start line and the take stand for the next server, and the press
   // gets the answer a delivered one gets, never the notice to press again.
   const handOver = () => {
-    const words = msg.text ?? msg.caption ?? richText(msg)
+    const words = msg.text ?? msg.caption ?? richOf(msg)?.plain
     const item = pressEvent({
       chat_id,
       message_id,
@@ -2139,6 +2156,35 @@ bot.on('message:sticker', async ctx => {
   })
 })
 
+// A rich message, sent or forwarded, whatever TELEGRAM_RICH_MESSAGES says: its
+// Markdown form, marked rich="true", its files numbered in the text and on the
+// tag for download_attachment, nothing downloaded on arrival. See received.ts.
+bot.on('message:rich_message', async ctx => {
+  const reading = readRich(ctx.message.rich_message)
+  await handleInbound(ctx, reading.markdown, false, undefined, reading.markdown, {
+    kind: 'rich_message',
+    outcome: 'delivered',
+    meta: { rich: 'true', ...richFileMeta(reading.files) },
+    remember: reading.markdown,
+  })
+})
+
+// Every other message, a service message such as a pin included, registered
+// last of the message handlers: its caption, if any, and a notice naming its
+// kind, marked unsupported="<kind>", so nothing the gate admits ends without a
+// word. No list of kinds to skip, which would grow with every Bot API.
+bot.on('message', async ctx => {
+  const kind = messageKind(ctx.message)
+  const caption = ctx.message.caption
+  const notice = `(unsupported message: ${kind})`
+  await handleInbound(ctx, caption ? `${caption}\n${notice}` : notice, false, undefined, caption, {
+    kind,
+    outcome: 'unsupported',
+    meta: { unsupported: kind },
+    remember: caption ?? '',
+  })
+})
+
 // An edit of a message already sent: its new text or caption reaches Claude as
 // its own event, marked edited="true". See edit.ts. The sender passes the
 // same check as a new message, read-only: an edit never pairs, never writes
@@ -2215,6 +2261,12 @@ type AttachmentMeta = {
   name?: string
 }
 
+// A rich message's or a notice's own reading, from its handler: the done
+// line's kind and outcome, the tag's further attributes, and the text a later
+// edit is compared with. Such a message goes alone, after the sender's batch,
+// and starts no download.
+type Reading = { kind: string; outcome: string; meta: Record<string, string>; remember: string }
+
 // What a message's file work made, with the model that made a transcript.
 type Made = FileWork & { model?: string }
 
@@ -2242,22 +2294,17 @@ function heldResult(line: ResultLine | undefined, photo: boolean, attachment: At
   }
 }
 
-// Filenames and titles are uploader-controlled. They land inside the <channel>
-// notification — delimiter chars would let the uploader break out of the tag
-// or forge a second meta entry.
-function safeName(s: string | undefined): string | undefined {
-  return s?.replace(/[<>\[\]\r\n;]/g, '_')
-}
-
 // own is the sender's own text or caption, apart from the content, which may
 // be a placeholder such as "(photo)": a caller that passes none gives the
-// message no own words. See owner-words.ts.
+// message no own words. See owner-words.ts. reading is a rich message's or a
+// notice's own reading, from its handler.
 async function handleInbound(
   ctx: Context,
   text: string,
   photo: boolean,
   attachment?: AttachmentMeta,
   own?: string,
+  reading?: Reading,
 ): Promise<void> {
   const result = gate(ctx)
 
@@ -2280,16 +2327,19 @@ async function handleInbound(
   const chat_id = String(ctx.chat!.id)
   const msgId = ctx.message?.message_id
   const batchKey = `${chat_id}:${from.id}`
-  if (msgId != null) texts.remember(chat_id, msgId, ctx.message?.text ?? ctx.message?.caption ?? '')
+  if (msgId != null) texts.remember(chat_id, msgId, reading?.remember ?? ctx.message?.text ?? ctx.message?.caption ?? '')
 
   // Permission-reply intercept: if this looks like "yes xxxxx" for a
   // pending permission request, emit the structured event instead of
   // relaying as chat. Only the owner's reply does; the sender is also
   // gate()-approved at this point. Anyone else's goes on as an ordinary
   // message, and so does a forward of the owner's or an inline bot's text,
-  // or one sent on behalf of a chat, which is not his reply. See asks.ts and
-  // owner-words.ts.
-  const permMatch = ownerAnswers(OWNER, from) && ownMessage(ASKER, ctx.message) ? PERMISSION_REPLY_RE.exec(text) : null
+  // or one sent on behalf of a chat, which is not his reply. It reads the
+  // message's own text or caption, so a rich message's reading or a notice
+  // never answers a prompt, while a caption beside a notice answers one as a
+  // photo's caption does. See asks.ts and owner-words.ts.
+  const typed = ctx.message?.text ?? ctx.message?.caption
+  const permMatch = typed !== undefined && ownerAnswers(OWNER, from) && ownMessage(ASKER, ctx.message) ? PERMISSION_REPLY_RE.exec(typed) : null
   if (permMatch) {
     // A permission answer the replay hands in is never sent again, since it
     // answers only the prompt open when it was given: no verdict and no
@@ -2449,27 +2499,29 @@ async function handleInbound(
           transcript_error: metaText(unheard.reason ?? 'unknown', 300),
           ...(unheard.path ? { audio_path: unheard.path } : {}),
         } : {}),
+        ...reading?.meta,
       } as Record<string, string>,
       done: [{
         update_id: ctx.update.update_id,
         chat_id,
         ...(msgId != null ? { message_id: String(msgId) } : {}),
-        kind: attachment?.kind ?? 'text',
+        kind: reading?.kind ?? attachment?.kind ?? 'text',
         ...(attachment?.size != null ? { size: attachment.size } : {}),
         arrived: arrivedAt,
         queued,
         ...done?.steps,
         handed: Date.now(),
-        outcome: photo ? (imagePath ? 'photo saved' : 'photo missing') : speaking ? (speech ? 'transcribed' : 'untranscribed') : 'delivered',
+        outcome: reading?.outcome ?? (photo ? (imagePath ? 'photo saved' : 'photo missing') : speaking ? (speech ? 'transcribed' : 'untranscribed') : 'delivered'),
         ...(done?.reason !== undefined ? { reason: done.reason } : {}),
       } satisfies DoneSeed],
     }
-    // A photo or a document joins the sender's batch; any other file goes alone.
-    // A forward or an inline bot's message goes alone too, save a forwarded
-    // album's photos and documents, which join by their join key alone.
+    // A photo or a document joins the sender's batch; any other file, a rich
+    // message and a notice go alone. A forward or an inline bot's message goes
+    // alone too, save a forwarded album's photos and documents, which join by
+    // their join key alone.
     const file = photo || attachment?.kind === 'document'
     const alone = (marks.forwarded_from !== undefined && join === undefined) || marks.via_bot !== undefined
-    const gap = alone ? undefined : batchGap({ text, file, other: !file && attachment != null, bot: from.is_bot })
+    const gap = alone ? undefined : batchGap({ text, file, other: reading !== undefined || (!file && attachment != null), bot: from.is_bot })
     batcher.handOn(batchKey, chat_id, item, gap)
   }
 }
@@ -2533,9 +2585,11 @@ if (POLLING) pollLoop = (async () => {
           // A swap left pending by a 429 or a restart lands now.
           void retryPendingSwaps()
           botUsername = info.username
+          botId = info.id
           process.stderr.write(`telegram channel: polling as @${info.username}\n`)
           void bot.api.setMyCommands(COMMANDS, COMMAND_SCOPE).catch(() => {})
-          // After botUsername, which the gate reads; before the first poll.
+          // After botUsername and botId, which the gate reads; before the
+          // first poll.
           await replayArrivals()
         },
       })

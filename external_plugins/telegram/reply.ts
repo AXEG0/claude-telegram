@@ -4,7 +4,7 @@
 // keeps no history to look them up later.
 
 import type { Message } from 'grammy/types'
-import { quotablePlain, richPlain } from './received.ts'
+import { quotablePlain, richOf } from './received.ts'
 
 const TEXT_MAX = 300
 const QUOTE_MAX = 500
@@ -20,25 +20,6 @@ export function metaText(s: string, max: number): string {
     .replace(/[<>[\];"]/g, c => ({ '<': '‹', '>': '›', '[': '(', ']': ')', ';': ',', '"': "'" })[c]!)
   const points = [...flat]
   return points.length > max ? points.slice(0, max - 1).join('') + '…' : flat
-}
-
-// The text of a rich message, block by block, for a reply to one of the bot's
-// rich replies, which carry no plain text. Each piece of rich text reads
-// through richPlain, the plugin's one reader of received rich text.
-type RichNode = { text?: unknown; summary?: unknown; expression?: unknown; blocks?: RichNode[]; items?: RichNode[]; cells?: RichNode[][] }
-function block(b: RichNode): string {
-  return [
-    richPlain(b.summary),
-    richPlain(b.text),
-    typeof b.expression === 'string' ? b.expression : '',
-    ...(b.blocks ?? []).map(block),
-    ...(b.items ?? []).map(block),
-    ...(b.cells ?? []).flat().map(c => richPlain(c.text)),
-  ].filter(Boolean).join(' ')
-}
-export function richText(m: object): string | undefined {
-  const blocks = (m as { rich_message?: { blocks?: RichNode[] } }).rich_message?.blocks
-  return blocks ? blocks.map(block).join(' ') : undefined
 }
 
 // The words of the part the sender quoted: the quote's text, or, for a quote
@@ -66,7 +47,9 @@ export function replyMeta(msg: Message | undefined, botUsername?: string): Recor
   if (id != null) meta.reply_to_message_id = String(id)
   const from = reply?.from ?? (external?.origin.type === 'user' ? external.origin.sender_user : undefined)
   if (from) meta.reply_to_user = botUsername && from.username === botUsername ? 'this bot' : from.username ?? String(from.id)
-  const text = reply ? reply.text ?? reply.caption ?? richText(reply) : undefined
+  // A rich message carries no text: its plain form, captions and credits
+  // included (see received.ts).
+  const text = reply ? reply.text ?? reply.caption ?? richOf(reply)?.plain : undefined
   if (text?.trim()) meta.reply_to_text = metaText(text, TEXT_MAX)
   const target = (reply ?? external) as Record<string, unknown> | undefined
   const media = MEDIA.find(k => target?.[k] != null)
