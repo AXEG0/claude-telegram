@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFileSync } from 'child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import fixture from './fixtures/channel-argv.json'
@@ -528,7 +528,9 @@ describe.skipIf(process.platform !== 'linux')('text_files: a message read from f
     const cases: [string, object, string[]][] = [
       ['reply', { chat_id: '1', text: 'x', text_files: [good], buttons }, [`pass text or text_files, not both, so ${sent}`]],
       ['reply', { chat_id: '1', text: '', text_files: [good], buttons }, [`pass text or text_files, not both, so ${sent}`]],
-      ['reply', { chat_id: '1', buttons }, [`pass text or text_files, so ${sent}`]],
+      ['reply', { chat_id: '1', buttons }, [`pass text, text_files or files, so ${sent}`]],
+      // An empty text_files list counts as passed, beside files too.
+      ['reply', { chat_id: '1', files: [good], text_files: [], buttons }, ['text_files must be a non-empty list of absolute paths', sent]],
       ['reply', { chat_id: '1', text_files: good, buttons }, ['text_files must be a non-empty list of absolute paths', sent]],
       ['reply', { chat_id: '1', text_files: [], buttons }, ['text_files must be a non-empty list of absolute paths', sent]],
       ['reply', { chat_id: '1', text_files: [5], buttons }, ['text_files must be a non-empty list of absolute paths', sent]],
@@ -638,11 +640,38 @@ describe.skipIf(process.platform !== 'linux')('text_files: a message read from f
   }, 30000)
 
   test('the tools list text_files, reply no longer requires text, and the server instructions name it', async () => {
-    const { srv } = await sender()
+    const { dir: stateDir, srv } = await sender()
     const { tools } = (await srv.request('tools/list', {})).result
     const reply = tools.find((t: any) => t.name === 'reply')
     const edit = tools.find((t: any) => t.name === 'edit_message')
     expect(reply.inputSchema.required).toEqual(['chat_id'])
+    // What a reply needs, whole in its description and its text argument,
+    // and every rule the server applies to its arguments in the description
+    // of the argument it governs, the shared ones in edit_message's too.
+    const rule = 'Pass text or text_files, never both, or leave both out when you pass files, which then go alone, with no text message.'
+    expect(reply.description).toStartWith(`Reply on Telegram. ${rule} `)
+    expect(reply.inputSchema.properties.text.description).toBe(`The message text. ${rule}`)
+    // The test's state folder is no link, so no real path shows beside it.
+    expect(realpathSync(stateDir)).toBe(stateDir)
+    const stateRule = `A file in the channel's state directory, ${stateDir}, outside its inbox is refused, a link into it included.`
+    const files = reply.inputSchema.properties.files.description
+    expect(files).toStartWith('Absolute file paths to attach, after the text, or alone when the reply leaves out both text and text_files, the buttons then on the last file. ')
+    expect(files.split(stateRule)).toHaveLength(2)
+    expect(files).not.toContain('its real path')
+    for (const tool of [reply, edit]) {
+      const textFiles = tool.inputSchema.properties.text_files.description
+      expect(textFiles).toStartWith('A list of one or more absolute paths of UTF-8 text files')
+      expect(textFiles).toContain('Up to 256 KiB in all, and each file must hold more than characters Telegram finds blank.')
+      expect(textFiles).toContain(`${stateRule} The answer names a saved copy of the words sent.`)
+      expect(tool.inputSchema.properties.buttons.description).toContain('with single spaces between words and none of " < > [ ] ;, control characters, broken characters, or the invisible and combining characters Telegram would change.')
+    }
+    // The schema stays a flat object, with no combinator at its root, and
+    // the description far under what Claude Code keeps of one.
+    for (const key of ['anyOf', 'oneOf', 'allOf', 'not', 'if']) expect(reply.inputSchema[key]).toBeUndefined()
+    expect(reply.description.length).toBeLessThan(4096)
+    // edit_message keeps its own rules, in its own words.
+    expect(edit.inputSchema.properties.text.description).toBe('The new text. Pass text or text_files, not both.')
+    expect(edit.description).toBe('Edit a message the bot previously sent. New text already in a file goes by text_files instead of text, never typed again. Useful for interim progress updates. Edits don\'t trigger push notifications \u2014 send a new reply when a long task completes so the user\'s device pings. Pass text or text_files, buttons, or both: with text and no buttons the message loses its buttons; buttons alone change only the buttons, under a file too, and an empty list removes them. Text on a file whose caption holds a reply\'s text edits that caption, 1 to 1024 characters; text on a file with no text is refused, and nothing is edited.')
     expect(reply.inputSchema.properties.text_files.type).toBe('array')
     expect(edit.inputSchema.properties.text_files).toEqual(reply.inputSchema.properties.text_files)
     // The model reads what a .gif becomes, a GIF Telegram does not take as
@@ -682,6 +711,14 @@ describe.skipIf(process.platform !== 'linux')('text_files: a message read from f
     symlinkSync(real, link)
     const srv = start(link, ['claude', '-p', 'hello'], envOf({}))
     await srv.ready()
+    // The tools name the folder by the link and by its real path.
+    const stateRule = `A file in the channel's state directory, ${link} (its real path ${realpathSync(link)}), outside its inbox is refused, a link into it included.`
+    const { tools } = (await srv.request('tools/list', {})).result
+    const reply = tools.find((t: any) => t.name === 'reply')
+    const edit = tools.find((t: any) => t.name === 'edit_message')
+    for (const description of [reply.inputSchema.properties.files.description, reply.inputSchema.properties.text_files.description, edit.inputSchema.properties.text_files.description]) {
+      expect(description).toContain(stateRule)
+    }
     for (const f of [join(link, 'access.json'), join(real, 'access.json')]) {
       const viaText = await tool(srv, 'reply', { chat_id: '1', text_files: [f] })
       expect(viaText.isError).toBe(true)
