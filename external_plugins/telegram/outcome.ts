@@ -21,7 +21,6 @@ export type Outcome =
   | { sent: 'no'; wait?: number; cause: string }
   | { sent: 'unknown'; cause: string }
 
-
 export const UNKNOWN_SEND = 'delivery unknown: Telegram may still deliver it, even minutes later; do not resend unless the recipient says it did not arrive'
 export const UNKNOWN_EDIT = 'edit outcome unknown; repeating the same edit is safe'
 

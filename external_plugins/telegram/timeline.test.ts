@@ -128,6 +128,7 @@ describe("a bot's two names", () => {
       call(1, D + 12 * M, { call: 'editMessageText', chat: SUPER, ok: true, message_id: 500 }),
       call(1, D + 13 * M, { call: 'editMessageText', chat: BASIC, ok: true, message_id: 500 }),
       call(1, D + 14 * M, { call: 'getMe', ok: true }),
+      call(1, D + 15 * M, { call: 'sendMessage', chat: F, ok: false, error_code: 400 }),
     ])
     const out = run(dir)
     expect(out).toContain(`  ${A} is 7002, by its own message, update 1\n`)
@@ -143,6 +144,9 @@ describe("a bot's two names", () => {
     const byName = rowsOf(run(dir, { chats: [A] }))
     expect(byName.some(r => r.includes(`editMessageText (other) chat 7002 ${A}: ok, message 60`))).toBe(true)
     expect(byName.some(r => r.includes(`in   update 1 chat 7002 ${A} message 50`))).toBe(true)
+    // A name tied to two numbers reads under neither.
+    expect(rowsOf(run(dir, { chats: ['7008'] })).some(r => r.includes(' call ') && r.includes(F))).toBe(false)
+    expect(rowsOf(run(dir, { chats: [F] })).some(r => r.includes(`sendMessage chat ${F}: refused 400`))).toBe(true)
   })
 })
 
@@ -256,6 +260,10 @@ describe('message ids', () => {
       call(1, D + 7 * M, { call: 'sendMessage', chat: BASIC, ok: null, error: 'HttpError/AbortError' }),
       call(1, D + 8 * M, { call: 'sendMessage', chat: PEER, ok: null, error: 'HttpError/AbortError' }),
       call(1, D + 9 * M, { call: 'sendMessage', chat: '2', ok: null, error: 'HttpError/AbortError' }),
+      // Left half a second after 507's whole-second time: it could hold 505.
+      call(1, D + 10 * M + 600, { call: 'sendMessage', chat: '2', ok: null, error: 'HttpError/AbortError' }),
+      // Left after 507's time: it cannot hold a smaller id.
+      call(1, D + 20 * M, { call: 'sendMessage', chat: '1', ok: null, error: 'HttpError/AbortError' }),
       call(1, D + 11 * M, { call: 'sendMessage', chat: SUPER, ok: true, message_id: 50 }),
       call(1, D + 12 * M, { call: 'sendMessage', chat: PEER, ok: true, message_id: 508 }),
       call(1, D + 12 * M + 30 * S, { call: 'sendMessage', chat: SUPER, ok: true, message_id: 52 }),
@@ -284,7 +292,7 @@ describe('message ids', () => {
       '  sent: 501, 503, 504, 508, 509, 511',
       '  arrived: 502, 507',
       `  held only by a record outside the window: 510 (came in, Telegram's time ${tg(D + H + M)})`,
-      `  accounted for by no record: 505-506 (after 504 sent, settled ${at(D + 3 * M)}, before 507 came in, Telegram's time ${tg(D + 10 * M)}; sends left unanswered that left before it: 5, the earliest left ${at(D - 5 * M - 100)}; the latest three: ${send(D + 7 * M, BASIC)}; ${send(D + 8 * M, PEER)}; ${send(D + 9 * M, '2')})`,
+      `  accounted for by no record: 505-506 (after 504 sent, settled ${at(D + 3 * M)}, before 507 came in, Telegram's time ${tg(D + 10 * M)}; sends left unanswered that left before it: 6, the earliest left ${at(D - 5 * M - 100)}; the latest three: ${send(D + 8 * M, PEER)}; ${send(D + 9 * M, '2')}; ${send(D + 10 * M + 600, '2')})`,
       `message ids, chat ${SUPER}, its own sequence: 50 to 52`,
       '  sent: 50, 52',
       '  arrived: none',

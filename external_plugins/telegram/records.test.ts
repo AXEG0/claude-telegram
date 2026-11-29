@@ -164,26 +164,34 @@ describe('each pair as it stood at one moment', () => {
       ar.start(update(id), t, t)
       ar.done({ update_id: id, chat_id: '1', kind: 'text', arrived: t, queued: 0, handed: t, outcome: 'delivered' })
     }
-    for (let i = 0; i < 3; i++) step()
+    const copy = () => { try { return readFileSync(join(dir, 'arrivals.jsonl.1'), 'utf8') } catch { return '' } }
     ar.start(update(100), t, t)
-    const before = id
+    // A first compaction, then entries finished after it, in the live file
+    // alone when the read starts.
+    while (copy() === '') step()
+    const after = id + 1
+    for (let i = 0; i < 2; i++) step()
+    const last = id
     let compacted = false
+    let opens = 0
+    const fs = require('fs')
     const io: Partial<RecordsIo> = {
+      // Once the first of the two files is read and checked, as the second
+      // opens, a compaction.
       open: path => {
-        if (path.endsWith('arrivals.jsonl.1') && !compacted) {
+        if (++opens === 2) {
           compacted = true
-          const copy = () => { try { return readFileSync(join(dir, 'arrivals.jsonl.1'), 'utf8') } catch { return '' } }
           const was = copy()
           while (copy() === was) step()
         }
-        return require('fs').openSync(path, 'r')
+        return fs.openSync(path, 'r')
       },
     }
     const a = readArrivals(dir, { io })
     expect(compacted).toBe(true)
     const ids = a.entries.map(e => e.update_id)
     expect(new Set(ids).size).toBe(ids.length)
-    for (let n = 1; n <= before; n++) expect(ids).toContain(n)
+    for (let n = after; n <= last; n++) expect(ids).toContain(n)
     expect(a.entries.find(e => e.update_id === 100)!.lines.filter(l => l.line === 'start')).toHaveLength(1)
   })
 
