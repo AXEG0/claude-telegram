@@ -258,7 +258,7 @@ export function timeline(dir: string, o: Options): string {
   if (others.n) out.push(`  other files: ${others.n}, none meeting the window, ${others.skipped} ${others.skipped === 1 ? 'line' : 'lines'} not parsed among them`)
   const lostIn = calls.reduce((n, l) => n + (typeof l.lost === 'number' && Number.isFinite(l.lost) ? l.lost : 0), 0)
   out.push(`  lines not parsed: ${notParsed}; call lines lost: ${read.lost}`)
-  out.push(`window: ${iso(from)} to ${iso(to)}${given.length ? `, chat ${given.map(chatText).join(', ')}` : ', every chat'}`)
+  out.push(`window: ${tgIso(from)} to ${tgIso(to)}${given.length ? `, chat ${given.map(chatText).join(', ')}` : ', every chat'}`)
   // Warnings: rotation, compaction and the sweep cutting the window, and
   // call lines lost in it.
   for (const f of read.files.filter(rotatedLate)) out.push(`  warning: ${f.name.slice(0, -2)} rotated; its kept lines start ${f.first}, after the window's start`)
