@@ -12,8 +12,13 @@
 //   schedule, such as a heartbeat every 30 minutes. It runs only with an owner
 //   chat, only in the server that polls, and goes to the owner chat.
 //
-// TELEGRAM_ALERT_CHAT names the owner chat. Activity after either notice
-// sends one "back to normal" message to each chat that got one.
+// TELEGRAM_ALERT_CHAT names the owner chat. The first sign after either
+// notice that Claude's model answered, the first tool call of a model answer
+// (hooks/answer.ts) or a turn that ends without an error, sends one "back to
+// normal" message to each chat that got one. A prompt, a tool call's end and
+// a turn that ends on an error run the clocks but are no such sign. A chat a
+// run of failures told gets that run's own back to normal instead (see
+// carried() in failures.ts).
 //
 // This file carries no dependencies beyond Node's, like typing.ts.
 
@@ -83,6 +88,10 @@ export function createIdleAlarm(opts: {
   // The last activity the hooks recorded: tool calls, prompts, subagent tool
   // calls and turn ends.
   activityAt: () => number
+  // The newest sign that the model answered, for the recovery alone: owed
+  // from the first alert until an answer after it, once however many alerts
+  // came between.
+  answeredAt: () => number
   idleMs: number
   onIdle: () => void
   onRecover: () => void
@@ -92,17 +101,19 @@ export function createIdleAlarm(opts: {
   // The server's start counts as activity, so a fresh session never alerts at once.
   let since = now()
   let alertedAt = 0
+  let owedSince = 0
   let pausedAt = 0
 
   return {
     tick() {
       const activity = Math.max(opts.activityAt(), since)
+      if (owedSince && opts.answeredAt() > owedSince) {
+        owedSince = 0
+        opts.onRecover()
+      }
       if (alertedAt) {
-        if (activity > alertedAt) {
-          alertedAt = 0
-          opts.onRecover()
-        }
-        return
+        if (activity <= alertedAt) return
+        alertedAt = 0
       }
       // A permission prompt waits on the owner. Claude's own activity past the
       // grace shows it was answered in the terminal, as in typing.ts.
@@ -113,6 +124,7 @@ export function createIdleAlarm(opts: {
       const t = now()
       if (t - activity >= opts.idleMs) {
         alertedAt = t
+        owedSince ||= t
         opts.onIdle()
       }
     },

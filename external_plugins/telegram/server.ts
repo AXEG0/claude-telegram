@@ -23,7 +23,7 @@ import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, 
 import { homedir } from 'os'
 import { execFileSync } from 'child_process'
 import { basename, join, extname, resolve } from 'path'
-import { ancestorPids, busyFiles, createTyping, markerFiles, readBusyAt, readTurnEnd, REFRESH_MS, subagentFiles } from './typing.ts'
+import { ancestorPids, answerFiles, busyFiles, createTyping, markerFiles, readBusyAt, readTurnEnd, REFRESH_MS, subagentFiles } from './typing.ts'
 import { fetchPhoto, inboxId, STT_KINDS, sttConfig, transcribeTelegramFile, type FileWork } from './stt.ts'
 import { createArrivals, PERMISSION_NOT_REPLAYED, type DoneSeed, type ReplayEntry, type ResultLine, type ResultSeed } from './arrivals.ts'
 import { AGENT_TICK_MS, agentEventFile, CHAT_GAP_MS, CLOSING_EDIT_MS, createAgentStream, createEventReader } from './agents.ts'
@@ -46,7 +46,7 @@ import { alertConfig, createIdleAlarm, idleText, NO_OWNER, RECOVERED_TEXT, stuck
 import { channelState, filesArgument, filesLine, readTextFiles, stateRefusal, textArgument, TEXT_FILES_MAX, type FileText } from './textfiles.ts'
 import { asPhoto, fileWords, PHOTO_EXTS, PHOTO_MAX_BYTES } from './photo.ts'
 import { allowlisted, asText, BOT_CAPTION_MAX, botReply, captionLength, CHAT_ID, chunk, createBotLookup, createConfirm, createPeers, groupMoved, listed, notAllowlisted, noticeChat, notNumeric, sendStyle, telegramTrim } from './bots.ts'
-import { cleanFiles, createFailureWatch, failureFiles, HOLD_MS } from './failures.ts'
+import { cleanFiles, createFailureWatch, failureFiles, HOLD_MS, readClean } from './failures.ts'
 import { askOwner, NO_ASKS, ownerAnswers } from './asks.ts'
 import { createOwnerWords, disarm, DUE_TOOL, originMeta, OWNER_WORDS_INSTRUCTIONS, ownMessage, turnRecords } from './owner-words.ts'
 import { createPermitReader, permitDetail, permitFile, permitText, type PermitEvent } from './permit.ts'
@@ -251,6 +251,14 @@ const ancestors = ancestorPids()
 const turnEndFiles = markerFiles(STATE_DIR, process.env.CLAUDE_CODE_SESSION_ID, ancestors)
 const busyMarkers = busyFiles(STATE_DIR, ancestors)
 const subagentMarkers = subagentFiles(STATE_DIR, ancestors)
+// The newest sign that Claude's model answered, for the stuck and idle
+// alerts' back to normal: the first tool call of a model answer
+// (hooks/answer.ts), or a turn that ended without an error (its clean record,
+// read here in every server, since the failure watch runs only in the one that
+// polls).
+const answerMarkers = answerFiles(STATE_DIR, ancestors)
+const cleanRecords = cleanFiles(STATE_DIR, process.env.CLAUDE_CODE_SESSION_ID, ancestors)
+const answeredAt = () => Math.max(readTurnEnd(answerMarkers), readClean(cleanRecords)?.t ?? 0)
 // The private chat that last wrote: typing for turns it did not start, and subagents.
 let lastChat: string | undefined
 // The stuck notice, the idle backstop and their recovery. See alerts.ts.
@@ -310,6 +318,7 @@ const typing = createTyping({
   busyAt: () => readBusyAt(busyMarkers),
   chat: () => lastChat,
   subagentAt: () => readBusyAt(subagentMarkers),
+  answeredAt,
   capMs: ALERTS.capMs,
   onCap: chat_id => { const to = notice(chat_id); if (to) stuck.add(to) },
   onRecover: chat_id => { const to = notice(chat_id); if (to) recovered.add(to) },
@@ -318,6 +327,7 @@ const typing = createTyping({
 // instance belongs to a probe or a session that is not the channel.
 const idle = POLLING && OWNER ? createIdleAlarm({
   activityAt: () => Math.max(readBusyAt(busyMarkers), readBusyAt(subagentMarkers), readTurnEnd(turnEndFiles)),
+  answeredAt,
   idleMs: ALERTS.idleMs,
   onIdle: () => alert(OWNER, idleText(ALERTS.idleMs)),
   onRecover: () => recovered.add(OWNER),
@@ -354,13 +364,15 @@ setInterval(() => {
   void failures?.tick()
   // A chat whose turn failed hears of the failure, and back to normal once
   // turns end without an error, instead of "Claude is active again". So the
-  // recovery waits, a minute at most, while a failure record is unfinished.
+  // recovery waits, a minute at most, while a failure record is unfinished,
+  // and a run of failures stands in for every chat it told while it is open
+  // or still sending its back to normal (carried() in failures.ts).
   if (recovered.size && failures?.unfinished()) {
     heldSince ||= Date.now()
     if (Date.now() - heldSince < HOLD_MS) return
   }
   heldSince = 0
-  for (const chat_id of failures?.told() ?? []) recovered.delete(chat_id)
+  for (const chat_id of failures?.carried() ?? []) recovered.delete(chat_id)
   for (const chat_id of recovered) alert(chat_id, RECOVERED_TEXT)
   recovered.clear()
 }, REFRESH_MS).unref()

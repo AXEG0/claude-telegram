@@ -17,8 +17,8 @@ import { join } from 'path'
 export const REFRESH_MS = 4000
 // A turn whose end never reaches the hook (an interrupt, a hung turn) stops
 // typing this long after its last activity, and onCap tells the chat. The
-// first activity after that calls onRecover. TELEGRAM_STUCK_MINUTES sets it;
-// see alerts.ts.
+// first sign after that that Claude's model answered (answeredAt) calls
+// onRecover. TELEGRAM_STUCK_MINUTES sets it; see alerts.ts.
 export const CAP_MS = 10 * 60 * 1000
 // Claude's own activity this long after a permission prompt appears means the
 // prompt was answered in the terminal. The busy hook of the call that raised
@@ -57,6 +57,25 @@ export function busyFiles(dir: string, pids: number[]): string[] {
 
 export function subagentFiles(dir: string, pids: number[]): string[] {
   return pids.filter(pid => pid > 1).map(pid => join(dir, 'turns', `subagent-${pid}`))
+}
+
+// hooks/answer.ts writes answer-<Claude Code pid> with its start time on the
+// first PreToolUse of each model answer, Claude's own and a subagent's: the
+// model answered just before. A later call of the same answer is no answer.
+export function answerFiles(dir: string, pids: number[]): string[] {
+  return pids.filter(pid => pid > 1).map(pid => join(dir, 'turns', `answer-${pid}`))
+}
+
+// Per agent, the main session's or a subagent's: started-<pid>[-<agent_id>]
+// holds the tool_use_id of its newest call, and batch-<pid>[-<agent_id>] the
+// ids of its newest batch that PostToolBatch reported done. A call is the
+// first of a new answer when the agent has no started call yet, or its newest
+// started call is in that batch. An agent_id that is no file name has none.
+export function callFiles(dir: string, pid: number | undefined, agentId: string): { started: string; batch: string } | undefined {
+  if (!pid || pid <= 1) return
+  if (agentId && !/^[\w-]+$/.test(agentId)) return
+  const key = agentId ? `${pid}-${agentId}` : `${pid}`
+  return { started: join(dir, 'turns', `started-${key}`), batch: join(dir, 'turns', `batch-${key}`) }
 }
 
 export function readBusyAt(files: string[]): number {
@@ -110,6 +129,17 @@ export function hookClaudePid(env: NodeJS.ProcessEnv = process.env): number | un
 // The events hooks.json runs each marking hook on.
 export const TURN_END_EVENTS = ['Stop', 'StopFailure', 'SessionEnd'] as const
 export const BUSY_EVENTS = ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'UserPromptSubmit'] as const
+// hooks/answer.ts runs on these with no `async`: Claude Code waits for it before
+// each tool call runs and before the next model request, so its writes land
+// in the order the events happen.
+export const ANSWER_EVENTS = ['PreToolUse', 'PostToolBatch'] as const
+
+// The plugin's own call at a turn's end, owner_words_due under whatever server
+// prefix Claude Code gives it (see owner-words.ts): no model answer asks for
+// it, so hooks/busy.ts marks no activity for it and hooks/answer.ts no answer.
+export function ownToolCall(input: { tool_name?: unknown }): boolean {
+  return typeof input.tool_name === 'string' && /(^|__)owner_words_due$/.test(input.tool_name)
+}
 
 // Its other fields stay unchecked, for each hook to read as it needs.
 export type HookInput<E extends string> = { hook_event_name: E; session_id: string; [field: string]: unknown }
@@ -154,6 +184,10 @@ export function createTyping(opts: {
   // turn, so this keeps the turn's typing clear of the cap; it never starts
   // typing, nor brings back a turn that has ended.
   subagentAt?: () => number
+  // The newest sign that Claude's model answered: the first tool call of a
+  // model answer (hooks/answer.ts), or a turn that ends without an error. It
+  // drives the recovery alone; activity keeps driving typing and the cap.
+  answeredAt?: () => number
   now?: () => number
   capMs?: number
 }): Typing {
@@ -180,10 +214,11 @@ export function createTyping(opts: {
       // the start below, so the cap counts from there. A subagent can work
       // while Claude's own prompt waits, so its activity resumes nothing.
       if (paused && busy > pausedAt + PROMPT_GRACE_MS) paused = false
-      // Any activity after a stuck notice means Claude is back.
-      const last = Math.max(busy, ended, sub)
+      // Only the model's answer after a stuck notice means Claude is back: a
+      // prompt, a tool call's end or a failed turn's end does not.
+      const answered = opts.answeredAt?.() ?? 0
       for (const [chatId, at] of capped) {
-        if (last <= at) continue
+        if (answered <= at) continue
         capped.delete(chatId)
         opts.onRecover?.(chatId)
       }

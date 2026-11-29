@@ -64,9 +64,11 @@ describe('the messages', () => {
 function alarm(idleMs = 45 * MIN) {
   let t = 1_000_000
   let activity = 0
+  let answered = 0
   const events: string[] = []
   const a = createIdleAlarm({
     activityAt: () => activity,
+    answeredAt: () => answered,
     idleMs,
     onIdle: () => events.push('idle'),
     onRecover: () => events.push('back'),
@@ -77,6 +79,7 @@ function alarm(idleMs = 45 * MIN) {
     events,
     advance(ms: number) { t += ms; a.tick() },
     work() { activity = t },
+    answer() { activity = t; answered = t },
   }
 }
 
@@ -98,17 +101,32 @@ describe('createIdleAlarm', () => {
     expect(h.events).toEqual(['idle'])
   })
 
-  test('alerts once per silence, and activity after it reports Claude back once', () => {
+  test('alerts once per silence; activity re-arms it, and the first answer after it reports Claude back once', () => {
     const h = alarm()
     h.advance(45 * MIN)
     h.advance(60 * MIN)
     expect(h.events).toEqual(['idle'])
-    h.advance(1000); h.work()
+    h.advance(1000); h.answer()
     h.advance(4000)
     h.advance(4000)
     expect(h.events).toEqual(['idle', 'back'])
     h.advance(45 * MIN)
     expect(h.events).toEqual(['idle', 'back', 'idle'])
+  })
+
+  test('activity with no answer after the alert re-arms the clock and reports nothing; one answer after a second alert reports Claude back once', () => {
+    const h = alarm()
+    h.advance(45 * MIN)
+    expect(h.events).toEqual(['idle'])
+    h.advance(1000); h.work()
+    h.advance(8000)
+    expect(h.events).toEqual(['idle'])
+    h.advance(45 * MIN)
+    expect(h.events).toEqual(['idle', 'idle'])
+    h.advance(1000); h.answer()
+    h.advance(4000)
+    h.advance(4000)
+    expect(h.events).toEqual(['idle', 'idle', 'back'])
   })
 
   test('time a permission prompt waits does not count', () => {

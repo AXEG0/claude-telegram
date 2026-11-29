@@ -751,15 +751,31 @@ The plugin's hooks mark the session busy at the start and the end of each of
 Claude's tool calls but `owner_words_due` and on each prompt ([hooks/busy.ts](./hooks/busy.ts)), and
 record the turn's end on `Stop`,
 `StopFailure` and `SessionEnd` ([hooks/turn-end.ts](./hooks/turn-end.ts)), under
-`turns/` in the state directory, and, for the [failure notice](#failed-turns),
-whether it ended on an error, under `outcomes/`. A `StopFailure` that names a subagent ends only
+`turns/` in the state directory, and, for the [failure notice](#failed-turns)
+and the [stuck alerts](#stuck-alerts)' back to normal, whether it ended on an
+error, under `outcomes/`. For that back to normal, one more hook
+([hooks/answer.ts](./hooks/answer.ts)) records when the first tool call of each
+model answer starts, the main session's or a subagent's, by noting which calls
+each answer's batch end reports done. Claude Code waits for that hook before
+each tool call runs and before each next request to the model, as it waits for
+the [permission hook](#permission-prompts), so its records keep the order the
+calls ran in. It takes about a thirtieth of a second each time; one that hangs
+is ended after 10 seconds, and since it is registered with `"onFailure": "continue"`,
+one that fails or is ended lets its call go ahead on every platform
+from Claude Code 2.1.295, the first release that reads `onFailure`, Windows
+without Git Bash included, save in a session run with
+`CLAUDE_CODE_RESTRICT_PERSONAL_CONFIG` where the plugin came through your own
+claude.ai account: there Claude Code requires the hook to succeed, and refuses
+the call when it fails or is ended. A tool call Claude Code runs for another
+session marks this one busy but is no sign that its model answered. A
+`StopFailure` that names a subagent ends only
 that subagent's [row](#subagents-and-shells), so typing goes on for the turn
 that waits on it. A subagent's tool calls start no typing, as the
 subagent's work shows in its [own message](#subagents-and-shells); they count as activity
 for the turn that waits on the subagent. Each of these hooks acts only on a
 JSON object that names one of its own events exactly and carries a non-empty
 text session id, as Claude Code's hook input does. Every shell started inside a
-session inherits the session's `CLAUDE_PID`, so either script run there by hand
+session inherits the session's `CLAUDE_PID`, so any of these scripts run there by hand
 would mark the session; given nothing on stdin, text, or JSON that names
 another event or lacks such a session id, it writes nothing. Given an object of
 that shape, built by hand or copied from a real hook, it marks the session as a
@@ -789,7 +805,9 @@ tool calls, and turn ends.
   activity for 10 minutes (`TELEGRAM_STUCK_MINUTES`): "⚠️ No turn end seen in 10
   minutes: Claude may be stuck, or was interrupted. Typing has stopped." A
   foreground tool call that runs longer than that, such as a long command, gets
-  it too. A typing chat that is [another bot's](#other-bots) has its notice go
+  it too, and its back to normal comes at the first tool call of the model's
+  next answer, or the turn's clean end, after it, not at the call's end nor at
+  the next call of the same answer. A typing chat that is [another bot's](#other-bots) has its notice go
   to `TELEGRAM_ALERT_CHAT` instead.
 - **The idle alert** goes to `TELEGRAM_ALERT_CHAT`, when the session shows no
   activity at all for 45 minutes (`TELEGRAM_ALERT_IDLE_MINUTES`), whether or not
@@ -801,10 +819,21 @@ tool calls, and turn ends.
   each time it does. The time counts from the server's start, so a new session
   waits the full time, and leaves out the time a permission prompt waits.
 
-Each alert goes once per silence and once per chat, with Telegram's notification. The first
-activity after it sends "✅ Back to normal: Claude is active again." once to each
-chat that got an alert, unless that chat got a [failure notice](#failed-turns)
-meanwhile, which brings its own back to normal. When the session ends, the server ends with it and sends
+Each alert goes once per silence and once per chat, with Telegram's notification.
+"✅ Back to normal: Claude is active again." goes once to each chat that got an
+alert, at the first sign after it that Claude's model answers: the first tool
+call of a model answer, the main session's or a subagent's, or a turn that ends
+without an error. A prompt, a tool call's end, a later call of the same answer,
+a turn that ends on an API error and the session's end run the clocks above but
+are no such sign, so whatever started a turn, a message, a scheduled task, a
+background task or the terminal, neither its failure nor the next turn's start
+sends it. Two rare cases can still send it early, since Claude Code's hook input
+does not say who asked for a tool call nor its place in its answer: a tool call
+another plugin's mod makes between two model answers, and the next call of an
+answer whose first call's hook Claude Code ended at its timeout. A chat told by a
+[run of failures](#failed-turns) that is still open, or still sending its back to
+normal, gets that back to normal in its place, once a turn ends without an
+error, unless Telegram refused that chat for good. When the session ends, the server ends with it and sends
 no alert, so a session that dies needs a check outside the machine.
 
 ### Failed turns
@@ -830,7 +859,9 @@ The type is Claude Code's class for the error, such as `rate_limit`,
 line is Claude Code's own error text. The turns that fail after it send
 nothing more, until a turn ends without an error: that turn sends "✅ Back to
 normal: Claude's turns end without an error again." once to each chat told,
-always after its notice. A notice for [another bot's](#other-bots) chat goes to
+always after its notice, and it stands in for the back to normal of a [stuck
+alert](#stuck-alerts) that falls due in that chat while the run is open or still
+sending its own, so that alert gets the run's message alone. A notice for [another bot's](#other-bots) chat goes to
 `TELEGRAM_ALERT_CHAT`.
 
 The turn-end hook records each `StopFailure` of the main session, and each

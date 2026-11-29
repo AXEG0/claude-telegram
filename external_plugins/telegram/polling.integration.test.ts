@@ -3,7 +3,7 @@ import { spawn } from 'child_process'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { asSeconds, calls, children, cleanup, CONFLICT, conflicts, deliver, driveClock, inTexts, pollGaps, stamp, start, state, until, wait } from './fixtures/harness.ts'
+import { asSeconds, calls, children, cleanup, CONFLICT, conflicts, deliver, driveClock, inTexts, pollGaps, start, state, until, wait } from './fixtures/harness.ts'
 import fixture from './fixtures/channel-argv.json'
 import { AGENT_TICK_MS, appendAgentEvent, agentEventFile, CHAT_GAP_MS } from './agents.ts'
 import { appendPermit, permitDetail, permitFile, permitText, type PermitEvent } from './permit.ts'
@@ -142,7 +142,7 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
   }, 15000)
 
   // A turn the server sees start and never end; the session's own marker ends it.
-  test('a turn with no activity gets the stuck notice in its chat, and a turn end brings Claude back', async () => {
+  test('a turn with no activity gets the stuck notice in its chat, and the model\'s answer brings Claude back', async () => {
     const dir = state()
     writeFileSync(join(dir, 'inbound.json'), JSON.stringify([{
       update_id: 1,
@@ -157,6 +157,7 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     expect(notices()[0]!.payload.disable_notification).toBeUndefined()
     mkdirSync(join(dir, 'turns'), { recursive: true })
     writeFileSync(join(dir, 'turns', `pid-${channel.child.pid}`), String(Date.now()))
+    writeFileSync(join(dir, 'turns', `answer-${channel.child.pid}`), String(Date.now()))
     await until(() => notices().length > 1, 2 * REFRESH_MS + 4000)
     expect(notices().map(c => c.payload.text)).toEqual([stuckText(600), RECOVERED_TEXT])
     await channel.close()
@@ -174,12 +175,12 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     const idleAt = Date.now()
     expect(idleAt - begin).toBeGreaterThanOrEqual(6000)
     expect(alerts()[0]!.payload.text).toBe(idleText(6000))
-    // The mark comes after the alert and carries the time on the test's
-    // clock, as the busy hook's touch would at that moment.
+    // The model's answer comes after the alert: its mark carries the time on
+    // the test's clock, as the answer hook's write would at that moment. A busy
+    // mark alone would re-arm the idle clock, never bring Claude back.
     await wait(50)
     mkdirSync(join(dir, 'turns'), { recursive: true })
-    writeFileSync(join(dir, 'turns', `busy-${channel.child.pid}`), '')
-    stamp(join(dir, 'turns', `busy-${channel.child.pid}`))
+    writeFileSync(join(dir, 'turns', `answer-${channel.child.pid}`), String(Date.now()))
     await until(() => alerts().length > 1, 2 * REFRESH_MS + 4000)
     expect(alerts().map(c => c.payload.text)).toEqual([idleText(6000), RECOVERED_TEXT])
     expect(calls(dir).filter(c => c.method === 'sendMessage' && c.payload.chat_id !== '77')).toEqual([])
@@ -259,6 +260,7 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await until(() => notices().length > 0, 2 * REFRESH_MS + 4000)
     mkdirSync(join(dir, 'turns'), { recursive: true })
     writeFileSync(join(dir, 'turns', `pid-${channel.child.pid}`), String(Date.now()))
+    writeFileSync(join(dir, 'turns', `answer-${channel.child.pid}`), String(Date.now()))
     await until(() => notices().some(c => c.payload.text === RECOVERED_TEXT), 2 * REFRESH_MS + 4000)
     await wait(REFRESH_MS + 500)
     expect(notices().map(c => c.payload.text)).toEqual([stuckText(600), RECOVERED_TEXT])

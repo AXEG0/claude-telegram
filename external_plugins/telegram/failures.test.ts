@@ -1031,6 +1031,76 @@ describe('the sends', () => {
   })
 })
 
+describe('carried()', () => {
+  const tooMany = (after: number) => ({ error_code: 429, description: `Too Many Requests: retry after ${after}`, parameters: { retry_after: after } })
+  test('names each chat of the open run at every call, after a restart too', async () => {
+    const h = harness({ start: START })
+    h.now = FAIL.t
+    h.fail(FAIL)
+    await h.tick(TICK_MS)
+    expect(h.texts('2')).toEqual([NOTICE])
+    expect(h.watch.carried().sort()).toEqual(['2', '3'])
+    expect(h.watch.carried().sort()).toEqual(['2', '3'])
+    h.restart()
+    expect(h.watch.carried().sort()).toEqual(['2', '3'])
+  })
+
+  test('names a chat while its back to normal retries, once more at the next call after it is sent, then nothing', async () => {
+    const h = harness({ start: START })
+    h.answer('3', tooMany(10))
+    h.now = FAIL.t
+    const path = join(h.dir, 't.jsonl')
+    writeFileSync(path, jsonl([...upTo(merged, 33), prompt('p4', FAIL.t + 5900, '4', 3), reply('r4', FAIL.t + 5980, 'OK-later')]))
+    h.fail({ ...FAIL, transcript: path })
+    h.clean(FAIL.t + 6000, 'OK-later', path)
+    h.now = FAIL.t + 6000
+    await h.tick(0)
+    expect(h.state().run).toBeNull()
+    expect(h.state().closing.map(c => c.chat)).toEqual(['3'])
+    expect(h.watch.carried().sort()).toEqual(['2', '3'])
+    expect(h.watch.carried()).toEqual(['3'])
+    await h.tick(TICK_MS)
+    await h.tick(TICK_MS)
+    await h.tick(TICK_MS)
+    expect(h.texts('3')).toEqual([NOTICE, RESTORED_TEXT])
+    expect(h.state().closing).toEqual([])
+    expect(h.watch.carried()).toEqual(['3'])
+    expect(h.watch.carried()).toEqual([])
+  })
+
+  test('names a chat whose notice is still due and one Telegram refused for good, while the run is open', async () => {
+    const h = harness({ start: START })
+    h.answer('2', { error_code: 403, description: 'Forbidden: bot was blocked by the user' })
+    h.answer('3', tooMany(10))
+    h.now = FAIL.t
+    h.fail(FAIL)
+    await h.tick(TICK_MS)
+    expect(h.delivered).toEqual([])
+    expect(h.state().run!.notified.map(n => n.chat).sort()).toEqual(['2', '3'])
+    expect(h.watch.carried().sort()).toEqual(['2', '3'])
+    expect(h.watch.carried().sort()).toEqual(['2', '3'])
+  })
+
+  test('once the run closes and every back to normal is sent, names its chats at the next call only, then nothing', async () => {
+    const h = harness({ start: START })
+    h.now = FAIL.t
+    const path = join(h.dir, 't.jsonl')
+    writeFileSync(path, jsonl([...upTo(merged, 33), prompt('p3', FAIL.t + 5900, '3', 3), reply('r3', FAIL.t + 5980, 'OK-later')]))
+    h.fail({ ...FAIL, transcript: path })
+    await h.tick(TICK_MS)
+    expect(h.watch.carried().sort()).toEqual(['2', '3'])
+    h.clean(FAIL.t + 6000, 'OK-later', path)
+    await h.tick(TICK_MS)
+    await h.tick(TICK_MS)
+    expect(h.texts('2')).toEqual([NOTICE, RESTORED_TEXT])
+    expect(h.texts('3')).toEqual([NOTICE, RESTORED_TEXT])
+    expect(h.state().run).toBeNull()
+    expect(h.state().closing).toEqual([])
+    expect(h.watch.carried().sort()).toEqual(['2', '3'])
+    expect(h.watch.carried()).toEqual([])
+  })
+})
+
 describe('the notice', () => {
   test('carries the class on its own line, unknown included, and the text, or else the details', () => {
     expect(failureText({ error: 'unknown', text: CREDITS })).toBe(`⚠️ Claude's turn ended on an error.\nType: unknown\n${CREDITS}\nYou will get a message here when a turn ends without an error.`)
