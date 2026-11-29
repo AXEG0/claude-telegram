@@ -266,6 +266,57 @@ describe.skipIf(process.platform !== 'linux')('after Telegram leaves the session
     await srv.close()
   }, 30000)
 
+  test('replies of files alone, and ones with an empty or a blank text and a file, are named by their files under To people, a photo as a photo, and one to another bot under To bots by its document, in the event and the open line', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1', String(PEER.id)] })
+    mkdirSync(join(dir, 'inbox'))
+    const inbox = (f: string) => { writeFileSync(join(dir, 'inbox', f), f); return join(dir, 'inbox', f) }
+    const [report, chart] = [inbox('report.pdf'), inbox('chart.png')]
+    const srv = await server(dir, {
+      env: { TELEGRAM_TEST_USERS: JSON.stringify({ [PEER.id]: PEER }) },
+      rules: [{ method: ['sendDocument', 'sendPhoto'], error: BAD_GATEWAY }],
+    })
+    const alone = text(await tool(srv, 'reply', { chat_id: '1', files: [report] }))
+    const since = sinceOf(alone)
+    expect(alone).toBe(`${STALLED(since)} ${ANSWERED_502}`)
+    // A space and U+200B: a text Telegram finds blank, though JavaScript's own
+    // trim() leaves the U+200B, so this reply too is named by its file.
+    const blank = ' \u200B'
+    for (const args of [{ chat_id: '1', text: '', files: [report] }, { chat_id: '1', text: blank, files: [report] }, { chat_id: '1', files: [chart] }, { chat_id: String(PEER.id), files: [chart] }]) {
+      expect(text(await tool(srv, 'reply', args))).toBe(`${STALLED(since)} ${ANSWERED_502}`)
+    }
+    // The person's .png went as a photo, the bot's as a document, and no text.
+    expect(calls(dir).filter(c => c.method.startsWith('send')).map(c => [c.method, c.payload.chat_id])).toEqual([
+      ['sendDocument', '1'], ['sendDocument', '1'], ['sendDocument', '1'], ['sendPhoto', '1'], ['sendDocument', `@${PEER.username}`],
+    ])
+    ok(await tool(srv, 'reply', { chat_id: '1', text: 'closes it' }))
+    await until(() => events(srv).length === 1)
+    const content = events(srv)[0].content
+    expect(heads(content)).toEqual(['To people, delivery unknown', 'To bots, delivery unknown'])
+    expect(lineOf(content, 'To people')).toMatch(new RegExp(`^To people, delivery unknown: chat 1, began ${since.replace(/\./g, '\\.')}, "\\(document: report\\.pdf\\)"; chat 1, began [^,]+, "\\(document: report\\.pdf\\)"; chat 1, began [^,]+, "\\(document: report\\.pdf\\)"; chat 1, began [^,]+, "\\(photo: chart\\.png\\)"\\. Send again`))
+    expect(lineOf(content, 'To bots')).toMatch(new RegExp(`^To bots, delivery unknown: chat ${PEER.id}, @${PEER.username}, began [^,]+, "\\(document: chart\\.png\\)"\\. Ask that bot`))
+    // The server log's open line carries the same words.
+    const [open] = stallLines(dir, srv, 'opened')
+    expect(open.by).toMatchObject({ tool: 'reply', chat: '1', began: since, words: '(document: report.pdf)', line: `chat 1, began ${since}, "(document: report.pdf)"` })
+    await srv.close()
+  }, 30000)
+
+  test('a reply of files alone with buttons is named by its file under Cards, not To people, and its line says to send it again without buttons', async () => {
+    const dir = state()
+    mkdirSync(join(dir, 'inbox'))
+    writeFileSync(join(dir, 'inbox', 'report.pdf'), 'report.pdf')
+    const srv = await server(dir, { rules: [{ method: 'sendDocument', error: BAD_GATEWAY }] })
+    const card = text(await tool(srv, 'reply', { chat_id: '1', files: [join(dir, 'inbox', 'report.pdf')], buttons: [['Yes', 'No']] }))
+    const since = sinceOf(card)
+    expect(card).toBe(`${STALLED(since)} ${ANSWERED_502}; its buttons are kept, so a press on them counts if it arrives`)
+    ok(await tool(srv, 'reply', { chat_id: '1', text: 'closes it' }))
+    await until(() => events(srv).length === 1)
+    const content = events(srv)[0].content
+    expect(heads(content)).toEqual(['Cards, delivery unknown'])
+    expect(lineOf(content, 'Cards')).toStartWith(`Cards, delivery unknown: chat 1, began ${since}, "(document: report.pdf)". Its buttons still count if it arrived.`)
+    expect(lineOf(content, 'Cards')).toContain('if it still matters, send it again without buttons, its first line saying it may repeat an earlier message')
+    await srv.close()
+  }, 30000)
+
   test('the subagents message\'s first send answered 502 is not tried again on the answer to a typing call begun before it, only once a write begun after it is answered, the probe\'s when the session writes nothing, and no event names it', async () => {
     const dir = state()
     const srv = await server(dir, { rules: [

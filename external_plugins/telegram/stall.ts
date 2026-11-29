@@ -48,7 +48,8 @@ export type Entry = {
   // milliseconds since the epoch.
   began: number
   ended: number
-  // A reply's opening words.
+  // A reply's opening words, or, for a reply whose text Telegram finds blank
+  // and that has files, the names of its files' messages (see photo.ts).
   words?: string
   // A text_files call's saved copy, as the server log's line for the call
   // names it.
@@ -111,7 +112,7 @@ export function eventText(entries: Entry[], since: number, until: number): strin
   ]
   if (people.length) lines.push(`To people, delivery unknown: ${list(people)}. Send again what still matters, its first line saying it may repeat an earlier message; for what went stale, send a short note that it replaces any earlier copy.`)
   if (bots.length) lines.push(`To bots, delivery unknown: ${list(bots)}. Ask that bot whether it arrived, and send it again only if it says no.`)
-  if (cards.length) lines.push(`Cards, delivery unknown: ${list(cards)}. Its buttons still count if it arrived. If a press on it has reached you, there is nothing to send. Otherwise, if it went stale, send a short note that it replaces any earlier copy; if it still matters, send its text again without buttons, its first line saying it may repeat an earlier message, and ask for the answer in words or on the earlier copy's buttons. If its reader says the earlier copy never came, send it again with buttons, as today.`)
+  if (cards.length) lines.push(`Cards, delivery unknown: ${list(cards)}. Its buttons still count if it arrived. If a press on it has reached you, there is nothing to send. Otherwise, if it went stale, send a short note that it replaces any earlier copy; if it still matters, send it again without buttons, its first line saying it may repeat an earlier message, and ask for the answer in words or on the earlier copy's buttons. If its reader says the earlier copy never came, send it again with buttons, as today.`)
   if (edits.length) lines.push(`Edits, outcome unknown: ${list(edits)}. Repeat each as it stands.`)
   return lines.join('\n')
 }
