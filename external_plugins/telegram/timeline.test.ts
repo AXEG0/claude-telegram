@@ -80,7 +80,7 @@ describe('the window', () => {
     expect(`\n${rows.join('\n')}\n`).toContain(`\n${at(D + 4 * M)} log  1 telegram channel: line one\n    line two\n`)
   })
 
-  test('T2: arrivals by any of their times or their span, at their first arrival, with delays and closing lines', () => {
+  test('T2: arrivals by any of their times or their span, at their first arrival, with delays and closing lines; one got after the window with no closing line left out', () => {
     const dir = folder()
     const press = { callback_query: { id: 'q', data: 'press-data', from: { id: 1, is_bot: false, first_name: 'Someone' }, message: { message_id: 300, chat: { id: 1, type: 'private' }, date: 1 } } }
     put(dir, 'arrivals.jsonl', [
@@ -95,6 +95,9 @@ describe('the window', () => {
       start(9, D + 4 * M, D + 4 * M, message(1, 409, D + 4 * M)), JSON.stringify({ line: 'replayed', update_id: 9, at: D + 6 * M }),
       JSON.stringify({ line: 'result', update_id: 10, at: D + 7 * M, outcome: 'transcribed' }),
       start(11, D - 5 * H, D - 5 * H, message(1, 411, D - 5 * H)), done(11, D - 5 * H + S),
+      // Got after the window's end and not closed yet: none of its times is in
+      // the window, and it was not got before the window's end.
+      start(12, D + H + 5 * M, D + H + 5 * M, message(1, 412, D + H + 5 * M)),
     ])
     const out = run(dir)
     const rows = rowsOf(out)
@@ -110,6 +113,7 @@ describe('the window', () => {
     expect(row(9)).toEqual([`${at(D + 4 * M)} in   update 9 chat 1 message 409 message: sent ${tg(D + 4 * M)}, delay 0.0 s; ${at(D + 6 * M)} replayed, not handed`])
     expect(row(10)).toEqual([`${at(D + 7 * M)} in   update 10 chat - message - unknown: no start line, result transcribed; no closing line`])
     expect(row(11)).toEqual([])
+    expect(row(12)).toEqual([])
     const s = summaryOf(out)
     expect(s).toContain('arrivals: 10, 6 taken by the pipe to Claude Code (delivered 6), 4 not\n')
     expect(s).toContain('  update 5 chat 1 message 405 message: no closing line\n')
@@ -130,6 +134,17 @@ describe('the window', () => {
     expect(rows).toContain(`${at(D + 8 * M)} in   update 1 chat 1 message 30 permission: no time of its own; no closing line`)
     expect(rows).toContain(`${at(D + 9 * M)} in   update 2 chat 1 message 29 edit: sent ${tg(D + 9 * M)}, delay 0.0 s; no closing line`)
     expect(rows).toContain(`${at(D + 10 * M + 2 * S)} in   update 3 chat 1 message 40 reaction: sent ${tg(D + 10 * M)}, delay 2.0 s; no closing line`)
+  })
+
+  test('T2: a closing line that handed its event on gives its outcome with its reason', () => {
+    const dir = folder()
+    const voice = { message: { message_id: 41, chat: { id: 1, type: 'private' }, date: (D + M) / 1000, from: { id: 1, is_bot: false, first_name: 'Someone' }, voice: { file_id: 'f', duration: 1 } } }
+    put(dir, 'arrivals.jsonl', [
+      start(1, D + M, D + M, voice),
+      JSON.stringify({ line: 'result', update_id: 1, at: D + M + 500, outcome: 'untranscribed', reason: 'speech to text failed: no answer' }),
+      done(1, D + M + 900, { kind: 'voice', outcome: 'untranscribed', reason: 'speech to text failed: no answer' }),
+    ])
+    expect(rowsOf(run(dir))).toContain(`${at(D + M)} in   update 1 chat 1 message 41 voice: sent ${tg(D + M)}, delay 0.0 s, result untranscribed; handed ${at(D + M + 900)}, untranscribed: speech to text failed: no answer`)
   })
 })
 
@@ -183,6 +198,7 @@ describe("a bot's two names", () => {
       call(1, D + 25 * M, { call: 'sendMessage', chat: bot('peer_nine'), ok: true, message_id: 900 }),
     ])
     const out = run(dir)
+    expect(out.split('\n')).toContain('chats:')
     expect(out).toContain(`  ${A} is 7002, by its own message, update 1\n`)
     expect(out).toContain(`  ${B} is 7003, by the log's opened chat line at ${at(D + 2 * M)}\n`)
     expect(out).toContain(`  ${C} is 7004, by a stall opened line at ${at(D + 3 * M)}\n`)
@@ -223,6 +239,9 @@ describe('the summary', () => {
       call(1, D + M, { call: 'editMessageText', chat: '1', ok: true, message_id: 50 }),
       call(1, D + 2 * M, { call: 'editMessageText', chat: '1', ok: false, error_code: 400, not_modified: true, message_id: 50 }),
       call(1, D + 3 * M, { call: 'editMessageText', chat: '1', ok: true, message_id: 51 }),
+      // Two refusal codes in one kind.
+      call(1, D + 3 * M + 20 * S, { call: 'editMessageText', chat: '1', ok: false, error_code: 400, message_id: 51 }),
+      call(1, D + 3 * M + 40 * S, { call: 'editMessageText', chat: '1', ok: false, error_code: 429, retry_after: 3, message_id: 51 }),
       call(1, D + 4 * M, { call: 'sendMessage', chat: '1', ok: null, error: 'HttpError/AbortError' }),
       call(1, D + 5 * M, { call: 'sendMessage', chat: '1', ok: false, error_code: 403 }),
       call(1, D + 6 * M, { call: 'sendMessage', chat: '2', ok: true, message_id: 7 }),
@@ -234,6 +253,7 @@ describe('the summary', () => {
       const theirs = per(report(dir, { to: D + H, hours: 1, chats }).split('per UTC hour:')[0]!)
       const ours = per(summaryOf(run(dir, { chats })))
       expect(theirs.length).toBeGreaterThan(2)
+      expect(ours).toContain('  editMessageText (other): 1 accepted, 1 400, 1 429, 0 no answer')
       expect(ours).toEqual(theirs)
     }
     put(dir, 'calls-1.jsonl', [...lines, call(1, D + H + M, { call: 'sendMessage', chat: '1', ok: true, message_id: 52, ms: 2 * M })])
@@ -409,6 +429,27 @@ describe('the summary', () => {
     const stalls = run(dir).split('\nstalls:\n')[1]!.split('\narrivals: ')[0]!.split('\n')
     expect(stalls).toEqual([`  server 1: since ${at(D - 11 * M)}, opened ${at(D - 10 * M)}, before the window; closed ${at(D + 10 * M)}, until ${at(D + 10 * M)}, by sendMessage, not the probe; 1 send`])
   })
+
+  test('T6: a stall is paired, and its server read up to its last line, across a rotation whose live file is read before its older .1', () => {
+    const dir = folder()
+    const entry = { tool: 'reply', chat: '1', began: at(D), ended: at(D), words: 'hi' }
+    // Server 7's stall opened in its .1 and closed in its live file.
+    put(dir, 'server-7.jsonl.1', [log(7, D + 10 * M, stallLine('opened', { since: at(D + 9 * M), by: entry }))])
+    put(dir, 'server-7.jsonl', [log(7, D + 20 * M, stallLine('closed', { since: at(D + 9 * M), until: at(D + 20 * M), closed_by: 'sendMessage', probe: false, entries: [entry] }))])
+    // Server 8's stall opened in its .1, its latest line in its live log.
+    put(dir, 'server-8.jsonl.1', [log(8, D + 30 * M, stallLine('opened', { since: at(D + 29 * M), by: entry }))])
+    put(dir, 'server-8.jsonl', [log(8, D + H - 10 * S, 'a line')])
+    // Server 9's latest line is a probe in its live call file, its .1 older.
+    put(dir, 'server-9.jsonl', [log(9, D + 30 * M, stallLine('opened', { since: at(D + 29 * M), by: entry }))])
+    put(dir, 'calls-9.jsonl.1', [call(9, D + 20 * M, { call: 'getMe', ok: true })])
+    put(dir, 'calls-9.jsonl', [call(9, D + H - 30 * S, { call: 'setMyCommands', ok: null, error: 'HttpError/AbortError' })])
+    const stalls = run(dir).split('\nstalls:\n')[1]!.split('\narrivals: ')[0]!.split('\n')
+    expect(stalls).toEqual([
+      `  server 7: since ${at(D + 9 * M)}, opened ${at(D + 10 * M)}; closed ${at(D + 20 * M)}, until ${at(D + 20 * M)}, by sendMessage, not the probe; 1 send`,
+      `  server 8: since ${at(D + 29 * M)}, opened ${at(D + 30 * M)}; still open; its server's last line is at ${at(D + H - 10 * S)}`,
+      `  server 9: since ${at(D + 29 * M)}, opened ${at(D + 30 * M)}; still open; its server's last line is at ${at(D + H - 30 * S)}`,
+    ])
+  })
 })
 
 describe('message ids', () => {
@@ -492,6 +533,19 @@ describe('message ids', () => {
       call(1, D + 4 * M, { call: 'sendMessage', chat: '1', ok: null, error: 'HttpError/AbortError' }),
     ])
     expect(run(dir)).toContain(`  accounted for by no record: 21 (after 20 sent, settled ${at(D + M)}, before 22 sent, settled ${at(D + 3 * M)}; sends left unanswered that left before it: 1, ${at(D + 2 * M - 100)} sendMessage chat 1)\n`)
+  })
+
+  test('T7: the sends beside a run are taken by when they left, across a rotation whose live file is read before its older .1', () => {
+    const dir = folder()
+    const lost = (t: number) => call(1, t, { call: 'sendMessage', chat: '1', ok: null, error: 'HttpError/AbortError' })
+    put(dir, 'calls-1.jsonl.1', [lost(D - 50 * M), lost(D - 40 * M), lost(D - 30 * M), lost(D - 20 * M)])
+    put(dir, 'calls-1.jsonl', [
+      call(1, D + M, { call: 'sendMessage', chat: '1', ok: true, message_id: 20 }),
+      lost(D + 2 * M),
+      call(1, D + 3 * M, { call: 'sendMessage', chat: '1', ok: true, message_id: 22 }),
+    ])
+    const send = (t: number) => `${at(t - 100)} sendMessage chat 1`
+    expect(run(dir)).toContain(`  accounted for by no record: 21 (after 20 sent, settled ${at(D + M)}, before 22 sent, settled ${at(D + 3 * M)}; sends left unanswered that left before it: 5, the earliest left ${at(D - 50 * M - 100)}; the latest three: ${send(D - 30 * M)}; ${send(D - 20 * M)}; ${send(D + 2 * M)})\n`)
   })
 })
 
@@ -577,9 +631,9 @@ describe('no words', () => {
 })
 
 describe('as a command', () => {
-  test('T10: --from and --to in each form, --hours, the usage line on stdout with exit 1, and the state folder left as it was', () => {
+  test('T10: --from and --to in each form, --hours, a --chat name read in lower case, the usage line on stdout with exit 1, and the state folder left as it was', () => {
     const dir = folder()
-    put(dir, 'calls-1.jsonl', [call(1, D + M, { call: 'getMe', ok: true })])
+    put(dir, 'calls-1.jsonl', [call(1, D + M, { call: 'getMe', ok: true }), call(1, D + 2 * M, { call: 'sendMessage', chat: PEER, ok: true, message_id: 6 })])
     put(dir, 'arrivals.jsonl', [start(1, D + M, D + M, message(1, 5, D + M)), done(1, D + M + 10)])
     const snap = () => readdirSync(dir, { recursive: true }).map(String).sort().map(n => { const s = statSync(join(dir, n)); return [n, s.size, s.mode, s.mtimeMs] })
     const before = snap()
@@ -592,6 +646,8 @@ describe('as a command', () => {
     const ok = cmd('--to', '2026-11-02 10:00', '--chat', '1')
     expect([ok.status, ok.stderr]).toEqual([0, ''])
     expect(ok.stdout).toContain('in   update 1 chat 1 message 5 text')
+    // A name given in Telegram's case is read lower-cased, as the call record writes it.
+    expect(cmd('--to', '2026-11-02 10:00', '--chat', bot('Peer_One')).stdout).toContain(`call 1 sendMessage chat ${PEER}: ok, message 6, 100 ms`)
     for (const bad of [
       ['--to', '2026-02-30 10:00'], ['--from', '2026-11-02T21:00+0400'], ['--from', '2026-11-02 10:00', '--to', '2026-11-02 10:00'],
       ['--from', '2026-11-02 09:00', '--hours', '1', '--to', '2026-11-02 10:00'], ['--what'], ['--hours'],

@@ -448,7 +448,7 @@ export function timeline(dir: string, o: Options): string {
     const ct = closeAt(a)
     const closing = !c ? 'no closing line'
       : c.line === 'replayed' ? `${ct !== undefined ? iso(ct) : '?'} replayed, not handed`
-      : handed(a) ? `handed ${ct !== undefined ? iso(ct) : '?'}, ${String(c.rec.outcome)}`
+      : handed(a) ? `handed ${ct !== undefined ? iso(ct) : '?'}, ${String(c.rec.outcome)}${typeof c.rec.reason === 'string' ? `: ${c.rec.reason}` : ''}`
       : `closed ${ct !== undefined ? iso(ct) : '?'}, ${String(c.rec.outcome)}${typeof c.rec.reason === 'string' ? `: ${c.rec.reason}` : ''}`
     rows.push({ t: a.at, text: `${iso(a.at)} in   ${what(a)}: ${parts.join(', ')}; ${closing}` })
   }
