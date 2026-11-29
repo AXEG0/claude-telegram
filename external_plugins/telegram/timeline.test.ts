@@ -105,11 +105,15 @@ describe('the window', () => {
 })
 
 describe("a bot's two names", () => {
-  test('T3: tied by its own message, the opened chat line, a stall line and one message seen under both; refused, unanswered and group calls tie nothing', () => {
+  test('T3: tied by its own message, the opened chat line, a stall line and one message seen under both, by a call or an arrival; a name nothing ties said so; refused, unanswered and group calls tie nothing', () => {
     const dir = folder()
-    const [A, B, C, E, F] = ['peer_one', 'peer_two', 'peer_three', 'peer_four', 'peer_five'].map(bot)
+    const [A, B, C, E, F, G, U] = ['peer_one', 'peer_two', 'peer_three', 'peer_four', 'peer_five', 'peer_six', 'peer_seven'].map(bot)
+    // A reaction in private chat 7010 naming message 600, from a sender that
+    // is no bot, so only the message it names ties G.
+    const reaction = { message_reaction: { chat: { id: 7010, type: 'private' }, message_id: 600, user: { id: 7010, is_bot: false, first_name: 'Someone' }, date: (D + 17 * M) / 1000, old_reaction: [], new_reaction: [] } }
     put(dir, 'arrivals.jsonl', [
       start(1, D + M, D + M, message(7002, 50, D + M, { id: 7002, is_bot: true, first_name: 'Peer', username: 'Peer_One' })), done(1, D + M + 10),
+      start(2, D + 17 * M, D + 17 * M, reaction), done(2, D + 17 * M + 10, { kind: 'reaction' }),
     ])
     put(dir, 'server-1.jsonl', [
       log(1, D + 2 * M, openedChatLine('7003', 'peer_two')),
@@ -128,6 +132,9 @@ describe("a bot's two names", () => {
       call(1, D + 13 * M, { call: 'editMessageText', chat: BASIC, ok: true, message_id: 500 }),
       call(1, D + 14 * M, { call: 'getMe', ok: true }),
       call(1, D + 15 * M, { call: 'sendMessage', chat: F, ok: false, error_code: 400 }),
+      call(1, D + 16 * M, { call: 'sendMessage', chat: G, ok: true, message_id: 600 }),
+      // No other record names message 700, nor U.
+      call(1, D + 18 * M, { call: 'sendMessage', chat: U, ok: true, message_id: 700 }),
     ])
     const out = run(dir)
     expect(out).toContain(`  ${A} is 7002, by its own message, update 1\n`)
@@ -135,6 +142,8 @@ describe("a bot's two names", () => {
     expect(out).toContain(`  ${C} is 7004, by a stall opened line at ${at(D + 3 * M)}\n`)
     expect(out).toContain(`  ${E} is 7005, by message 500, seen under both\n`)
     expect(out).toContain(`  ${F} is tied to 7008 and 7009, so joined to neither\n`)
+    expect(out).toContain(`  ${G} is 7010, by message 600, seen under both\n`)
+    expect(out).toContain(`  ${U}: no record ties it to a number, read as a chat of its own\n`)
     const by7002 = rowsOf(run(dir, { chats: ['7002'] }))
     expect(by7002.some(r => r.includes(`sendMessage chat 7002 ${A}: ok, message 60`))).toBe(true)
     expect(by7002.some(r => r.includes(' getMe: ok'))).toBe(true)
