@@ -317,6 +317,47 @@ describe.skipIf(process.platform !== 'linux')('after Telegram leaves the session
     await srv.close()
   }, 30000)
 
+  test('a reply of a .gif alone is named by its animation under To people, in the event and the open line', async () => {
+    const dir = state()
+    mkdirSync(join(dir, 'inbox'))
+    writeFileSync(join(dir, 'inbox', 'demo.gif'), 'demo.gif')
+    const srv = await server(dir, { rules: [{ method: 'sendAnimation', error: BAD_GATEWAY }] })
+    const alone = text(await tool(srv, 'reply', { chat_id: '1', files: [join(dir, 'inbox', 'demo.gif')] }))
+    const since = sinceOf(alone)
+    expect(alone).toBe(`${STALLED(since)} ${ANSWERED_502}`)
+    expect(calls(dir).filter(c => c.method.startsWith('send')).map(c => c.method)).toEqual(['sendAnimation'])
+    ok(await tool(srv, 'reply', { chat_id: '1', text: 'closes it' }))
+    await until(() => events(srv).length === 1)
+    const content = events(srv)[0].content
+    expect(heads(content)).toEqual(['To people, delivery unknown'])
+    expect(lineOf(content, 'To people')).toStartWith(`To people, delivery unknown: chat 1, began ${since}, "(animation: demo.gif)". Send again`)
+    // The server log's open line carries the same words.
+    const [open] = stallLines(dir, srv, 'opened')
+    expect(open.by).toMatchObject({ tool: 'reply', chat: '1', began: since, words: '(animation: demo.gif)', line: `chat 1, began ${since}, "(animation: demo.gif)"` })
+    await srv.close()
+  }, 30000)
+
+  test('a reply of a .gif alone that Telegram refuses as an animation and leaves unanswered as a photo is named by its photo under To people, in the event and the open line', async () => {
+    const dir = state()
+    mkdirSync(join(dir, 'inbox'))
+    writeFileSync(join(dir, 'inbox', 'demo.gif'), 'demo.gif')
+    const NO_ANIMATIONS = 'Bad Request: not enough rights to send animations to the chat'
+    const srv = await server(dir, { rules: [{ method: 'sendAnimation', error: { error_code: 400, description: NO_ANIMATIONS } }, { method: 'sendPhoto', error: BAD_GATEWAY }] })
+    const alone = text(await tool(srv, 'reply', { chat_id: '1', files: [join(dir, 'inbox', 'demo.gif')] }))
+    const since = sinceOf(alone)
+    expect(alone).toBe(`${STALLED(since)} (as an animation, Telegram answered 400: ${NO_ANIMATIONS}; as a photo, Telegram answered 502: Bad Gateway)`)
+    expect(calls(dir).filter(c => c.method.startsWith('send')).map(c => c.method)).toEqual(['sendAnimation', 'sendPhoto'])
+    ok(await tool(srv, 'reply', { chat_id: '1', text: 'closes it' }))
+    await until(() => events(srv).length === 1)
+    const content = events(srv)[0].content
+    expect(heads(content)).toEqual(['To people, delivery unknown'])
+    expect(lineOf(content, 'To people')).toStartWith(`To people, delivery unknown: chat 1, began ${since}, "(photo: demo.gif)". Send again`)
+    // The server log's open line carries the same words.
+    const [open] = stallLines(dir, srv, 'opened')
+    expect(open.by).toMatchObject({ tool: 'reply', chat: '1', began: since, words: '(photo: demo.gif)', line: `chat 1, began ${since}, "(photo: demo.gif)"` })
+    await srv.close()
+  }, 30000)
+
   test('the subagents message\'s first send answered 502 is not tried again on the answer to a typing call begun before it, only once a write begun after it is answered, the probe\'s when the session writes nothing, and no event names it', async () => {
     const dir = state()
     const srv = await server(dir, { rules: [
