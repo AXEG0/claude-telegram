@@ -119,6 +119,16 @@ describe('the window', () => {
     expect(s).toContain('  came in, sent in the window: 4; replayed: 2\n')
     expect(s).toContain('  longest delay: 900.0 s, update 1\n')
   })
+
+  test('T2: an arrival with no closing line takes its kind from its update, a permission answer by its perm: data and an edit', () => {
+    const dir = folder()
+    const perm = { callback_query: { id: 'q', data: 'perm:allow:abcde', from: { id: 1, is_bot: false, first_name: 'Someone' }, message: { message_id: 30, chat: { id: 1, type: 'private' }, date: 1 } } }
+    const edit = { edited_message: { message_id: 29, chat: { id: 1, type: 'private' }, date: (D - H) / 1000, edit_date: (D + 9 * M) / 1000, from: { id: 1, is_bot: false, first_name: 'Someone' }, text: 'x' } }
+    put(dir, 'arrivals.jsonl', [start(1, D + 8 * M, D + 8 * M, perm), start(2, D + 9 * M, D + 9 * M, edit)])
+    const rows = rowsOf(run(dir))
+    expect(rows).toContain(`${at(D + 8 * M)} in   update 1 chat 1 message 30 permission: no time of its own; no closing line`)
+    expect(rows).toContain(`${at(D + 9 * M)} in   update 2 chat 1 message 29 edit: sent ${tg(D + 9 * M)}, delay 0.0 s; no closing line`)
+  })
 })
 
 describe("a bot's two names", () => {
