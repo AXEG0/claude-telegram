@@ -383,10 +383,14 @@ describe('the first message to a bot that never wrote', () => {
       [{ error_code: 404, description: 'Not Found' }, "Call to 'x' failed! (404: Not Found)"],
       [{ message: 'ECONNRESET: the connection was reset' }, 'ECONNRESET: the connection was reset'],
     ]
-    for (const [fail, words] of cases) {
-      const t = telegram({ users: { '7': BOT7 }, fail: { 'getChatMember 7': fail } })
-      expect(await failsWith(fallback(t, { allowFrom: ['7'], botUsernames: {} })('7'))).toBe(words)
-      expect(t.calls).toEqual(['getChatMember 7'])
+    // No username stored: an id on allowFrom with no entry of its own, and an
+    // id not on allowFrom, whose entry then counts for nothing.
+    for (const access of [{ allowFrom: ['7'], botUsernames: {} }, { allowFrom: ['1'], botUsernames: { '7': SEVEN } }]) {
+      for (const [fail, words] of cases) {
+        const t = telegram({ users: { '7': BOT7 }, fail: { 'getChatMember 7': fail } })
+        expect(await failsWith(fallback(t, access)('7'))).toBe(words)
+        expect(t.calls).toEqual(['getChatMember 7'])
+      }
     }
   })
 
