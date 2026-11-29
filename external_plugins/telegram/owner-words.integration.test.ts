@@ -13,6 +13,7 @@ import { REFRESH_MS } from './typing.ts'
 import { idleText } from './alerts.ts'
 // failures.ts names its own layout line LAYOUT_CHANGED too, in other words.
 import { LAYOUT_CHANGED as OWN_WORDS_LAYOUT } from './owner-words.ts'
+import { buttonData } from './buttons.ts'
 
 beforeEach(driveClock)
 afterEach(cleanup)
@@ -145,6 +146,26 @@ describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in
       ['50', undefined, 'merge it, from the record'],
       ['50', 'true', 'merge it now, from the record'],
     ])
+    s.write(prompt('p0', Date.now(), '5', 1), ...s.channel.inbound().flatMap(n => fold(n, Date.now())))
+    expect(s.stop('done')).toEqual([0])
+    expect((await due(s, start)).due).toEqual([])
+    await s.channel.close()
+  }, 60000)
+
+  test('his reaction and his press replayed from arrivals.jsonl at a start, each folded mid-turn, get no copy', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'] })
+    const chat = { id: 1, type: 'private' }
+    const markup = { inline_keyboard: [[{ text: 'Yes', callback_data: buttonData(40, 0) }, { text: 'No', callback_data: buttonData(40, 1) }]] }
+    // The card's keyboard, its take already written before the restart.
+    writeFileSync(join(dir, 'buttons.json'), JSON.stringify({ next: 50, entries: [{ chat: '1', message: 77, keyboard: 40, taken: 'Yes' }] }))
+    const reaction = { update_id: 81, message_reaction: { chat, message_id: 77, user: OWNER, date: now(), old_reaction: [], new_reaction: [{ type: 'emoji', emoji: '👍' }] } }
+    const press = { update_id: 82, callback_query: { id: 'cb82', chat_instance: 'c', data: buttonData(40, 0), from: OWNER, message: { message_id: 77, date: now() - 600, chat, text: 'Merge now?', reply_markup: markup } } }
+    const line = (u: { update_id: number }) => JSON.stringify({ line: 'start', update_id: u.update_id, sent: Date.now(), arrived: Date.now(), at: Date.now(), update: u })
+    writeFileSync(join(dir, 'arrivals.jsonl'), `${line(reaction)}\n${line(press)}\n`)
+    const s = await failing({}, dir)
+    const start = Date.now() - 2000
+    await until(() => s.channel.inbound().length === 2, 6000)
+    expect(s.channel.inbound().map(n => [n.meta.message_id, n.meta.reaction ?? n.meta.button]).sort()).toEqual([['77', 'Yes'], ['77', '👍']])
     s.write(prompt('p0', Date.now(), '5', 1), ...s.channel.inbound().flatMap(n => fold(n, Date.now())))
     expect(s.stop('done')).toEqual([0])
     expect((await due(s, start)).due).toEqual([])
