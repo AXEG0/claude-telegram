@@ -422,6 +422,38 @@ describe('the head', () => {
     expect(early).toContain(`  warning: the window starts before the server log's oldest line, ${at(D + 10 * M)}; the turn-end hook deletes log files untouched for a week\n`)
     expect(early.split('\n').filter(l => l.includes('record of arrivals'))).toEqual([`  warning: the record of arrivals is whole only from ${at(D + 10 * M)}, after the window's start`])
   })
+
+  test('T8: the head lists each file it cannot read and a logs folder it cannot list, each listed file with its own lines not parsed, a server .1 starting after the window beside its warning, and with no copy the record of arrivals whole from its first line', () => {
+    const dir = folder()
+    // A folder at a file's name opens, and fails as it is read.
+    mkdirSync(join(dir, 'logs', 'calls-5.jsonl'))
+    mkdirSync(join(dir, 'arrivals.jsonl.1'))
+    put(dir, 'arrivals.jsonl', [start(1, D + M, D + M, message(1, 5, D + M)), '{"line":"start","upd', done(1, D + M + 10)])
+    put(dir, 'calls-1.jsonl', [call(1, D + 10 * M, { call: 'getMe', ok: true }), '{"at":"2026', call(1, D + 20 * M, { call: 'getMe', ok: true })])
+    // A server's .1 whose lines all come after the window's end: its span
+    // misses the window, and it is listed for its warning.
+    put(dir, 'server-2.jsonl.1', [log(2, D + H + 10 * M, 'a line')])
+    const out = run(dir)
+    expect(out).toContain('\n  arrivals.jsonl.1: unreadable, skipped\n')
+    expect(out).toContain(`\n  arrivals.jsonl: 2 lines, 1 not parsed, ${at(D + M)} to ${at(D + M + 10)}`)
+    expect(out).toContain('\n  calls-5.jsonl: unreadable, skipped\n')
+    expect(out).toContain(`\n  calls-1.jsonl: 2 lines, 1 not parsed, ${at(D + 10 * M)} to ${at(D + 20 * M)}, version v1\n`)
+    expect(out).toContain(`\n  server-2.jsonl.1: 1 lines, 0 not parsed, ${at(D + H + 10 * M)} to ${at(D + H + 10 * M)}, version v1\n`)
+    expect(out).toContain(`\n  warning: server-2.jsonl rotated; its kept lines start ${at(D + H + 10 * M)}, after the window's start\n`)
+    expect(out).toContain('\n  lines not parsed: 2; call lines lost: 0\n')
+    // With no copy, the record of arrivals is whole from the live file's first
+    // line, at the server's time for it, never Telegram's.
+    const noCopy = folder()
+    put(noCopy, 'arrivals.jsonl', [start(1, D - 2 * H, D + 2 * M, message(1, 5, D - 2 * H)), done(1, D + 3 * M)])
+    const whole = run(noCopy)
+    expect(whole).toContain('\n  arrivals.jsonl.1: none\n')
+    expect(whole).toContain(`\n  arrivals.jsonl: 2 lines, 0 not parsed, ${at(D + 2 * M)} to ${at(D + 3 * M)}, whole from ${at(D + 2 * M)}\n`)
+    // A plain file at the logs folder's name.
+    const flat = folder()
+    rmSync(join(flat, 'logs'), { recursive: true })
+    writeFileSync(join(flat, 'logs'), '')
+    expect(run(flat)).toContain('\n  logs: unreadable, skipped\n')
+  })
 })
 
 describe('no words', () => {
