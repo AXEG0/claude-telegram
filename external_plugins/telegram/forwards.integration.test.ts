@@ -21,9 +21,9 @@ const fromBob = { forward_origin: { type: 'hidden_user', date: 100, sender_user_
 const doc = (message_id: number, extra: object) =>
   ({ message: { message_id, date: now(), from: OWNER, chat, document: { file_id: `d${message_id}`, file_unique_id: `u${message_id}`, file_name: `${message_id}.txt` }, ...extra } })
 
-async function channel() {
+async function channel(env: Record<string, string> = {}) {
   const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'] })
-  const srv = start(dir, fixture.argv, { TELEGRAM_ALERT_CHAT: '1' })
+  const srv = start(dir, fixture.argv, { TELEGRAM_ALERT_CHAT: '1', ...env })
   await srv.ready()
   await until(() => srv.stderr().includes('polling as '))
   return { dir, srv }
@@ -44,6 +44,24 @@ describe.skipIf(process.platform !== 'linux')('forwards and inline bot messages'
     expect(srv.inbound()[1]!.meta.ts).toBe(srv.inbound()[0]!.meta.ts)
     await srv.close()
   }, 20000)
+
+  test('a forwarded file outside an album and a forwarded voice note each carry forwarded_from and go alone after the waiting batch', async () => {
+    const FILES = { v1: { path: 'voice/file_1.oga', text: 'the forwarded note' } }
+    const { dir, srv } = await channel({ TELEGRAM_STT_OPENAI_KEY: 'test-key', TELEGRAM_TEST_FILES: JSON.stringify(FILES) })
+    deliver(dir, [
+      text(50, 'two things from alice'),
+      doc(51, fromAlice),
+      { message: { message_id: 52, date: now(), from: OWNER, chat, voice: { file_id: 'v1', file_unique_id: 'uv1', duration: 3, mime_type: 'audio/ogg', file_size: 11 }, ...fromAlice } },
+    ])
+    await until(() => srv.inbound().some(n => n.meta.message_id === '52'), 10000)
+    await wait(MAX_WAIT_MS)
+    expect(srv.inbound().map(n => [n.meta.message_ids ?? n.meta.message_id, n.meta.forwarded_from, n.content])).toEqual([
+      ['50', undefined, 'two things from alice'],
+      ['51', 'alice (user)', '(document: 51.txt)'],
+      ['52', 'alice (user)', '[transcript] heard: the forwarded note'],
+    ])
+    await srv.close()
+  }, 30000)
 
   test('a message sent through an inline bot carries via_bot and goes alone, and its edit carries the mark', async () => {
     const { dir, srv } = await channel()
