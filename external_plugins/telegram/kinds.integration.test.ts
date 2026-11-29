@@ -316,21 +316,35 @@ describe.skipIf(process.platform !== 'linux')('every message the gate admits rea
     await channel.close()
   }, 20000)
 
-  test('a rich message and a poll whose server stopped between their start and done lines reach the next server once each, and the poll\'s repeat of them hands in nothing', async () => {
+  test('a rich message and each kind the server cannot show, whose server stopped between their start and done lines, reach the next server once each, and the poll\'s repeat of them hands in nothing', async () => {
     const dir = state(PEOPLE)
     // Ids the record holds, and a fresh one it does not.
     const report = rich(51, OWNER, REPORT)
-    const poll = message(52, OWNER, { poll: POLL })
-    writeRecord(dir, [startLine(report), startLine(poll)])
-    deliver(dir, [report, poll, text(53, OWNER, 'fresh')])
+    const kinds: [Update, string][] = [
+      [message(52, OWNER, { poll: POLL }), 'poll'],
+      [message(53, OWNER, { location: PLACE }), 'location'],
+      [message(54, OWNER, { location: PLACE, venue: { location: PLACE, title: 'Cafe', address: 'Main St' } }), 'venue'],
+      [message(55, OWNER, { contact: { phone_number: '555 0100', first_name: 'Ann' } }), 'contact'],
+      [message(56, OWNER, { checklist: { title: 'Trip', tasks: [{ id: 1, text: 'Pack' }] } }), 'checklist'],
+      [message(57, OWNER, { story: { chat: dmOf(MEMBER), id: 7 } }), 'story'],
+      [message(58, OWNER, { pinned_message: { message_id: 90, date: seconds(), chat: DM, text: 'the plan' } }), 'pinned_message'],
+      [message(59, OWNER, { paid_media: { star_count: 1, paid_media: [{ type: 'preview' }] }, caption: 'see this' }), 'paid_media'],
+    ]
+    const stopped = [report, ...kinds.map(([u]) => u)]
+    writeRecord(dir, stopped.map(startLine))
+    deliver(dir, [...stopped, text(60, OWNER, 'fresh')])
     const channel = server(dir)
     await channel.ready()
     await until(() => contents(channel).includes('fresh'), 8000)
     await until(() => !existsSync(join(dir, 'inbound.json')), 4000)
     await wait(1000)
-    expect(contents(channel)).toEqual([REPORT_MD, notice('poll'), 'fresh'])
+    expect(contents(channel)).toEqual([
+      REPORT_MD,
+      ...kinds.map(([, kind]) => kind === 'paid_media' ? `see this\n${notice(kind)}` : notice(kind)),
+      'fresh',
+    ])
     expect(doneLine(dir, 51)).toMatchObject({ kind: 'rich_message', outcome: 'delivered' })
-    expect(doneLine(dir, 52)).toMatchObject({ kind: 'poll', outcome: 'unsupported' })
+    for (const [u, kind] of kinds) expect(doneLine(dir, u.update_id)).toMatchObject({ kind, outcome: 'unsupported' })
     await channel.close()
   }, 20000)
 })
