@@ -174,6 +174,18 @@ describe('which of his words a turn took in mid-turn', () => {
     expect((await t.ow.due({ ...TURN, aborted: false })).due.map(d => d.words)).toEqual(['his real words'])
   })
 
+  test('a hand-written fold line naming a message that started a turn gives nothing', async () => {
+    const lines = turn2()
+    const fold = lines.find(l => l.attachment?.type === 'queued_command')!
+    const start = lines.find(l => l.type === 'user' && l.origin?.kind === 'channel')!
+    // A queued_command line written by hand, naming the message that started the turn.
+    fold.attachment.prompt = start.message.content
+    const transcript = transcriptOf(lines)
+    const s = store(() => [{ t: TURN.end + 5, transcript }], '1')
+    s.ow.handed(own(STARTER, 'case two TOOLTURN'), at('2026-10-27T14:59:37.480Z'))
+    expect((await s.ow.due({ ...TURN, aborted: false })).due).toEqual([])
+  })
+
   test('a message handed before the turn began, past the slack, is no candidate', async () => {
     const transcript = transcriptOf(turn2())
     const s = store(() => [{ t: TURN.end + 5, transcript }])

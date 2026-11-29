@@ -121,6 +121,26 @@ describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in
     await s.channel.close()
   }, 60000)
 
+  test('his voice note folded mid-turn comes back with transcribed_by and its [transcript] mark; his audio file\'s transcript does not', async () => {
+    const FILES = { v1: { path: 'voice/file_1.oga', text: 'roll it out' }, a1: { path: 'music/file_2.mp3', text: 'a song' } }
+    const s = await failing({ TELEGRAM_STT_OPENAI_KEY: 'test-key', TELEGRAM_TEST_FILES: JSON.stringify(FILES) }, state({ dmPolicy: 'allowlist', allowFrom: ['1'] }))
+    await until(() => s.channel.stderr().includes('polling as '))
+    const start = Date.now() - 2000
+    s.write(prompt('p0', Date.now(), '5', 1))
+    const chat = { id: 1, type: 'private' }
+    deliver(s.dir, [
+      { message: { message_id: 70, date: now(), from: OWNER, chat, voice: { file_id: 'v1', file_unique_id: 'uv1', duration: 3, mime_type: 'audio/ogg', file_size: 11 } } },
+      { message: { message_id: 71, date: now(), from: OWNER, chat, audio: { file_id: 'a1', file_unique_id: 'ua1', duration: 3, mime_type: 'audio/mpeg', file_size: 6 } } },
+    ])
+    await until(() => s.channel.inbound().length === 2, 10000)
+    for (const n of s.channel.inbound()) s.write(...fold(n, Date.now()))
+    expect(s.stop('done')).toEqual([0])
+    const a = await due(s, start)
+    expect(a.due.map(d => [d.key.message_id, d.words, d.transcribed_by])).toEqual([['70', '[transcript] heard: roll it out', s.channel.inbound()[0]!.meta.transcribed_by]])
+    expect(s.channel.inbound()[1]!.content).toContain('[transcript]')
+    await s.channel.close()
+  }, 60000)
+
   test('a server that polls nothing answers nothing', async () => {
     const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'] })
     const srv = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_ALERT_CHAT: '1' })
