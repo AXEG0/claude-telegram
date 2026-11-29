@@ -3379,6 +3379,62 @@ describe('createAgentStream', () => {
         ])
       }
     })
+
+    test('a message given up after five refusals that already shows the final frame keeps no record once its row ends', async () => {
+      // A failure at 1h 5m, shown; its run goes on at the next tick, and every
+      // edit after that is refused until the message is given up. The run then
+      // fails again with the same error class inside the same minute of its
+      // clock, read once the fifth refusal is in: from its transcript, or from
+      // a stop hook while that fifth edit is on its way. Telegram applied
+      // nothing, so the message still shows the failure, the final frame.
+      for (const ending of ['transcript', 'hook'] as const) {
+        const h = harness('1001')
+        await h.tick()
+        const t0 = h.now()
+        h.events.push(start(h))
+        const job = line(userText('u1', t0, 'Long job'))
+        h.write('/s/agent-a1.jsonl', job)
+        await h.tick()
+        await busyTo(h, t0 + HOUR + 4 * MINUTE + 30_000, 'a1', job)
+        h.advance(30_000)
+        h.write('/s/agent-a1.jsonl', job + line(apiError('e1', h.now(), 'overloaded')))
+        await h.tick()
+        const failed = h.attempts.at(-1)!
+        expect(failed).toMatchObject({ at: t0 + HOUR + 5 * MINUTE, text: '🤖 Subagents\n1. ❌ Failed after 1h 5m (overloaded) · general-purpose', error: undefined })
+        h.advance(AGENT_TICK_MS)
+        const goesOn = job + line(apiError('e1', failed.at, 'overloaded')) + line(assistantText('t1', h.now(), 'Going on'))
+        h.write('/s/agent-a1.jsonl', goesOn)
+        await h.tick()
+        h.failEditWith(blocked)
+        await tickTo(h, failed.at + 4 * CHAT_GAP_MS)
+        expect(h.attempts.filter(a => a.at > failed.at).map(a => a.error)).toEqual([blocked, blocked, blocked, blocked])
+        h.advance(CHAT_GAP_MS)
+        const endedAt = failed.at + 50_000
+        if (ending === 'transcript') {
+          await h.tick()
+          h.write('/s/agent-a1.jsonl', goesOn + line(apiError('e2', endedAt, 'overloaded')))
+          h.advance(AGENT_TICK_MS)
+          await h.tick()
+        } else {
+          // The fifth edit goes, and the stop hook is read before its answer.
+          h.stream.tick()
+          h.events.push({ t: endedAt, event: 'stop', agent_id: 'a1', outcome: 'failed', error: 'overloaded' })
+          h.advance(AGENT_TICK_MS)
+          h.stream.tick()
+          await settled()
+        }
+        h.failEditWith(undefined)
+        const refused = h.attempts.filter(a => a.at > failed.at)
+        expect(refused.map(a => a.error)).toEqual([blocked, blocked, blocked, blocked, blocked])
+        expect(refused.at(-1)!.text).toBe(`🤖 Subagents\n1. ⏳ general-purpose · ${WRITING} · 1h 6m`)
+        await tickTo(h, h.now() + 30_000)
+        expect(h.attempts.filter(a => a.at > failed.at)).toEqual(refused)
+        // The record written before the fifth edit goes, and none takes the
+        // final frame.
+        expect(h.records.filter(r => r.at > refused.at(-1)!.at - AGENT_TICK_MS && r.op === 'write' && r.text === failed.text)).toEqual([])
+        expect(h.records.at(-1)).toMatchObject({ op: 'remove', chat: '1001', id: 7 })
+      }
+    })
   })
 })
 
