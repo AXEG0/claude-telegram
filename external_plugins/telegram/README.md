@@ -537,9 +537,9 @@ A message of the owner's own words that reaches Claude while it works is
 labelled by Claude Code as not from the user. When that turn ends, the plugin
 sends it again once, through Claude Code's documented way for a plugin to send
 the user's own words, in a `<telegram_owner_message>` tag with the same
-`chat_id`, `message_id` and `ts`, and `edited`, `late`, `reaction`, `button` or
+`chat_id`, `message_id` and `ts`, and `edited`, `reaction`, `button` or
 `transcribed_by` where the message had one: his text, caption, voice note's
-transcript, rich message, edit, press and reaction. A voice transcript keeps
+transcript, edit, press and reaction. A voice transcript keeps
 `transcribed_by` and its `[transcript]` marker, so it still reads as heard, not
 typed. A burst comes back as one copy of his words alone, with its
 `message_ids`, never a placeholder, a long paste Telegram split joined back
@@ -574,10 +574,9 @@ an interrupt (Esc), it waits until someone types at the session's prompt. A
 copy still due when the server restarts is lost.
 
 A forwarded message carries `forwarded_from`, its origin's name and kind, and a
-message sent through an inline bot carries `via_bot`, that bot's username, and
-both ride on a voice note's later transcript too; each goes alone, and a
-message sent while a forwarded album's photos download arrives after it as its
-own. The copy's tag name and `channel` after `<` or `</`, in any case, reach
+message sent through an inline bot carries `via_bot`, that bot's username; each
+goes alone, and a message sent while a forwarded album's photos download
+arrives after it as its own. The copy's tag name and `channel` after `<` or `</`, in any case, reach
 Claude with lookalike brackets in any Telegram message, edit, reaction or
 press, and in a copy's words, so no text can imitate a message of the owner's.
 When a Claude Code release changes how the transcript records a message folded
