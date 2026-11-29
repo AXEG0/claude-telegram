@@ -2,7 +2,7 @@
 // running server's owner_words_due from its memory and the session transcript
 // its turn-end hooks name, with the offline Telegram fake. See owner-words.ts.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { writeFileSync } from 'fs'
+import { existsSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { calls, cleanup, deliver, driveClock, start, state, until, wait } from './fixtures/harness.ts'
 import fixture from './fixtures/channel-argv.json'
@@ -11,6 +11,8 @@ import { prompt, type Line } from './fixtures/turns.ts'
 import { MAX_WAIT_MS } from './batch.ts'
 import { REFRESH_MS } from './typing.ts'
 import { idleText } from './alerts.ts'
+// failures.ts names its own layout line LAYOUT_CHANGED too, in other words.
+import { LAYOUT_CHANGED as OWN_WORDS_LAYOUT } from './owner-words.ts'
 
 beforeEach(driveClock)
 afterEach(cleanup)
@@ -241,6 +243,26 @@ describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in
     for (const n of s.channel.inbound()) s.write(...fold(n, Date.now()))
     expect(s.stop('done')).toEqual([0])
     expect(await due(s, start)).toEqual({ user_id: '1', due: [], keys: [] })
+    await s.channel.close()
+  }, 60000)
+
+  test('a fold whose queue record holds his message and whose attachment is gone writes the layout line to the server log and to failure-run.json', async () => {
+    const s = await session()
+    const start = Date.now() - 2000
+    s.write(prompt('p0', Date.now(), '5', 1))
+    deliver(s.dir, [dm(OWNER, 95, 'merge it')])
+    await until(() => s.channel.inbound().length === 1, 6000)
+    const [n] = s.channel.inbound()
+    // The queue record alone, with no queued_command attachment holding it.
+    s.write(fold(n!, Date.now())[0]!)
+    expect(s.stop('done')).toEqual([0])
+    const a = await due(s, start)
+    // Read at once, before any later write of the file could carry the reason.
+    const reasons = existsSync(join(s.dir, 'failure-run.json')) ? s.run().reasons.map(r => r.reason) : []
+    expect(a).toEqual({ user_id: '1', due: [], keys: [{ chat_id: '1', message_id: '95', ts: n!.meta.ts! }] })
+    expect(reasons).toEqual([OWN_WORDS_LAYOUT])
+    await until(() => s.channel.stderr().includes(OWN_WORDS_LAYOUT), 3000).catch(() => {})
+    expect(s.channel.stderr()).toContain(`telegram channel: ${OWN_WORDS_LAYOUT}\n`)
     await s.channel.close()
   }, 60000)
 
