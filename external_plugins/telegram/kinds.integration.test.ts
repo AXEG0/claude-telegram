@@ -357,9 +357,9 @@ describe.skipIf(process.platform !== 'linux')('every message the gate admits rea
     const edit = (update_id: number, blocks: unknown[], extra: object = {}) =>
       ({ update_id, edited_message: { message_id: 101, date: seconds(), edit_date: seconds() + 5, from: OWNER, chat: DM, rich_message: { blocks, ...extra } } })
     deliver(dir, [
-      rich(1, OWNER, [p('first draft')]),
+      rich(1, OWNER, [p(['first ', { type: 'bold', text: 'draft' }])]),
       // A change that leaves the reading as the message gave it.
-      edit(2, [p('first draft')], { is_rtl: false }),
+      edit(2, [p(['first ', { type: 'bold', text: 'draft' }])], { is_rtl: false }),
       edit(3, [p(['second ', { type: 'bold', text: 'draft' }])]),
       edit(4, [p(['second ', { type: 'bold', text: 'draft' }])], { is_rtl: false }),
       sentinel(5),
@@ -367,7 +367,7 @@ describe.skipIf(process.platform !== 'linux')('every message the gate admits rea
     await until_sentinel(channel)
     await wait(500)
     expect(channel.inbound().map(n => [n.content, n.meta.edited, n.meta.rich])).toEqual([
-      ['first draft', undefined, 'true'],
+      ['first **draft**', undefined, 'true'],
       ['second **draft**', 'true', 'true'],
       ['sentinel', undefined, undefined],
     ])
