@@ -153,6 +153,58 @@ describe('createBatcher', () => {
     expect(h.out.map(o => [o.meta.message_ids ?? o.meta.message_id, o.meta.reply_to_message_id])).toEqual([['1,2', '10'], ['3', '20']])
   })
 
+  // The forward's join key and the owner's own words (see owner-words.ts),
+  // each item handed on through handOn, the batcher's one way in for a
+  // message with a gap.
+  const album = (id: number, origin: string, group = 'g1') =>
+    ({ ...msg(id, '(photo)', { image_path: `/in/${id}.jpg`, forwarded_from: origin }), join: `${group}\n${origin}` })
+  const mine = (id: number, words: string) => ({ ...msg(id, words), ownWords: words })
+
+  test('an item whose join key differs from the waiting batch\'s sends that batch first, a keyless item after a forwarded album\'s and an album item after keyless ones alike', () => {
+    const h = harness()
+    h.b.handOn('k', 'c', mine(1, 'my text'), TEXT_GAP_MS)
+    h.b.handOn('k', 'c', album(2, 'alice (user)'), PHOTO_GAP_MS)
+    h.b.handOn('k', 'c', album(3, 'alice (user)'), PHOTO_GAP_MS)
+    h.b.handOn('k', 'c', mine(4, 'sent while it downloaded'), TEXT_GAP_MS)
+    h.advance(MAX_WAIT_MS)
+    expect(h.out.map(o => [o.meta.message_ids ?? o.meta.message_id, o.meta.forwarded_from, o.ownWords])).toEqual([
+      ['1', undefined, 'my text'],
+      ['2,3', 'alice (user)', undefined],
+      ['4', undefined, 'sent while it downloaded'],
+    ])
+  })
+
+  test('two albums of one origin, or one album split across two origins, stay apart', () => {
+    const h = harness()
+    h.b.handOn('k', 'c', album(1, 'alice (user)', 'g1'), PHOTO_GAP_MS)
+    h.b.handOn('k', 'c', album(2, 'alice (user)', 'g2'), PHOTO_GAP_MS)
+    h.b.handOn('k', 'c', album(3, 'bob (user)', 'g2'), PHOTO_GAP_MS)
+    h.advance(MAX_WAIT_MS)
+    expect(h.out.map(o => [o.meta.message_id, o.meta.forwarded_from])).toEqual([['1', 'alice (user)'], ['2', 'alice (user)'], ['3', 'bob (user)']])
+  })
+
+  test('neither the join key nor own words reach the merged meta; the merged item joins the items\' own words in order, an item without them adding none', () => {
+    const h = harness()
+    h.b.handOn('k', 'c', mine(1, 'first'), TEXT_GAP_MS)
+    h.b.handOn('k', 'c', msg(2, '(photo)', { image_path: '/in/2.jpg' }), PHOTO_GAP_MS)
+    h.b.handOn('k', 'c', mine(3, 'third'), TEXT_GAP_MS)
+    h.advance(MAX_WAIT_MS)
+    expect(h.out.length).toBe(1)
+    expect(h.out[0]!.ownWords).toBe('first\nthird')
+    expect(Object.keys(h.out[0]!.meta)).not.toContain('ownWords')
+    expect(Object.keys(h.out[0]!.meta)).not.toContain('join')
+    expect(h.out[0]!.content).toBe('first\n(photo)\nthird')
+  })
+
+  test('items of one key join, and the reply key\'s rule still splits as before', () => {
+    const h = harness()
+    h.b.handOn('k', 'c', mine(1, 'a'), TEXT_GAP_MS)
+    h.b.handOn('k', 'c', { ...mine(2, 'b'), meta: { ...msg(2, 'b').meta, reply_to_message_id: '10' } }, TEXT_GAP_MS)
+    h.b.handOn('k', 'c', { ...mine(3, 'c'), meta: { ...msg(3, 'c').meta, reply_to_message_id: '20' } }, TEXT_GAP_MS)
+    h.advance(MAX_WAIT_MS)
+    expect(h.out.map(o => o.meta.message_ids ?? o.meta.message_id)).toEqual(['1,2', '3'])
+  })
+
   test('flushChat sends every batch of the chat, and only that chat\'s', () => {
     const h = harness()
     h.b.add('c:x', 'c', msg(1, 'x said'), TEXT_GAP_MS)

@@ -56,3 +56,25 @@ describe('a hook script run without hook input', () => {
     })
   }
 })
+
+// The plugin's own call at a turn's end marks no activity, whatever server
+// prefix its tool name carries (see owner-words.ts); any other tool still does.
+describe('busy.ts and the hooks module\'s call', () => {
+  const run = (event: string, tool: string) => {
+    const dir = scratch()
+    const r = Bun.spawnSync(['bun', join(ROOT, 'hooks', 'busy.ts')], {
+      stdin: new TextEncoder().encode(JSON.stringify({ session_id: 'sess-1', hook_event_name: event, tool_name: tool, tool_input: {} })),
+      env: { PATH: process.env.PATH!, HOME: process.env.HOME!, CLAUDE_PLUGIN_ROOT: ROOT, TELEGRAM_STATE_DIR: dir, CLAUDE_PID: '4242' },
+    })
+    expect(r.exitCode).toBe(0)
+    return readdirSync(dir)
+  }
+
+  for (const event of ['PreToolUse', 'PostToolUse', 'PostToolUseFailure']) {
+    test(`${event} naming owner_words_due writes nothing; naming another tool it marks`, () => {
+      expect(run(event, 'mcp__plugin_telegram_telegram__owner_words_due')).toEqual([])
+      expect(run(event, 'owner_words_due')).toEqual([])
+      expect(run(event, 'mcp__plugin_telegram_telegram__reply')).not.toEqual([])
+    })
+  }
+})
