@@ -3051,6 +3051,7 @@ describe('createAgentStream', () => {
       for (const { error, rich } of [
         { error: noAnswer(), rich: false },
         { error: { error_code: 502, description: 'Bad Gateway' }, rich: false },
+        { error: { error_code: 500, description: 'Internal Server Error' }, rich: false },
         { error: { error_code: 400, description: 'Bad Request: RICH_MESSAGE_INVALID' }, rich: true },
       ]) {
         const h = rich ? richHarness('1001') : harness('1001')
