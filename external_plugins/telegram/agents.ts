@@ -36,8 +36,8 @@ export const AGENT_TICK_MS = 3000
 // nearly all of them edits of this message, one of them at a six-second gap,
 // while full days of about 9,000 drew no hold. Telegram publishes no limit.
 export const CHAT_GAP_MS = 12000
-// With no new step or token count, a message is edited only this often, to
-// move its clock.
+// With no new step or token count, a message is edited at most this often, and
+// only when its clocks' shown text changed.
 export const CLOCK_REFRESH_MS = 10_000
 // A subagent whose transcript has not changed for this long is shown as quiet;
 // its stop still closes it.
@@ -537,7 +537,22 @@ type Batch = {
   // so the rest of an ended group's message stays as that frame showed it.
   frameAt?: number
   lastEdit: number
+  // The text and form Telegram last took for the message, from its own answer:
+  // an accepted send or edit, or "message is not modified". A frame that reads
+  // as it is shown already and needs no edit. Unset before the first send, once
+  // the message is replaced, and after an answer that leaves an edit's outcome
+  // unknown, since Telegram may have applied that edit; a 429 or any other
+  // refusal keeps it, since Telegram applied nothing. In memory alone.
+  holds?: { text: string; form: PanelForm }
+  // The closing frame the message's record under panels/ last took; unset
+  // while this server keeps no record of the message.
+  kept?: Closing
 }
+
+// The closing frames of a frame: every row still running reads as no longer
+// followed, every other row as it was. text is plain, within 4,096 units;
+// rich, every row whole, is there while the message is a rich message.
+type Closing = { text: string; rich?: string }
 
 // A row the server stopped following while it still ran: the server cannot
 // tell why it shut down, so the line says only that, and for how long the row
@@ -703,17 +718,20 @@ export type AgentStream = {
   tick(): void
   agents(): Agent[]
   // The server's shutdown: stops the stream, rewrites each open message's
-  // record with the close-time frame, then makes one last edit of each live
-  // message still open, after any send or edit on its way and at the chat's
-  // next slot, if that slot comes by startBy. Resolves once those edits are
-  // answered.
+  // record with the close-time frame, or removes it when the message already
+  // reads as that frame and no send or edit of it is on its way, then makes
+  // one last edit of each live message still open, after any send or edit on
+  // its way and at the chat's next slot, if that slot comes by startBy, unless
+  // the message already reads as that edit would leave it. Resolves once those
+  // edits are answered.
   close(startBy: number): Promise<void>
 }
 
 // The record of each open message: the text it should read once its writer is
 // gone. A server writes one before each edit, with the closing text of the
-// frame that edit sends, and right after a first send is answered, and
-// deletes it once the message needs no closing: the group's final frame or
+// frame that edit sends, right after a first send is answered, and between
+// edits when that closing text changes, and deletes it once the message needs
+// no closing: it already shows its closing text, the group's final frame or
 // the closing edit was accepted, or the message was replaced. See panels.ts.
 // text is the plain closing frame, within 4,096 units; rich, the rich one,
 // every row whole, is there only while the message is a rich message.
@@ -750,7 +768,16 @@ export type SweepSlots = {
   edit(chatId: string, msgId: number, text: string, form?: PanelForm): Promise<void>
 }
 
-type ApiError = { description?: string; parameters?: { retry_after?: number } }
+type ApiError = { error_code?: number; description?: string; parameters?: { retry_after?: number } }
+
+// Whether a failed send or edit leaves its outcome unknown, read from the
+// error's own fields as the sweep reads them (panels.ts): Telegram applied
+// nothing when it answered with its own code below 500 or asked to wait, while
+// a 5xx, no answer or any other error may hide a call it applied.
+function outcomeUnknown(err: unknown): boolean {
+  const e = (err ?? {}) as ApiError
+  return !(typeof e.error_code === 'number' && e.error_code < 500) && typeof e.parameters?.retry_after !== 'number'
+}
 
 export function createAgentStream(opts: {
   readEvents: () => StreamEvent[]
@@ -860,8 +887,9 @@ export function createAgentStream(opts: {
 
   // A watched row's final ending, from a stop hook: an open group shows it in
   // its next frame; an ended group's message owes one more edit. The record
-  // takes that final frame first, so a server that stops before the edit
-  // leaves it to the next one.
+  // takes that final frame first, unless the message already shows it and no
+  // edit of it is on its way, so a server that stops before the edit leaves it
+  // to the next one.
   function reopenGroup(a: Agent, t: number) {
     const b = a.group
     if (!b || b.gone || b.msgId === undefined || batches.get(b.chatId) === b) return
@@ -872,27 +900,32 @@ export function createAgentStream(opts: {
 
   // The one more edit an ended group's message owes, at its chat's next slot:
   // its last frame with the endings that came since, a row that has left the
-  // message staying out. Once Telegram has the frame, or the message is gone,
-  // the group is done with; a message that keeps refusing keeps its record
-  // for the next server.
+  // message staying out. Once Telegram has the frame, the message already
+  // reads as it, or the message is gone, the group is done with; a message
+  // that keeps refusing keeps its record for the next server.
   function flushLate(b: Batch, t: number) {
     if (b.sending) return
     const msgId = b.msgId!
     const at = b.frameAt ?? t
     const form = formOf(b)
     const frame = panel(b, agents, at, undefined, roomOf(form))
-    const finish = () => { late.delete(b); records?.remove(b.chatId, msgId) }
+    const finish = () => { late.delete(b); drop(b, msgId) }
     if (frame.key === b.sentKey) return finish()
+    if (holdsAlready(b, frame.text, form)) { b.sentKey = frame.key; return finish() }
     if (t < nextSlot(b.chatId)) return
     chatNext.set(b.chatId, t + CHAT_GAP_MS)
     b.sending = true
     keep(b, msgId, closingOf(b, at))
-    b.inflight = Promise.resolve().then(() => opts.edit(b.chatId, msgId, frame.text, form)).then(() => { b.sentKey = frame.key }, (err: unknown) => {
+    b.inflight = Promise.resolve().then(() => opts.edit(b.chatId, msgId, frame.text, form)).then(() => {
+      b.sentKey = frame.key
+      shows(b, msgId, frame.text, form)
+    }, (err: unknown) => {
       const e = (err ?? {}) as ApiError
       const desc = String(e.description ?? err)
       const retry = e.parameters?.retry_after
-      if (/message is not modified/i.test(desc)) b.sentKey = frame.key
-      else if (retry) chatNext.set(b.chatId, now() + retry * 1000)
+      if (/message is not modified/i.test(desc)) { b.sentKey = frame.key; shows(b, msgId, frame.text, form); return }
+      if (outcomeUnknown(err)) b.holds = undefined
+      if (retry) chatNext.set(b.chatId, now() + retry * 1000)
       else if (/message to edit not found|message can't be edited/i.test(desc)) finish()
       // A refusal is no failure: the edit goes plain at the chat's next slot.
       else if (refusedRich(b, form, 'edit', err)) {}
@@ -991,15 +1024,38 @@ export function createAgentStream(opts: {
   // shows it for one tick never closes the message on a run that goes on.
   const settled = (a: Agent) => !!a.dropped || (a.done !== undefined && (a.endedBy !== 'transcript' || !!a.confirmed))
 
-  // The closing frames of a frame: every row still running reads as no longer
-  // followed, every other row as it was. text is plain, within 4,096 units;
-  // rich, every row whole, is there while the message is a rich message.
-  type Closing = { text: string; rich?: string }
   const closingOf = (batch: Batch, t: number): Closing => {
     const text = panel(batch, agents, t, t).text
     return formOf(batch) === 'rich' ? { text, rich: panel(batch, agents, t, t, roomOf('rich')).text } : { text }
   }
-  const keep = (batch: Batch, msgId: number, c: Closing) => records?.write(batch.chatId, msgId, c.text, c.rich)
+  // A closing frame in the message's form: its rich text while the message is
+  // rich, else its plain text.
+  const closingText = (batch: Batch, c: Closing) => formOf(batch) === 'rich' && c.rich !== undefined ? c.rich : c.text
+  const sameClosing = (a: Closing, b: Closing | undefined) => b !== undefined && a.text === b.text && a.rich === b.rich
+  // Whether the message already shows this text in this form, as Telegram
+  // last took it.
+  const holdsAlready = (batch: Batch, text: string, form: PanelForm) =>
+    batch.msgId !== undefined && batch.holds !== undefined && batch.holds.text === text && batch.holds.form === form
+  // Removes the message's record, if this server keeps one.
+  const drop = (batch: Batch, msgId: number) => {
+    if (batch.kept === undefined) return
+    batch.kept = undefined
+    records?.remove(batch.chatId, msgId)
+  }
+  // Writes the message's record. A message that already shows its closing
+  // text needs none, so while no send or edit of it is on its way, whose
+  // answer may still change what it shows, the record goes instead.
+  const keep = (batch: Batch, msgId: number, c: Closing) => {
+    if (!batch.sending && holdsAlready(batch, closingText(batch, c), formOf(batch))) return drop(batch, msgId)
+    batch.kept = c
+    records?.write(batch.chatId, msgId, c.text, c.rich)
+  }
+  // Telegram's own answer shows what the message holds; a record of that same
+  // text is no longer needed.
+  const shows = (batch: Batch, msgId: number, text: string, form: PanelForm) => {
+    batch.holds = { text, form }
+    if (batch.kept !== undefined && holdsAlready(batch, closingText(batch, batch.kept), formOf(batch))) drop(batch, msgId)
+  }
 
   // A group whose rows have all ended, and whose final frame Telegram has
   // accepted or whose message is gone, ends: its message stays as it is, and
@@ -1014,9 +1070,10 @@ export function createAgentStream(opts: {
     for (const a of batch.members.values()) retire(a)
     if (batch.msgId === undefined) return
     // A gone message keeps its record, with the final frame, for the next
-    // server; a message whose final frame went out needs no closing.
+    // server, unless it already shows that frame; a message whose final frame
+    // went out needs no closing.
     if (batch.gone) keep(batch, batch.msgId, closingOf(batch, now()))
-    else records?.remove(batch.chatId, batch.msgId)
+    else drop(batch, batch.msgId)
   }
 
   function flush(batch: Batch, t: number) {
@@ -1026,8 +1083,9 @@ export function createAgentStream(opts: {
         if (a.done !== undefined || a.dropped) retire(a)
       }
       if (![...batch.members.values()].some(a => a.done === undefined && !a.dropped)) {
-        // The gone message's record first takes this final frame, so rows this
-        // server saw finish keep their lines when the next server closes it.
+        // The gone message's record first takes this final frame, unless the
+        // message already shows it, so rows this server saw finish keep their
+        // lines when the next server closes it.
         if (batch.msgId !== undefined) keep(batch, batch.msgId, closingOf(batch, t))
         batches.delete(batch.chatId)
       }
@@ -1050,15 +1108,15 @@ export function createAgentStream(opts: {
       return
     }
     const chatId = batch.chatId
-    if (batch.waiting) return
-    if (t < nextSlot(chatId)) return
-    chatNext.set(chatId, t + CHAT_GAP_MS)
-    batch.sending = true
-    batch.lastEdit = t
-    const ok = () => {
+    // The frame counts as shown: Telegram accepted it or answered "message is
+    // not modified" (fromTelegram), or the message already reads as it (a
+    // take). Only Telegram's own answer resets the failure count, so a refusal
+    // that never ends still ends the message after five refused calls.
+    const ok = (fromTelegram: boolean) => {
+      if (fromTelegram) shows(batch, batch.msgId!, frame.text, form)
       batch.sentKey = frame.key
       batch.frameAt = t
-      batch.failures = 0
+      if (fromTelegram) batch.failures = 0
       for (const { a, key, ended } of frame.shown) {
         a.shown = true
         // The five minutes run from the first accepted frame that carried the
@@ -1073,7 +1131,11 @@ export function createAgentStream(opts: {
     const fail = (err: unknown) => {
       const e = (err ?? {}) as ApiError
       const desc = String(e.description ?? err)
-      if (/message is not modified/i.test(desc)) return ok()
+      if (/message is not modified/i.test(desc)) return ok(true)
+      // Telegram may have applied an edit whose outcome is unknown, so what
+      // the message shows is unknown until its next accept or "not modified",
+      // and the next frame goes whatever it reads.
+      if (outcomeUnknown(err)) batch.holds = undefined
       batch.lastEdit = 0 // retry once the chat allows, not at the next clock refresh
       const retry = e.parameters?.retry_after
       if (retry) { chatNext.set(chatId, now() + retry * 1000); return }
@@ -1081,9 +1143,10 @@ export function createAgentStream(opts: {
         // Replace a deleted panel on the next chat slot; the old one's record
         // would only spend the next server a call. The replacement chooses
         // its form again.
-        if (batch.msgId !== undefined) records?.remove(chatId, batch.msgId)
+        if (batch.msgId !== undefined) drop(batch, batch.msgId)
         batch.msgId = undefined
         batch.plain = undefined
+        batch.holds = undefined
       } else if (refusedRich(batch, form, batch.msgId === undefined ? 'send' : 'edit', err)) {
         // The refusal took this slot; the frame goes plain at the next.
       } else if (++batch.failures >= 5) batch.gone = true
@@ -1103,6 +1166,22 @@ export function createAgentStream(opts: {
       batch.sending = false
       endIfFinished(batch)
     }
+    // A frame the message already shows, as Telegram last took it, is taken
+    // at once with no call and no slot. The record still follows its closing
+    // frame, rewritten only when that frame changed, or removed once the
+    // message shows it.
+    if (holdsAlready(batch, frame.text, form)) {
+      ok(false)
+      const closing = closingOf(batch, t)
+      if (!sameClosing(closing, batch.kept)) keep(batch, batch.msgId!, closing)
+      endIfFinished(batch)
+      return
+    }
+    if (batch.waiting) return
+    if (t < nextSlot(chatId)) return
+    chatNext.set(chatId, t + CHAT_GAP_MS)
+    batch.sending = true
+    batch.lastEdit = t
     if (batch.msgId === undefined) {
       const closing = closingOf(batch, t)
       batch.inflight = Promise.resolve().then(() => opts.send(chatId, frame.text, form)).then(id => {
@@ -1110,11 +1189,11 @@ export function createAgentStream(opts: {
         batch.msgId = id
         // Once the stream is closing, the record takes the close-time frame.
         keep(batch, id, closeTexts.get(batch) ?? closing)
-        ok()
+        ok(true)
       }, fail).finally(done)
     } else {
       keep(batch, batch.msgId, closingOf(batch, t))
-      batch.inflight = Promise.resolve().then(() => opts.edit(chatId, batch.msgId!, frame.text, form)).then(ok, fail).finally(done)
+      batch.inflight = Promise.resolve().then(() => opts.edit(chatId, batch.msgId!, frame.text, form)).then(() => ok(true), fail).finally(done)
     }
   }
 
@@ -1123,7 +1202,8 @@ export function createAgentStream(opts: {
   // gives the message its id. The edit then waits for the chat's next slot,
   // read again after each wait, so a hold set meanwhile counts, and is not
   // made when that slot comes after startBy. Rows that finished keep their
-  // lines; rows still running read as no longer followed.
+  // lines; rows still running read as no longer followed. A message that
+  // already reads as that edit would leave it gets none, and needs no record.
   async function closeBatch(batch: Batch, closedAt: number, startBy: number) {
     while (batch.sending) await batch.inflight?.catch(() => {})
     // A group whose final frame went out in that answer has ended, and its
@@ -1131,7 +1211,8 @@ export function createAgentStream(opts: {
     if (batch.gone || batch.msgId === undefined || batches.get(batch.chatId) !== batch) return
     const closing = closeTexts.get(batch) ?? closingOf(batch, closedAt)
     const form = formOf(batch)
-    const text = form === 'rich' && closing.rich !== undefined ? closing.rich : closing.text
+    const text = closingText(batch, closing)
+    if (holdsAlready(batch, text, form)) return drop(batch, batch.msgId)
     for (;;) {
       const slot = Math.max(now(), nextSlot(batch.chatId))
       if (slot > startBy) return
@@ -1155,7 +1236,7 @@ export function createAgentStream(opts: {
         return
       }
     }
-    records?.remove(batch.chatId, msgId)
+    drop(batch, msgId)
   }
 
   // Reads new events and each row's files, and places each row in its chat's
@@ -1296,10 +1377,11 @@ export function createAgentStream(opts: {
       const closedAt = now()
       closing = Promise.resolve().then(() => {
         update(closedAt)
-        // Every open message's record takes the close-time frame before
-        // anything in flight is waited for, so an answer that lands late
-        // never puts an older frame back, whether or not the closing edit
-        // then goes out.
+        // Every open message's record takes the close-time frame, or goes
+        // when the message already reads as it and nothing is on its way,
+        // before anything in flight is waited for, so an answer that lands
+        // late never puts an older frame back, whether or not the closing
+        // edit then goes out.
         for (const b of batches.values()) {
           const closing = closingOf(b, closedAt)
           closeTexts.set(b, closing)

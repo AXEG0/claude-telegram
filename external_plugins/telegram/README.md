@@ -808,8 +808,9 @@ Code sends following a cut refusal, so its group's message ends only once the
 next tick finds the same entry still the newest, and a tail with no whole
 entry confirms nothing. A stop hook's ending is final: one that arrives after
 the group ended edits that message once more with it, at the chat's next slot,
-unless the row has already left the message, and the rest of the message stays
-as its last frame showed it. A newer group in that chat keeps its own message,
+unless the row has already left the message or the message already reads as
+that edit would leave it, and the rest of the message stays as its last frame
+showed it. A newer group in that chat keeps its own message,
 and a row that went on in a newer message keeps its earlier line in the first.
 A subagent resumed after such an ending takes its earlier run's place, in the
 chat where it first appeared. A subagent's failure leaves the turn's
@@ -824,8 +825,9 @@ outage; a first send that did land stays in the chat beside the message's next
 copy. Any other failure is tried again at the chat's next slot, and five
 failures in a row end the message, as before.
 
-When the server shuts down, it makes one last edit of the live message: each
-row still running reads `🔌 No longer followed after …`, with how long it ran
+When the server shuts down, it makes one last edit of the live message, unless
+the message already reads as that edit would leave it: each row still running
+reads `🔌 No longer followed after …`, with how long it ran
 until then and, for a subagent, its last step and tokens, and every finished
 row stays as it was. The server shuts down when its session ends, when the
 plugin reloads, and when a running workflow moves to a background session, and
@@ -837,13 +839,16 @@ A server can die before that edit goes out: killed, or with the edit refused,
 lost or out of time. So each open message keeps a record under `panels/` in
 the state directory, holding the text it should read once its server is gone,
 and, while the message is a rich message, the same rows whole as rich text,
-rewritten before each edit; and each server holds a lock file there for as long
-as it lives, which the system releases however it dies. The server that polls
-the bot checks those locks on each tick, edits each message of a server that is
-gone to its stored text at the chat's next slot, as a rich message when the
-record holds rich text, and deletes its records, then its lock file. A record
-whose rich edit Telegram refuses keeps only its plain text, which the next slot
-edits in. A message whose server was killed is closed that way once the
+rewritten before each edit and, between edits, within 12 seconds of that text
+changing while the message already shows its latest frame, and removed while
+the message already shows that text, as once every row's ending shows; and
+each server holds a lock file there for as long as it lives, which the system
+releases however it dies. The server that polls the bot checks those locks on
+each tick, edits each message of a server that is gone to its stored text at the
+chat's next slot, as a rich message when the record holds rich text, and deletes
+its records, then its lock file. A record whose rich edit Telegram refuses keeps
+only its plain text, which the next slot edits in. A message whose server was
+killed is closed that way once the
 next server polls the bot. After a plugin reload, the new server shows the rows
 still running in a new message once a chat writes to the bot, for subagents
 started in the last 30 minutes.
@@ -872,10 +877,21 @@ appeared. The stream checks every three seconds and sends or edits the message
 into a chat at most once every 12 seconds: 300 times an hour and 7,200 a day,
 below the roughly 10,800 sends and edits into a chat in 24 hours after which
 Telegram held two installations' chats for hours. A new step or token count
-shows at the next of those slots. The clocks move at least every 12 seconds
-while nothing else changes, and a rate limit on any of the plugin's calls in
-the chat holds it for as long as Telegram asks
-([flood control](#flood-control)). With [rich messages](#rich-messages) on,
+shows at the next of those slots. While nothing else changes, the clocks move
+at that pace: a clock shows seconds under one hour, so it moves every 12
+seconds, and minutes from one hour on, so it moves once a minute, at the first
+slot after its minute changes. Apart from the frame right after an edit that
+got no answer or a server error, an edit still on its way when its server died
+included, the message is never edited to the text it already shows in its
+form, by its own server or by the server that closes it after a crash: a frame
+that reads as Telegram last took it counts as shown, as a "message is not
+modified" answer does, and takes no slot. After an edit that gets no answer or
+a server error the message's text counts as unknown, and the next frame goes
+at the next slot whatever it reads; after a rate limit or any other refusal
+Telegram changed nothing, and the message still counts as showing what it
+showed. A rate limit on any of the plugin's calls in the chat holds it for as
+long as Telegram asks ([flood control](#flood-control)). With
+[rich messages](#rich-messages) on,
 the message goes as one rich message, one plain paragraph holding every line,
 which keeps every row whole up to the cap of 100 rows for rows in English.
 Rows shorten only past its size, about 30,000 bytes, or in the plain message
