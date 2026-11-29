@@ -527,6 +527,12 @@ describe('the words of an access failure', () => {
     expect(groupMoved('-4123', '-1009', { allowFrom: ['-4123'] }, true)).toContain(`allow -1009${KEEP('-4123')}${RESTART}`)
   })
 
+  test('a moved group whose old id has left the allowlist since the gate passed names group add for the new id alone', () => {
+    const gone = 'Telegram moved group -100 to chat -1009, where its messages now go: only the owner allowlists that chat, in the terminal, with /telegram:access group add -1009'
+    expect(groupMoved('-100', '-1009', { allowFrom: ['1'], groups: {} }, false)).toBe(gone)
+    expect(groupMoved('-100', '-1009', { allowFrom: ['1'], groups: {} }, true)).toBe(gone + RESTART)
+  })
+
   test('a group moved to an id already allowlisted names no command, pinned or not', () => {
     const already = 'Telegram moved group -100 to chat -1009, which is already allowlisted, so a new message to that group goes to chat -1009'
     for (const entry of [{ requireMention: false, allowFrom: ['5', '6'] }, {}, { allowFrom: '5' }]) {
