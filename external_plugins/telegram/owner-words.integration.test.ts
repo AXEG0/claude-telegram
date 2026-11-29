@@ -203,6 +203,30 @@ describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in
     await s.channel.close()
   }, 60000)
 
+  // Each media handler passes his caption apart from the content; with speech
+  // to text off, a voice note's caption is his words too.
+  test('his captioned photo, video, audio file and voice note, each folded mid-turn, each come back with its caption alone', async () => {
+    const FILES = { p1: { path: 'photos/file_1.jpg', text: 'jpeg bytes' } }
+    const s = await failing({ TELEGRAM_TEST_FILES: JSON.stringify(FILES) }, state({ dmPolicy: 'allowlist', allowFrom: ['1'] }))
+    await until(() => s.channel.stderr().includes('polling as '))
+    const start = Date.now() - 2000
+    s.write(prompt('p0', Date.now(), '5', 1))
+    const chat = { id: 1, type: 'private' }
+    deliver(s.dir, [
+      { message: { message_id: 101, date: now(), from: OWNER, chat, caption: 'fix this screen', photo: [{ file_id: 'p1', file_unique_id: 'up1', width: 1, height: 1, file_size: 10 }] } },
+      { message: { message_id: 102, date: now(), from: OWNER, chat, caption: 'watch this clip', video: { file_id: 'v2', file_unique_id: 'uv2', width: 1, height: 1, duration: 1 } } },
+      { message: { message_id: 103, date: now(), from: OWNER, chat, caption: 'play this song', audio: { file_id: 'a3', file_unique_id: 'ua3', duration: 3 } } },
+      { message: { message_id: 104, date: now(), from: OWNER, chat, caption: 'my note', voice: { file_id: 'v4', file_unique_id: 'uv4', duration: 3, mime_type: 'audio/ogg' } } },
+    ])
+    await until(() => s.channel.inbound().length === 4, 10000)
+    const four = [['101', 'fix this screen'], ['102', 'watch this clip'], ['103', 'play this song'], ['104', 'my note']]
+    expect(s.channel.inbound().map(n => [n.meta.message_id, n.content])).toEqual(four)
+    for (const n of s.channel.inbound()) s.write(...fold(n, Date.now()))
+    expect(s.stop('done')).toEqual([0])
+    expect((await due(s, start)).due.map(d => [d.key.message_id, d.words])).toEqual(four)
+    await s.channel.close()
+  }, 60000)
+
   test('a press and a reaction by another person in their own chat, each folded mid-turn, get no copy', async () => {
     const s = await session({ TELEGRAM_TEST_CHATS: JSON.stringify({ ids: 100 }) })
     const r = await s.channel.request('tools/call', { name: 'reply', arguments: { chat_id: '5', text: 'Merge now?', buttons: [['Yes', 'No']] } })
@@ -319,6 +343,29 @@ describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in
     await due(s, Date.now() - 1000)
     await wait(REFRESH_MS * 8)
     expect([typed(), idled()]).toEqual(before)
+    await s.channel.close()
+  }, 60000)
+
+  // An interrupted turn runs no Stop hook, so the server reads the newest
+  // record before its start. The later turn's record is a failure log
+  // line: a later Stop would replace the clean record that turn needs.
+  test('an interrupted turn is read from the newest record before its start, though a later turn ended in another transcript', async () => {
+    const s = await session()
+    s.write(prompt('p0', Date.now() - 500, '5', 1))
+    expect(s.stop('done')).toEqual([0])
+    await wait(1000)
+    const start = Date.now()
+    deliver(s.dir, [dm(OWNER, 120, 'merge it')])
+    await until(() => s.channel.inbound().length === 1, 6000)
+    s.write(...fold(s.channel.inbound()[0]!, Date.now()))
+    await wait(500)
+    const end = Date.now()
+    // A later turn, after /clear, fails in a new transcript before the call arrives.
+    s.next()
+    s.write(prompt('p1', Date.now(), '5', 2))
+    s.fail()
+    const r = await s.channel.request('tools/call', { name: 'owner_words_due', arguments: { start, end, aborted: true } }, 40_000)
+    expect(JSON.parse(r.result.content[0].text).due.map((d: { words: string }) => d.words)).toEqual(['merge it'])
     await s.channel.close()
   }, 60000)
 })
