@@ -2,7 +2,7 @@
 // the event it ends with and the probe (stall.ts), on clocks the tests give.
 // The running server's part is in stall.integration.test.ts.
 import { afterEach, describe, expect, jest, test } from 'bun:test'
-import { createStall, entryText, eventText, isAnswer, isWrite, PROBE_MS, STALL_EVENT, type Entry, type Settled } from './stall.ts'
+import { createStall, entryText, eventText, isAnswer, isWrite, PROBE_MS, readStallLine, STALL_CLOSED, STALL_EVENT, STALL_NOT_HANDED, STALL_OPENED, stallLine, type Entry, type Settled } from './stall.ts'
 import { inStall, stallVerdict, UNKNOWN_EDIT, UNKNOWN_SEND } from './outcome.ts'
 
 afterEach(() => { jest.useRealTimers() })
@@ -280,5 +280,40 @@ describe('the result of an unknown send inside the record', () => {
     expect(inStall(`${UNKNOWN_EDIT} (Telegram did not answer within 10 s)`, since)).toBe(`${stallVerdict(since, true)} (Telegram did not answer within 10 s)`)
     expect(inStall('not sent (Telegram answered 403: Forbidden)', since)).toBeUndefined()
     expect(inStall('the text was edited, but the buttons could not be set again', since)).toBeUndefined()
+  })
+})
+
+describe('the server log lines', () => {
+  const entry = (words: string): Record<string, unknown> => ({ tool: 'reply', chat: '7002', bot: `@${'peer_one'}`, began: '2026-11-16T15:20:00.000Z', words })
+  test('stallLine and readStallLine round-trip for each kind, an error and words holding "): {" included, and no entry\'s words are read', () => {
+    const odd = 'odd ): { words'
+    const opened = stallLine('opened', { since: '2026-11-16T15:20:00.000Z', by: entry(odd) })
+    expect(opened.startsWith(`${STALL_OPENED}: {`)).toBe(true)
+    expect(readStallLine(opened)).toEqual({ kind: 'opened', since: '2026-11-16T15:20:00.000Z', entries: [{ chat: '7002', bot: `@${'peer_one'}` }] })
+    const obj = { since: '2026-11-16T15:20:00.000Z', until: '2026-11-16T15:30:00.000Z', closed_by: 'setMyCommands', probe: true, entries: [entry(odd), { tool: 'edit_message', chat: '1', message: 5 }] }
+    const closed = stallLine('closed', obj)
+    expect(closed).toBe(`${STALL_CLOSED}: ${JSON.stringify(obj)}`)
+    const read = { since: obj.since, until: obj.until, closed_by: 'setMyCommands', probe: true, entries: [{ chat: '7002', bot: `@${'peer_one'}` }, { chat: '1' }] }
+    expect(readStallLine(closed)).toEqual({ kind: 'closed', ...read })
+    const notHanded = stallLine('not handed', obj, 'pipe gone ): {"since":"x"} {')
+    expect(notHanded).toBe(`${STALL_NOT_HANDED} (pipe gone ): {"since":"x"} {): ${JSON.stringify(obj)}`)
+    expect(readStallLine(notHanded)).toEqual({ kind: 'not handed', ...read })
+    for (const r of [readStallLine(opened), readStallLine(closed), readStallLine(notHanded)]) expect(JSON.stringify(r)).not.toContain('words')
+    expect(readStallLine('stall opened soon')).toBeUndefined()
+    expect(readStallLine('a stall closed: {}')).toBeUndefined()
+  })
+
+  test('the record writes its three lines through stallLine, as before', async () => {
+    const lines: string[] = []
+    let notify: (v: unknown) => void = () => {}
+    const stall = createStall({ notify: () => new Promise(r => { notify = r }), probe: async () => {}, log: l => lines.push(l), probeMs: 10 ** 9 })
+    const e: Entry = { tool: 'reply', chat: '1', began: T, ended: T + 1000, words: 'hi' }
+    stall.unknown(e)
+    stall.settled({ call: 'sendMessage', ms: 10, ok: true }, T + 5000)
+    notify(undefined)
+    await new Promise(r => setTimeout(r, 0))
+    stall.stop()
+    expect(lines.map(l => l.slice(0, l.indexOf(':')))).toEqual([STALL_OPENED, STALL_CLOSED])
+    expect(lines.map(l => readStallLine(l)?.kind)).toEqual(['opened', 'closed'])
   })
 })

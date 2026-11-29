@@ -36,8 +36,9 @@ const SHAPE = /\d{5,}:[A-Za-z0-9_-]{30,}/g
 // One file per process and per kind: its own name, bound and ragged flag. Each
 // record gets the envelope. A failed append is dropped and marks the file
 // ragged, so the next record starts on a new line; the return says whether
-// the record landed.
-function appender(dir: string, name: string, bound: number, version: string) {
+// the record landed. Exported so a reader's tests rotate a file as the server
+// does.
+export function appender(dir: string, name: string, bound: number, version: string) {
   const file = join(dir, name)
   let ragged = false
   return (fields: object): boolean => {

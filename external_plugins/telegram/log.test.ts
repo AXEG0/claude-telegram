@@ -193,3 +193,14 @@ describe('the call record', () => {
     expect(readdirSync(dir)).toEqual([])
   })
 })
+
+describe('the opened chat line', () => {
+  test('openedChatLine and readOpenedChat round-trip, the name lower-cased, and read no other line', async () => {
+    const { openedChatLine, readOpenedChat, OPENED_CHAT } = await import('./log.ts')
+    const line = openedChatLine('7002', 'Peer_One')
+    expect(line).toBe(`${OPENED_CHAT}7002 by @Peer_One`)
+    expect(readOpenedChat(line)).toEqual({ id: '7002', name: `@${'peer_one'}` })
+    expect(readOpenedChat('opened chat 7002 by someone')).toBeUndefined()
+    expect(readOpenedChat(`could not ${line}`)).toBeUndefined()
+  })
+})
