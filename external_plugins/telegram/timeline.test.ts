@@ -122,7 +122,7 @@ describe('the window', () => {
 })
 
 describe("a bot's two names", () => {
-  test('T3: tied by its own message, the opened chat line, a stall line and one message seen under both, by a call or an arrival; a name nothing ties said so; refused, unanswered and group calls tie nothing; the name a stall line gives read in lower case; --chat naming the chat by both in the window line and the calls heading', () => {
+  test('T3: tied by its own message, the opened chat line, a stall opened or closed line and one message seen under both, by a call or an arrival; a name nothing ties said so; refused, unanswered and group calls tie nothing; the name a stall line gives read in lower case; --chat naming the chat by both in the window line and the calls heading', () => {
     const dir = folder()
     const [A, B, C, E, F, G, U] = ['peer_one', 'peer_two', 'peer_three', 'peer_four', 'peer_five', 'peer_six', 'peer_seven'].map(bot)
     // A reaction in private chat 7010 naming message 600, from a sender that
@@ -139,6 +139,9 @@ describe("a bot's two names", () => {
       log(1, D + 3 * M, stallLine('opened', { since: at(D + 3 * M), by: { tool: 'reply', chat: '7004', bot: bot('Peer_Three'), began: at(D + 3 * M), words: 'hi' } })),
       log(1, D + 4 * M, openedChatLine('7008', 'peer_five')),
       log(1, D + 5 * M, openedChatLine('7009', 'peer_five')),
+      // A stall closed line carries every entry, so a reply to a bot that
+      // joined the stall after another reply opened it ties that bot.
+      log(1, D + 19 * M, stallLine('closed', { since: at(D + 3 * M), until: at(D + 19 * M), closed_by: 'sendChatAction', probe: false, entries: [{ tool: 'reply', chat: '1', began: at(D + 3 * M), words: 'hi' }, { tool: 'reply', chat: '7011', bot: bot('Peer_Eight'), began: at(D + 3 * M), words: 'hi' }] })),
     ])
     put(dir, 'calls-1.jsonl', [
       call(1, D + 6 * M, { call: 'sendMessage', chat: A, ok: true, message_id: 60 }),
@@ -159,6 +162,7 @@ describe("a bot's two names", () => {
     expect(out).toContain(`  ${A} is 7002, by its own message, update 1\n`)
     expect(out).toContain(`  ${B} is 7003, by the log's opened chat line at ${at(D + 2 * M)}\n`)
     expect(out).toContain(`  ${C} is 7004, by a stall opened line at ${at(D + 3 * M)}\n`)
+    expect(out).toContain(`  ${bot('peer_eight')} is 7011, by a stall closed line at ${at(D + 19 * M)}\n`)
     expect(out).toContain(`  ${E} is 7005, by message 500, seen under both\n`)
     expect(out).toContain(`  ${F} is tied to 7008 and 7009, so joined to neither\n`)
     expect(out).toContain(`  ${G} is 7010, by message 600, seen under both\n`)
