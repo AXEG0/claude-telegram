@@ -457,6 +457,20 @@ describe.skipIf(process.platform !== 'linux')('an image Telegram will not take a
   const labels = (c: Call) => markupOf(c).inline_keyboard.flat().map((b: any) => b.text)
   const SAVED = /^; the words sent are saved in \/\S+\.jsonl$/
 
+  test('the files description names the photo extensions and Telegram\'s limits, between its sentence on when files go and the state folder\'s rule', async () => {
+    const dir = state()
+    const srv = await server(dir)
+    const { tools } = (await srv.request('tools/list', {})).result
+    const files = tools.find((t: any) => t.name === 'reply').inputSchema.properties.files.description
+    expect(files).toBe(
+      'Absolute file paths to attach, after the text, or alone when the reply leaves out both text and text_files, the buttons then on the last file. ' +
+      'Images (.jpg, .jpeg, .png, .gif, .webp) send as photos (inline preview); one over 10 MB, or one Telegram refuses as a photo, such as one whose width and height pass 10000 in total or whose width and height ratio passes 20, goes as a document in its place, and the answer names it. ' +
+      'Other types go as documents. To a bot, every file goes as a document, before the text. Max 50MB each. ' +
+      `A file in the channel's state directory, ${dir}, outside its inbox is refused, a link into it included.`,
+    )
+    await srv.close()
+  }, 15000)
+
   test('a photo Telegram refuses with a 400 goes once as a document, its content type detection off, the reply goes on, and its answer names it', async () => {
     const dir = state()
     const srv = await server(dir, { rules: [REFUSE_THIN] })
