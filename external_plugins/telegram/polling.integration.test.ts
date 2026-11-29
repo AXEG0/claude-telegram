@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { spawn } from 'child_process'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'fs'
 import { join } from 'path'
-import { asSeconds, calls, children, cleanup, CONFLICT, conflicts, deliver, driveClock, pollGaps, stamp, start, state, until, wait } from './fixtures/harness.ts'
+import { asSeconds, calls, children, cleanup, CONFLICT, conflicts, deliver, driveClock, inTexts, pollGaps, stamp, start, state, until, wait } from './fixtures/harness.ts'
 import fixture from './fixtures/channel-argv.json'
 import { AGENT_TICK_MS, appendAgentEvent, agentEventFile, CHAT_GAP_MS } from './agents.ts'
 import { appendPermit, permitDetail, permitFile, permitText, type PermitEvent } from './permit.ts'
@@ -514,9 +514,10 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await channel.ready()
     await until(() => channel.inbound().some(n => n.content === 'sentinel'), 6000)
     const ts = new Date((now + 5) * 1000).toISOString()
-    const base = { chat_id: '1', edited: 'true', user: 'owner', user_id: '1', ts }
+    // Each holds words, so each tag also names its file (see inbound-text.ts).
+    const base = { chat_id: '1', edited: 'true', user: 'owner', user_id: '1', ts, text_path: inTexts(dir) }
     expect(channel.inbound()).toEqual([
-      { content: 'deploy to staging', meta: { chat_id: '1', message_id: '10', user: 'owner', user_id: '1', ts: new Date(now * 1000).toISOString() } },
+      { content: 'deploy to staging', meta: { chat_id: '1', message_id: '10', user: 'owner', user_id: '1', ts: new Date(now * 1000).toISOString(), text_path: inTexts(dir) } },
       { content: 'deploy to prod', meta: { ...base, message_id: '10' } },
       expect.objectContaining({ content: 'the left one' }),
       { content: 'the right one', meta: { ...base, message_id: '11', attachment_kind: 'photo' } },
@@ -526,6 +527,7 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
       { content: 'yes abcde', meta: { ...base, message_id: '14' } },
       expect.objectContaining({ content: 'sentinel' }),
     ])
+    for (const n of channel.inbound()) expect(readFileSync(n.meta.text_path!, 'utf8')).toBe(n.content)
     expect(channel.notifications.some(n => n.method === 'notifications/claude/channel/permission')).toBe(false)
     expect(calls(dir).some(c => c.method === 'sendMessage')).toBe(false)
     await channel.close()

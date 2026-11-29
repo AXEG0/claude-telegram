@@ -132,6 +132,18 @@ describe('the turn-end hook\'s records', () => {
     expect(readdirSync(join(dir, 'logs'))).toEqual(['text-20261110T000000000Z-8-1.jsonl'])
   })
 
+  test('the hook deletes a week-old text of a message received under inbox/texts and keeps a fresh one, and leaves every other inbox file alone', () => {
+    const dir = scratch()
+    mkdirSync(join(dir, 'inbox', 'texts'), { recursive: true })
+    for (const name of ['1793000000000-7-1.txt', '1793600000000-8-1.txt']) writeFileSync(join(dir, 'inbox', 'texts', name), 'words')
+    for (const name of ['1793000000000-photo.jpg', '1793000000000-voice.oga']) writeFileSync(join(dir, 'inbox', name), 'bytes')
+    const old = (Date.now() - 8 * 24 * 60 * 60 * 1000) / 1000
+    for (const f of [join('texts', '1793000000000-7-1.txt'), '1793000000000-photo.jpg', '1793000000000-voice.oga']) utimesSync(join(dir, 'inbox', f), old, old)
+    expect(runHook({ session_id: 'sess-1', hook_event_name: 'SessionEnd' }, { TELEGRAM_STATE_DIR: dir, CLAUDE_PID: '4242' }).exitCode).toBe(0)
+    expect(readdirSync(join(dir, 'inbox', 'texts'))).toEqual(['1793600000000-8-1.txt'])
+    expect(readdirSync(join(dir, 'inbox')).sort()).toEqual(['1793000000000-photo.jpg', '1793000000000-voice.oga', 'texts'])
+  })
+
   test('the reader returns each record once, in time order across files, skipping a malformed line and a line not yet ended', () => {
     const dir = scratch()
     const [a, b] = failureFiles(dir, [7, 8])

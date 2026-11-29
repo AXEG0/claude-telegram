@@ -33,8 +33,11 @@ export const MAX_CHARS = 50_000
 // for every other message, so a message of another key sends the waiting
 // batch first. ownWords is the owner's own words the message holds, set by
 // the handler that polled it only when it is his own words (see
-// owner-words.ts), never a placeholder; it never reaches Claude either.
-export type Inbound = { content: string; meta: Record<string, string>; done?: DoneSeed[]; join?: string; ownWords?: string }
+// owner-words.ts), never a placeholder; it never reaches Claude either. words
+// is set when the content holds words someone wrote or spoke, never the
+// server's placeholder alone, so its tag also names the file of its content
+// (see inbound-text.ts); it never reaches Claude either.
+export type Inbound = { content: string; meta: Record<string, string>; done?: DoneSeed[]; join?: string; ownWords?: string; words?: boolean }
 
 const REPLY_KEYS = ['reply_to_message_id', 'reply_to_user', 'reply_to_text', 'reply_to_kind', 'reply_quote']
 const ATTACHMENT_KEYS = ['attachment_kind', 'attachment_file_id', 'attachment_size', 'attachment_mime', 'attachment_name']
@@ -45,7 +48,8 @@ const ATTACHMENT_KEYS = ['attachment_kind', 'attachment_file_id', 'attachment_si
 // reply context, and every photo in image_paths, the first also in image_path.
 // Its attachment_* keys are the first file's; with two or more files, every
 // file's id is in attachment_file_ids and every file's name, empty where
-// Telegram gives none, in attachment_names, both in message order.
+// Telegram gives none, in attachment_names, both in message order. It holds
+// words when any of its messages does.
 export function mergeInbound(items: Inbound[]): Inbound {
   if (items.length === 1) return items[0]!
   let content = ''
@@ -70,6 +74,7 @@ export function mergeInbound(items: Inbound[]): Inbound {
   const merged: Inbound = done.length > 0 ? { content, meta, done } : { content, meta }
   const own = joinOwnWords(items)
   if (own !== undefined) merged.ownWords = own
+  if (items.some(item => item.words)) merged.words = true
   if (items[0]!.join !== undefined) merged.join = items[0]!.join
   return merged
 }

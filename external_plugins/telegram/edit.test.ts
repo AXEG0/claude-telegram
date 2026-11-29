@@ -16,6 +16,7 @@ describe('editEvent', () => {
       text: 'deploy to prod',
       item: {
         content: 'deploy to prod',
+        words: true,
         meta: {
           chat_id: '1', message_id: '50', edited: 'true', user: 'owner', user_id: '1',
           ts: new Date(EDITED * 1000).toISOString(),
@@ -52,6 +53,7 @@ describe('editEvent', () => {
     expect(e.text).toBe('## Plan\n\n(file 1: document a.pdf)')
     expect(e.item).toEqual({
       content: '## Plan\n\n(file 1: document a.pdf)',
+      words: true,
       meta: {
         chat_id: '1', message_id: '50', edited: 'true', user: 'owner', user_id: '1', ts: new Date(EDITED * 1000).toISOString(),
         rich: 'true', attachment_kind: 'document', attachment_file_id: 'd', attachment_name: 'a.pdf',
@@ -59,6 +61,16 @@ describe('editEvent', () => {
     })
     // A live location moving is still no event.
     expect(editEvent(edited({ location: { latitude: 41.7, longitude: 44.8, live_period: 900 } }))).toBeUndefined()
+  })
+
+  // A rich edit whose blocks read as nothing is still an edit, its text
+  // empty, but holds no words, so its tag names no file (see inbound-text.ts).
+  test('an edit of a rich message whose blocks list is empty returns its item, its text empty, with no words', () => {
+    const e = editEvent(edited({ rich_message: { blocks: [] } }))!
+    expect(e.text).toBe('')
+    expect(e.item.content).toBe('')
+    expect(e.item.meta).toMatchObject({ message_id: '50', edited: 'true', rich: 'true' })
+    expect('words' in e.item).toBe(false)
   })
 
   test('an edit with no sender is no event', () => {

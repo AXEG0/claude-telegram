@@ -1,7 +1,7 @@
 // The production server in a subprocess, under a process named claude, with
 // only Telegram's HTTP replaced offline by telegram-preload.ts. Shared by the
 // integration tests; these tests never use the owner's bot.
-import { setSystemTime } from 'bun:test'
+import { expect, setSystemTime } from 'bun:test'
 import { callLogDiff } from './call-log.ts'
 import { spawn, type ChildProcess } from 'child_process'
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'fs'
@@ -263,6 +263,12 @@ export function deliver(dir: string, updates: object[]): void {
   writeFileSync(`${file}.tmp`, JSON.stringify(updates.map((u, i) => ({ update_id: i + 1, ...u }))))
   renameSync(`${file}.tmp`, file)
 }
+
+// The path a tag with words names as text_path: a file in the state folder's
+// inbox/texts, named by its time, the server's pid and its number (see
+// inbound-text.ts).
+export const inTexts = (dir: string) =>
+  expect.stringMatching(new RegExp(`^${join(dir, 'inbox', 'texts').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/\\d+-\\d+-\\d+\\.txt$`))
 
 // What a call past its limit on the test's clock shows: each call that reached
 // the fake Telegram in the test's state folder since the call was sent, with

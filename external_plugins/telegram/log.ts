@@ -171,7 +171,7 @@ export function createCopy(tool: string, chat: string, began: Date, files: strin
         return
       }
       ragged = false
-      if (lines++ === 0) pruneCopies(at!.dir, name)
+      if (lines++ === 0) pruneOldest(at!.dir, COPY_NAME, name, COPIES_MAX)
     },
     note() {
       if (failed === undefined) return lines ? `; the words sent are saved in ${path}` : ''
@@ -182,23 +182,33 @@ export function createCopy(tool: string, chat: string, began: Date, files: strin
   }
 }
 
-// Deletes the oldest copies but the one named keep until all of them fit in
-// COPIES_MAX. Several servers share the folder, so a copy gone meanwhile is
-// skipped.
-function pruneCopies(dir: string, keep: string): void {
+// The disk a file takes: the larger of its length and its blocks of 512 bytes,
+// so a short file counts the block it fills, and a file system that reports
+// no blocks for a tiny file, or fewer than its length for a compressed one,
+// still counts its length.
+export const diskOf = (st: { size: number; blocks: number }): number => Math.max(st.size, st.blocks * 512)
+
+// Deletes the oldest files whose names match pattern, but the one named keep,
+// until the rest fit in max, and returns the bytes left. Each file counts its
+// length, or with disk on the disk it takes (diskOf). The saved copies of the
+// words sent count their length against COPIES_MAX; the texts of messages
+// received count their disk (see inbound-text.ts). Several servers share a
+// folder, so a file gone meanwhile is skipped.
+export function pruneOldest(dir: string, pattern: RegExp, keep: string, max: number, disk = false): number {
   let names: string[]
-  try { names = readdirSync(dir).filter(n => COPY_NAME.test(n)) } catch { return }
-  const copies = names.flatMap(n => {
+  try { names = readdirSync(dir).filter(n => pattern.test(n)) } catch { return 0 }
+  const files = names.flatMap(n => {
     try {
       const st = statSync(join(dir, n))
-      return [{ n, size: st.size, mtime: st.mtimeMs }]
+      return [{ n, size: disk ? diskOf(st) : st.size, mtime: st.mtimeMs }]
     } catch { return [] }
   })
-  let total = copies.reduce((sum, c) => sum + c.size, 0)
-  const oldest = copies.filter(c => c.n !== keep).sort((a, b) => a.mtime - b.mtime || (a.n < b.n ? -1 : 1))
-  for (const c of oldest) {
-    if (total <= COPIES_MAX) break
-    try { rmSync(join(dir, c.n), { force: true }) } catch {}
-    total -= c.size
+  let total = files.reduce((sum, f) => sum + f.size, 0)
+  const oldest = files.filter(f => f.n !== keep).sort((a, b) => a.mtime - b.mtime || (a.n < b.n ? -1 : 1))
+  for (const f of oldest) {
+    if (total <= max) break
+    try { rmSync(join(dir, f.n), { force: true }) } catch {}
+    total -= f.size
   }
+  return total
 }

@@ -20,7 +20,9 @@ const CAPTIONED = ['photo', 'video', 'animation', 'document', 'audio', 'voice', 
 
 // The edit as Claude receives it, and the text compared with what Claude last
 // got for the message; undefined for an edit that carries no text, caption or
-// rich content, or no sender.
+// rich content, or no sender. Its item holds words when its text is not blank,
+// as a message's does (see inbound-text.ts): a rich edit whose blocks read as
+// nothing carries an empty text.
 export function editEvent(msg: Message, botUsername?: string): { text: string; item: Inbound } | undefined {
   const rich = msg.text === undefined && msg.caption === undefined ? richOf(msg) : undefined
   const text = msg.text ?? msg.caption ?? rich?.markdown
@@ -30,6 +32,7 @@ export function editEvent(msg: Message, botUsername?: string): { text: string; i
     text,
     item: {
       content: text,
+      ...(text.trim() ? { words: true } : {}),
       meta: {
         chat_id: String(msg.chat.id),
         message_id: String(msg.message_id),
