@@ -781,6 +781,41 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await channel.close()
   }, 15000)
 
+  test('with rich messages on, a reply quoting a sentence of a rich reply past its 300th character, then one quoting across two of its paragraphs, reaches Claude with the words highlighted', async () => {
+    const dir = state()
+    const first = Array.from({ length: 8 }, (_, i) => `Step ${i + 1} of the release ran and passed its checks.`).join(' ')
+    const second = 'The cache was cleared before the last step. The sentence to quote sits here, past the cut.'
+    expect(first.length).toBeGreaterThan(300)
+    const { channel, id } = await botSent(dir, `${first}\n\n${second}`, { TELEGRAM_RICH_MESSAGES: 'true' })
+    expect(calls(dir).some(c => c.method === 'sendRichMessage')).toBe(true)
+    // The rich reply as Telegram sends it back inside a reply to it: blocks,
+    // no plain text. A quote a person chose from it has an empty text and
+    // one element of rich_texts per quoted paragraph.
+    const replied = {
+      message_id: id, date: REACTED_AT, chat: DM, from: { id: 123, is_bot: true, first_name: 'Test', username: 'test_bot' },
+      rich_message: { blocks: [{ type: 'paragraph', text: first }, { type: 'paragraph', text: second }] },
+    }
+    const quoting = (update_id: number, text: string, rich_texts: unknown[]) => ({
+      update_id, message: { message_id: 20 + update_id, date: REACTED_AT, from: OWNER, chat: DM, text, reply_to_message: replied, quote: { text: '', rich_texts, position: first.length + 45, is_manual: true } },
+    })
+    writeFileSync(join(dir, 'inbound.json'), JSON.stringify([quoting(1, 'what does this mean?', [' The sentence to quote sits here, past the cut.'])]))
+    await until(() => channel.inbound().length === 1, 6000)
+    writeFileSync(join(dir, 'inbound.json'), JSON.stringify([quoting(2, 'and this part?', ['and passed its checks.', 'The cache was cleared'])]))
+    await until(() => channel.inbound().length === 2, 6000)
+    await wait(500)
+    const got = channel.inbound()
+    expect(got.map(n => [n.content, n.meta.reply_to_message_id, n.meta.reply_to_user, n.meta.reply_quote])).toEqual([
+      ['what does this mean?', String(id), 'this bot', 'The sentence to quote sits here, past the cut.'],
+      ['and this part?', String(id), 'this bot', 'and passed its checks. The cache was cleared'],
+    ])
+    for (const n of got) {
+      expect([...n.meta.reply_to_text!]).toHaveLength(300)
+      expect(n.meta.reply_to_text!.endsWith('…')).toBe(true)
+      expect(n.meta.reply_to_text).not.toContain('The sentence to quote')
+    }
+    await channel.close()
+  }, 15000)
+
   test('a reaction on a file the bot sent names the file', async () => {
     const dir = state()
     mkdirSync(join(dir, 'inbox'))

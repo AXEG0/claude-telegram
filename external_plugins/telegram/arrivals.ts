@@ -5,22 +5,35 @@
 // - A start line holds the raw update, written for every admitted message
 //   before its handler returns, so before the next poll confirms the update to
 //   Telegram.
+// - A result line holds what a message's file work made, written as the work
+//   ends and before the message goes on: a recording's transcript, the model
+//   that made it and its saved file, a photo's saved file, or the reason the
+//   work failed. A text, a document and anything else with no file work gets
+//   none.
 // - A done line holds the step times and the outcome or the reason, written
 //   once the message has reached Claude: the notification's promise resolved,
 //   so the pipe to Claude Code took the write.
 // - A replayed line closes an entry the replay handed in when its handler
 //   wrote nothing of its own, such as a sender no longer admitted.
 //
-// An entry whose newest line in the file is a start line is unfinished, and
-// the next polling server replays it. Telegram keeps an update 24 hours, so an
-// older entry is closed, not replayed, and only younger ids are skipped when a
-// poll brings them again.
+// A done or replayed line finishes an entry. Any other entry with a start line
+// in the file is unfinished, whatever result lines it holds, and the next
+// polling server replays it, with its newest result line beside it, so a
+// transcript or a saved photo made before a crash or a restart is handed in
+// without being made again. An entry with no start line in the file, as a
+// result line whose start line a failed append cut short leaves, is never
+// replayed. A start line after a done or replayed line of its update opens a
+// new entry, since Telegram can give a new update an old id. Telegram keeps an
+// update 24 hours, so an older entry is closed, not replayed, and only younger
+// ids are skipped when a poll brings them again.
 //
 // Each append is synchronous, so an exit never drops one in flight, and starts
 // on a fresh line, so a line cut short never swallows the next. Once an append
 // leaves the file over the bound, the file is copied to arrivals.jsonl.1 and
 // replaced, through a temp file and a rename, by each unfinished entry's newest
-// start line, so it holds every unfinished start line at every moment. Every
+// start line and newest result line, in the file's order, so it holds every
+// unfinished start line at every moment; a finished entry's lines, its result
+// line included, stay in the copy alone. Every
 // read and write catches its own failure: it goes to stderr, and the message
 // carries on to Claude as if the record were not there.
 
@@ -64,6 +77,27 @@ export type DoneSeed = {
   reason?: string
 }
 
+// What a message's file work made, for its result line.
+export type ResultSeed = {
+  update_id: number
+  // transcribed, untranscribed, photo saved or photo missing, as the done line
+  // will say.
+  outcome: string
+  // A recording's transcript, exactly as the event carries it after
+  // "[transcript] ".
+  text?: string
+  // The saved recording or photo in the inbox.
+  path?: string
+  // The model that made the transcript, as the event names it.
+  transcribed_by?: string
+  // Why the work failed, whole.
+  reason?: string
+}
+export type ResultLine = ResultSeed & { line: 'result'; at: number }
+// An unfinished entry the replay hands in: its newest start line, with its
+// newest result line beside it when it has one.
+export type ReplayEntry = StartLine & { result?: ResultLine }
+
 export type ArrivalsIo = {
   append: (file: string, data: string) => void
   read: (file: string) => string
@@ -82,7 +116,10 @@ const realIo: ArrivalsIo = {
   size: file => statSync(file).size,
 }
 
-type Line = { line: 'start' | 'done' | 'replayed'; update_id: number; sent?: number; text: string; start?: StartLine }
+type Line = { line: 'start' | 'result' | 'done' | 'replayed'; update_id: number; sent?: number; text: string; start?: StartLine; result?: ResultLine }
+// The newest message under one update id, its lines read together: its newest
+// start and result lines, and whether a done or replayed line finished it.
+type Entry = { start?: Line; result?: Line; finished: boolean }
 
 const missing = (err: unknown) => (err as NodeJS.ErrnoException)?.code === 'ENOENT'
 
@@ -102,8 +139,8 @@ export function createArrivals(file: string, opts: {
   let ragged = false
   // The size the file must reach before the next compaction: another bound past
   // its size after the last one, whether that one failed or held only
-  // unfinished start lines over the bound, so no append compacts again and
-  // overwrites arrivals.jsonl.1 at once.
+  // unfinished entries' start and result lines over the bound, so no append
+  // compacts again and overwrites arrivals.jsonl.1 at once.
   let retryAt = 0
   // Append calls for each update the replay is handing in, failed ones
   // included, counted in memory: a compaction can replace the file meanwhile.
@@ -117,28 +154,48 @@ export function createArrivals(file: string, opts: {
       try { rec = JSON.parse(raw) } catch {}
       const kind = rec?.line
       const ok = rec && typeof rec === 'object' && typeof rec.update_id === 'number'
-        && (kind === 'done' || kind === 'replayed' || (kind === 'start' && typeof rec.sent === 'number'))
+        && (kind === 'done' || kind === 'replayed' || kind === 'result' || (kind === 'start' && typeof rec.sent === 'number'))
       if (!ok) {
         log(`${name} line ${i + 1} does not parse; skipped`)
         return
       }
-      out.push({ line: kind as Line['line'], update_id: rec!.update_id as number, sent: rec!.sent as number | undefined, text: raw, start: kind === 'start' ? rec as StartLine : undefined })
+      out.push({
+        line: kind as Line['line'], update_id: rec!.update_id as number, sent: rec!.sent as number | undefined, text: raw,
+        start: kind === 'start' ? rec as StartLine : undefined,
+        result: kind === 'result' ? rec as ResultLine : undefined,
+      })
     })
     return out
   }
 
-  // Each update's newest line, in the order the updates first appear.
-  function newest(lines: Line[]): Map<number, Line> {
-    const out = new Map<number, Line>()
-    for (const l of lines) out.set(l.update_id, l)
+  // Each update id's newest entry, in the order the ids first appear. A start
+  // line after a done or replayed line of its id opens a new entry, which holds
+  // no line from before it: Telegram can give a new update an old id.
+  function byUpdate(lines: Line[]): Map<number, Entry> {
+    const out = new Map<number, Entry>()
+    for (const l of lines) {
+      let e = out.get(l.update_id)
+      if (!e || (l.line === 'start' && e.finished)) out.set(l.update_id, e = { finished: false })
+      if (l.line === 'start') e.start = l
+      else if (l.line === 'result') e.result = l
+      else e.finished = true
+    }
     return out
   }
+  // An entry the replay hands in: no done or replayed line, and a start line.
+  const unfinished = (e: Entry) => !e.finished && e.start !== undefined
 
   function compact(size: number): void {
     try {
       const lines = parse(io.read(file), 'arrivals.jsonl')
       io.copy(file, old)
-      const kept = [...newest(lines).values()].filter(l => l.line === 'start')
+      const keep = new Set<Line>()
+      for (const e of byUpdate(lines).values()) {
+        if (!unfinished(e)) continue
+        keep.add(e.start!)
+        if (e.result) keep.add(e.result)
+      }
+      const kept = lines.filter(l => keep.has(l))
       const tmp = `${file}.${process.pid}.tmp`
       const data = kept.map(l => `${l.text}\n`).join('')
       io.write(tmp, data)
@@ -172,10 +229,11 @@ export function createArrivals(file: string, opts: {
   }
 
   return {
-    // The entries to replay, from the file alone: every update whose newest
-    // line there is a start line. The ids to skip, from the file and from
-    // arrivals.jsonl.1 alike: every update whose message is under 24 h old.
-    open(): { replay: StartLine[]; skip: Set<number> } {
+    // The entries to replay, from the file alone: every update id whose newest
+    // entry there has a start line and no done or replayed line, each with its
+    // newest result line when it has one. The ids to skip, from the file and
+    // from arrivals.jsonl.1 alike: every update whose message is under 24 h old.
+    open(): { replay: ReplayEntry[]; skip: Set<number> } {
       let lines: Line[] = []
       try {
         const text = io.read(file)
@@ -192,9 +250,9 @@ export function createArrivals(file: string, opts: {
         if (!missing(err)) log(`arrivals.jsonl.1 not read: ${err}`)
       }
       const t = now()
-      const replay = [...newest(lines).values()]
-        .filter(l => l.line === 'start')
-        .map(l => l.start!)
+      const replay = [...byUpdate(lines).values()]
+        .filter(unfinished)
+        .map((e): ReplayEntry => ({ ...e.start!.start!, ...(e.result ? { result: e.result.result! } : {}) }))
         .sort((a, b) => a.update_id - b.update_id)
       const skip = new Set<number>()
       for (const l of [...older, ...lines]) if (l.line === 'start' && t - l.sent! < KEPT_MS) skip.add(l.update_id)
@@ -203,6 +261,18 @@ export function createArrivals(file: string, opts: {
 
     start(update: { update_id: number }, sent: number, arrived: number): void {
       append({ line: 'start', update_id: update.update_id, sent, arrived, at: now(), update })
+    },
+
+    // What a message's file work made, as the work ends.
+    result(seed: ResultSeed): void {
+      const { update_id, outcome, text, path, transcribed_by, reason } = seed
+      append({
+        line: 'result', update_id, at: now(), outcome,
+        ...(text !== undefined ? { text } : {}),
+        ...(path !== undefined ? { path } : {}),
+        ...(transcribed_by !== undefined ? { transcribed_by } : {}),
+        ...(reason !== undefined ? { reason } : {}),
+      })
     },
 
     done(seed: DoneSeed): void {
@@ -227,7 +297,7 @@ export function createArrivals(file: string, opts: {
     // old gets a done line and is not delivered; a handler that throws gets a
     // done line with the reason; one that wrote no line of its own for the
     // update gets a replayed line after it returns.
-    async replay(entries: StartLine[], handle: (update: unknown, entry: StartLine) => Promise<unknown>): Promise<void> {
+    async replay(entries: ReplayEntry[], handle: (update: unknown, entry: ReplayEntry) => Promise<unknown>): Promise<void> {
       for (const entry of entries) {
         const id = entry.update_id
         if (now() - entry.sent >= KEPT_MS) {
