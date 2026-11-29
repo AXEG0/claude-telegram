@@ -955,6 +955,15 @@ describe('a reply to a bot, with files or none', () => {
     expect(whole(second).map(p => p.length)).toEqual([3000, 4000, 4001])
   })
 
+  test('cuts a long piece wherever one needs as few short pieces as a short piece would, and a short piece only where no long one does', () => {
+    // At sizes 6 and 4, two cuttings carry this text whole with one short
+    // piece each: a long piece then a short one, or a short piece then a long
+    // one. The first cut takes the long piece.
+    const got = botTextPieces('x\nxxx\nxx  x', 6, 4)
+    expect(got).toEqual(['x\nxx', 'x', 'xx  x'])
+    expect(receivedAt(4, got)).toBe('x\nxxx\nxx  x')
+  })
+
   test('cuts a flag or a ZWJ sequence between its code points, which the receiver glues back whole', () => {
     const flag = whole(x(4094) + '\u{1F1E9}\u{1F1EA}' + 'y'.repeat(100))
     expect(flag.map(p => p.length)).toEqual([4096, 102])
