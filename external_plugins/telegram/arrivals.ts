@@ -1,13 +1,16 @@
-// The record of arrivals, arrivals.jsonl in the state folder: every message
-// that has not yet reached Claude, kept across restarts, and each delivered
-// message's step times and outcome, readable afterwards.
+// The record of arrivals, arrivals.jsonl in the state folder: every message,
+// edit, reaction, button press and permission answer that has not yet reached
+// Claude, kept across restarts, and each delivered one's step times and
+// outcome, readable afterwards.
 //
-// - A start line holds the raw update, written for every admitted message
-//   before its handler returns, so before the next poll confirms the update to
-//   Telegram.
+// - A start line holds the raw update, written for every admitted message,
+//   edit, reaction, press and permission answer before its handler returns, so
+//   before the next poll confirms the update to Telegram.
 // - A done line holds the step times and the outcome or the reason, written
-//   once the message has reached Claude: the notification's promise resolved,
-//   so the pipe to Claude Code took the write.
+//   once the event has reached Claude: the notification's promise resolved,
+//   so the pipe to Claude Code took the write. A done line written by close(),
+//   the replay's own or a handler's, holds only its outcome, not replayed or
+//   not delivered, and the reason: nothing was handed on.
 // - A replayed line closes an entry the replay handed in when its handler
 //   wrote nothing of its own, such as a sender no longer admitted.
 //
@@ -21,7 +24,7 @@
 // leaves the file over the bound, the file is copied to arrivals.jsonl.1 and
 // replaced, through a temp file and a rename, by each unfinished entry's newest
 // start line, so it holds every unfinished start line at every moment. Every
-// read and write catches its own failure: it goes to stderr, and the message
+// read and write catches its own failure: it goes to stderr, and the event
 // carries on to Claude as if the record were not there.
 
 import { appendFileSync, copyFileSync, readFileSync, renameSync, statSync, writeFileSync } from 'fs'
@@ -32,11 +35,15 @@ export const ARRIVALS_BOUND = 1024 * 1024
 // hours" (Bot API, Getting updates).
 export const KEPT_MS = 24 * 60 * 60 * 1000
 export const TOO_OLD = 'older than 24 h, the time Telegram keeps an update'
+// Why a permission answer the record holds unfinished is never sent again.
+export const PERMISSION_NOT_REPLAYED = 'a permission verdict answers only the prompt open when it was given'
 
 export type StartLine = {
   line: 'start'
   update_id: number
-  // The message's own date, or an edit's edit_date, in epoch ms.
+  // Telegram's time for the event, or for a button press or a tapped
+  // permission answer, which carry none, the time the server first got it, in
+  // epoch ms: a message's own date, an edit's edit_date, a reaction's date.
   sent: number
   // When the server got the update, in epoch ms.
   arrived: number
@@ -171,6 +178,10 @@ export function createArrivals(file: string, opts: {
     if (size > bound && size >= retryAt) compact(size)
   }
 
+  function close(update_id: number, outcome: 'not replayed' | 'not delivered', reason: string): void {
+    append({ line: 'done', update_id, at: now(), outcome, reason })
+  }
+
   return {
     // The entries to replay, from the file alone: every update whose newest
     // line there is a start line. The ids to skip, from the file and from
@@ -223,6 +234,12 @@ export function createArrivals(file: string, opts: {
       })
     },
 
+    // A done line that says nothing was handed on, with only its outcome (not
+    // replayed or not delivered) and the reason: the replay's own, and a
+    // handler's that closes its own start line, such as a press whose take
+    // was not written or a replayed permission answer. It takes no seed.
+    close,
+
     // Hands each entry to the handler in update_id order. An entry over 24 h
     // old gets a done line and is not delivered; a handler that throws gets a
     // done line with the reason; one that wrote no line of its own for the
@@ -231,7 +248,7 @@ export function createArrivals(file: string, opts: {
       for (const entry of entries) {
         const id = entry.update_id
         if (now() - entry.sent >= KEPT_MS) {
-          append({ line: 'done', update_id: id, at: now(), outcome: 'not replayed', reason: TOO_OLD })
+          close(id, 'not replayed', TOO_OLD)
           continue
         }
         counting.set(id, 0)
@@ -239,7 +256,7 @@ export function createArrivals(file: string, opts: {
           await handle(entry.update, entry)
         } catch (err) {
           counting.delete(id)
-          append({ line: 'done', update_id: id, at: now(), outcome: 'not delivered', reason: `replay failed: ${err}` })
+          close(id, 'not delivered', `replay failed: ${err}`)
           continue
         }
         const wrote = counting.get(id)!

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { ARRIVALS_BOUND, createArrivals, KEPT_MS, type ArrivalsIo, type DoneSeed } from './arrivals.ts'
+import { ARRIVALS_BOUND, createArrivals, KEPT_MS, PERMISSION_NOT_REPLAYED, TOO_OLD, type ArrivalsIo, type DoneSeed } from './arrivals.ts'
 
 const T = 1_800_000_000_000
 // Each test's folders go when it ends.
@@ -201,5 +201,53 @@ describe('the record of arrivals', () => {
     expect(handed).toEqual([2])
     expect(lines(path).find(l => l.line === 'done' && l.update_id === 1)?.outcome).toBe('not replayed')
     expect([...skip]).toEqual([2])
+  })
+
+  test('R7 a start line whose sent is an arrival time, as a press\'s, is replayed and skipped under 24 h from that time, and closed not replayed once 24 h have passed from it, never from a later replay\'s start line', async () => {
+    const path = file()
+    let t = T
+    const rec = createArrivals(path, { now: () => t, log: () => {} })
+    // A press carries no date of its own; the message inside it is the card's.
+    const press = { update_id: 1, callback_query: { id: 'cb1', data: 'btn:1:0', message: { message_id: 9, date: 0 } } }
+    const first = T - 23 * 60 * 60 * 1000
+    rec.start(press, first, first)
+    const opened = rec.open()
+    expect(opened.replay.map(e => e.update_id)).toEqual([1])
+    expect([...opened.skip]).toEqual([1])
+    // The replayed handler writes a fresh start line keeping the stored sent.
+    await rec.replay(opened.replay, async (u, entry) => { rec.start(u as { update_id: number }, entry.sent, t) })
+    expect(lines(path).filter(l => l.line === 'start').map(l => [l.sent, l.arrived])).toEqual([[first, first], [first, T]])
+    // An hour past 24 h from its first arrival, under 24 h from the replay.
+    t = first + KEPT_MS + 60 * 60 * 1000
+    const later = rec.open()
+    expect([...later.skip]).toEqual([])
+    const handed: number[] = []
+    await rec.replay(later.replay, async u => { handed.push((u as { update_id: number }).update_id) })
+    expect(handed).toEqual([])
+    expect(lines(path).at(-1)).toEqual({ line: 'done', update_id: 1, at: t, outcome: 'not replayed', reason: TOO_OLD })
+  })
+
+  test('R8 close writes a done line with only its outcome and reason, which finishes its entry for open() and compact(), and a replayed handler that writes it gets no replayed line', async () => {
+    const path = file()
+    const rec = createArrivals(path, { now: () => T, log: () => {}, bound: 10_000 })
+    start(rec, 1)
+    start(rec, 2)
+    start(rec, 3)
+    rec.close(1, 'not delivered', 'the take was not written')
+    expect(lines(path).at(-1)).toEqual({ line: 'done', update_id: 1, at: T, outcome: 'not delivered', reason: 'the take was not written' })
+    const { replay } = rec.open()
+    expect(replay.map(e => e.update_id)).toEqual([2, 3])
+    // The handler of 2 closes its own entry, as a replayed permission answer does.
+    await rec.replay(replay, async u => {
+      if ((u as { update_id: number }).update_id === 2) rec.close(2, 'not replayed', PERMISSION_NOT_REPLAYED)
+    })
+    expect(kinds(path)).toEqual(['start:1', 'start:2', 'start:3', 'done:1', 'done:2', 'replayed:3'])
+    expect(rec.open().replay).toEqual([])
+    // The append that crosses the bound compacts the file, keeping no entry
+    // close finished.
+    start(rec, 4)
+    start(rec, 5, 20_000)
+    expect(kinds(`${path}.1`).slice(0, 6)).toEqual(['start:1', 'start:2', 'start:3', 'done:1', 'done:2', 'replayed:3'])
+    expect(kinds(path)).toEqual(['start:4', 'start:5'])
   })
 })

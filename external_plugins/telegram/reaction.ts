@@ -1,5 +1,6 @@
 // A reaction the sender adds to a message the bot sent reaches Claude at once,
-// as its own event: the emoji, the reacted message's id and, when the server
+// or, when the server is shutting down, through the next server, as its own
+// event: the emoji, the reacted message's id and, when the server
 // remembers it, that message's opening words. It is the sender's reaction,
 // never text they typed.
 //

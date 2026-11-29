@@ -798,6 +798,48 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await channel.close()
   }, 15000)
 
+  // The record of arrivals (arrivals.ts), each line parsed.
+  const arrivalLines = (dir: string): any[] => existsSync(join(dir, 'arrivals.jsonl'))
+    ? readFileSync(join(dir, 'arrivals.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
+    : []
+
+  test('a reaction writes its start line, holding the raw update and the reaction’s own date, before the poll that confirms it, and a done line of kind reaction naming the reacted message once its event is written', async () => {
+    const dir = state()
+    const { channel, id } = await botSent(dir, 'Merge now?')
+    const reaction = react(OWNER, DM, id, [], ['👍'])
+    writeFileSync(join(dir, 'inbound.json'), updates(reaction))
+    await settled(channel)
+    await until(() => arrivalLines(dir).length === 2)
+    await until(() => calls(dir).some(c => c.method === 'getUpdates' && (c.payload.offset ?? 0) > 1))
+    const [start, done] = arrivalLines(dir)
+    expect(start).toMatchObject({ line: 'start', update_id: 1, sent: REACTED_AT * 1000, update: { update_id: 1, ...reaction } })
+    const confirming = calls(dir).find(c => c.method === 'getUpdates' && (c.payload.offset ?? 0) > 1)!
+    expect(start.at).toBeLessThanOrEqual(confirming.at)
+    expect(done).toMatchObject({ line: 'done', update_id: 1, chat_id: '1', message_id: String(id), kind: 'reaction', outcome: 'delivered' })
+    await channel.close()
+  }, 15000)
+
+  test('a reaction taken away, a custom-emoji one, one on the sender’s own message, one in a group and one from a stranger write no line', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: { '-100': { requireMention: false, allowFrom: [] } } })
+    const { channel, id } = await botSent(dir, 'Merge now?')
+    writeFileSync(join(dir, 'inbound.json'), updates(
+      dm(OWNER, 10, 'ship it'),
+      react(OWNER, DM, id, ['👍'], []),
+      react(OWNER, DM, id, [], [{ type: 'custom_emoji', custom_emoji_id: 'custom-1' }]),
+      react(OWNER, DM, 10, [], ['👍']),
+      react(OWNER, { id: -100, type: 'supergroup', title: 'g' }, 5, [], ['👍']),
+      react({ id: 2, is_bot: false, first_name: 'Stranger' }, { id: 2, type: 'private' }, id, [], ['👍']),
+      react(OWNER, DM, id, [], ['🔥']),
+    ))
+    await until(() => channel.inbound().length === 2, 6000)
+    await until(() => arrivalLines(dir).length === 4)
+    await wait(500)
+    expect(channel.inbound().map(n => n.meta.reaction ?? n.content)).toEqual(['ship it', '🔥'])
+    // Only the text and the last reaction have lines.
+    expect(arrivalLines(dir).map(l => `${l.line}:${l.update_id}`).sort()).toEqual(['done:1', 'done:7', 'start:1', 'start:7'])
+    await channel.close()
+  }, 15000)
+
   test.each([
     ['claude', '-p', 'hello'],
     ['claude', 'mcp', 'list'],

@@ -3,12 +3,13 @@
 // in the running server. Only Telegram's HTTP, its file host and the
 // transcription endpoint are fake (fixtures/telegram-preload.ts).
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import fixture from './fixtures/channel-argv.json'
 import { calls, cleanup, CONFLICT, deliver, driveClock, EXIT_MS, start, state, STEP_MS, until, wait, type Server } from './fixtures/harness.ts'
 import { TEXT_GAP_MS } from './batch.ts'
-import { buttonData, lock } from './buttons.ts'
+import { buttonData, CLOSED, lock, PRESS_AGAIN } from './buttons.ts'
+import { PERMISSION_NOT_REPLAYED } from './arrivals.ts'
 import { row, session } from './fixtures/session.ts'
 import { metaText } from './reply.ts'
 
@@ -583,4 +584,325 @@ describe.skipIf(process.platform !== 'linux')('delivery and order across a crash
     expect(contents(next)).toEqual(['only this'])
     await next.close()
   }, 20000)
+})
+
+// A card the bot sent, message 77 with Yes and No under keyboard 40, and the
+// owner's press on it as Telegram returns it.
+const CARD_KEYBOARD = 40
+const CARD_MARKUP = { inline_keyboard: [[{ text: 'Yes', callback_data: buttonData(CARD_KEYBOARD, 0) }, { text: 'No', callback_data: buttonData(CARD_KEYBOARD, 1) }]] }
+const cardPress = (update_id: number, label: 'Yes' | 'No' = 'Yes'): Update => ({ update_id, callback_query: {
+  id: `cb${update_id}`, chat_instance: 'c', data: buttonData(CARD_KEYBOARD, label === 'Yes' ? 0 : 1), from: OWNER,
+  message: { message_id: 77, date: seconds() - 600, chat: dmOf(OWNER), text: 'Merge now?', reply_markup: CARD_MARKUP },
+} })
+// The record of buttons, holding the card's entry with entry's fields, or none.
+const cardEntry = (dir: string, entry: object | undefined) =>
+  writeFileSync(join(dir, 'buttons.json'), JSON.stringify({ next: 50, entries: entry ? [{ chat: '1', message: 77, keyboard: CARD_KEYBOARD, ...entry }] : [] }))
+const buttonsRecord = (dir: string) => JSON.parse(readFileSync(join(dir, 'buttons.json'), 'utf8'))
+// Each answer to a press, its notice or null for none, refused ones included.
+const answersTo = (dir: string, id: string) =>
+  calls(dir).filter(c => c.method === 'answerCallbackQuery' && c.payload.callback_query_id === id).map(c => c.payload.text ?? null)
+const cardSwaps = (dir: string) => calls(dir).filter(c => c.method === 'editMessageReplyMarkup' && c.payload.message_id === 77).map(c => c.payload.reply_markup)
+const chosen = (label: string) => ({ inline_keyboard: [[{ text: label, disabled: {} }]] })
+const pressEvents = (s: Server) => s.inbound().filter(n => n.meta.button !== undefined)
+const startLines = (dir: string, id: number) => record(dir).filter(l => l.line === 'start' && l.update_id === id)
+const NOT_WRITTEN = /^its take in buttons\.json was not written: /
+const verdicts = (s: Server) => s.notifications.filter(n => n.method === 'notifications/claude/channel/permission')
+
+describe.skipIf(process.platform !== 'linux')('reactions, presses and permission answers in the record of arrivals', () => {
+  test('I23 a reaction the record holds unfinished, which the first poll brings again, reaches Claude once, by its number alone', async () => {
+    const dir = state()
+    const r = reaction(5, OWNER, 77, '👍')
+    writeRecord(dir, [startLine(r)])
+    deliver(dir, [r])
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => channel.inbound().length > 0, 6000)
+    await until(() => !existsSync(join(dir, 'inbound.json')), 4000)
+    await wait(1000)
+    expect(contents(channel)).toEqual(['👍 on message 77'])
+    expect(doneLine(dir, 5)).toMatchObject({ chat_id: '1', message_id: '77', kind: 'reaction', outcome: 'delivered' })
+    await channel.close()
+  }, 20000)
+
+  test('I24 a reaction from a sender since taken off the allowlist gets a replayed line and reaches nothing', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'] })
+    writeRecord(dir, [startLine(reaction(5, OTHER, 77, '👍'))])
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => record(dir).some(l => l.line === 'replayed' && l.update_id === 5), 6000)
+    await wait(1000)
+    expect(channel.inbound()).toEqual([])
+    expect(record(dir).map(l => l.line)).toEqual(['start', 'replayed'])
+    await channel.close()
+  }, 20000)
+
+  test('I25 a reaction handled once a clean close began reaches the next session once, not the stopping one', async () => {
+    const dir = state()
+    const channel = server(dir)
+    await channel.ready()
+    const first = channel.serverPid()
+    const release = await holdLoop(dir)
+    const round = [heldPress(1), reaction(2, OWNER, 77, '👍')]
+    deliver(dir, round)
+    await until(() => !existsSync(join(dir, 'inbound.json')), 4000)
+    await wait(1000)
+    // The loop waits on the press: the reaction behind it is not handled yet.
+    expect(startedLine(dir, 2)).toBe(false)
+    channel.child.stdin.end()
+    await until(() => channel.stderr().includes('shutting down'), 4000)
+    release()
+    await until(() => channel.exited(), EXIT_MS)
+    expect(channel.inbound()).toEqual([])
+    expect(unfinished(dir)).toEqual([2])
+    // Telegram still holds every update at or above the stopping server's
+    // last polled offset.
+    const offset = Math.max(...calls(dir).filter(c => c.method === 'getUpdates' && c.pid === first).map(c => c.payload.offset ?? 0))
+    expect(offset).toBeLessThanOrEqual(2)
+    deliver(dir, round.filter(u => u.update_id >= offset))
+    const next = server(dir)
+    await next.ready()
+    await until(() => next.inbound().length > 0, 6000)
+    await until(() => !existsSync(join(dir, 'inbound.json')), 4000)
+    await wait(1500)
+    expect(contents(next)).toEqual(['👍 on message 77'])
+    await next.close()
+  }, 30000)
+
+  test('I26 a press the record holds unfinished reaches Claude once with its label, message id, opening words and first arrival time, its entry still taken, already swapped and gone, or its answer refused as too old, and is never answered closed; the first poll\'s repeat of it gets no answer, no edit and no event', async () => {
+    const tooOld = { method: 'answerCallbackQuery', error: { error_code: 400, description: 'Bad Request: query is too old and response timeout expired or query ID is invalid' } }
+    const cases: [object | undefined, object[]][] = [[{ taken: 'Yes' }, []], [undefined, []], [{ taken: 'Yes' }, [tooOld]]]
+    for (const [entry, rules] of cases) {
+      const dir = state()
+      cardEntry(dir, entry)
+      const first = Date.now() - 60_000
+      const p = cardPress(5)
+      writeRecord(dir, [startLine(p, first, first)])
+      deliver(dir, [p])
+      const channel = server(dir, rules)
+      await channel.ready()
+      await until(() => pressEvents(channel).length > 0, 6000)
+      await until(() => !existsSync(join(dir, 'inbound.json')), 4000)
+      await wait(1000)
+      expect(pressEvents(channel)).toEqual([{
+        content: 'Pressed "Yes" on message 77: "Merge now?"',
+        meta: { chat_id: '1', message_id: '77', button: 'Yes', user: 'owner', user_id: '1', ts: new Date(first).toISOString() },
+      }])
+      // One answer, the replay's, and never the closed notice.
+      expect(answersTo(dir, 'cb5')).toEqual([null])
+      // A taken entry gets its one swap; a gone one none.
+      expect(cardSwaps(dir)).toEqual(entry ? [chosen('Yes')] : [])
+      expect(startLines(dir, 5).map(l => l.sent)).toEqual([first, first])
+      expect(doneLine(dir, 5)).toMatchObject({ message_id: '77', kind: 'press', outcome: 'delivered' })
+      await channel.close()
+    }
+  }, 45000)
+
+  test('I27 a press the record holds unfinished whose take never landed takes its keyboard to its label before the first poll, so a second press on it waiting for that poll gets the closed notice and exactly one press reaches Claude', async () => {
+    const dir = state()
+    cardEntry(dir, {})
+    const first = Date.now() - 60_000
+    writeRecord(dir, [startLine(cardPress(5), first, first)])
+    deliver(dir, [cardPress(6, 'No')])
+    // The lock is held as the server starts, as a pending swap would hold it.
+    const release = await holdLoop(dir)
+    const channel = server(dir)
+    await channel.ready()
+    // The replay has written its fresh start line and waits for the lock,
+    // and so does the first poll.
+    await until(() => startLines(dir, 5).length === 2, 6000)
+    await wait(1000)
+    expect(pressEvents(channel)).toEqual([])
+    expect(called(dir, 'getUpdates')).toBe(false)
+    release()
+    await until(() => answersTo(dir, 'cb6').length > 0, 6000)
+    await until(() => cardSwaps(dir).length > 0, 4000)
+    await wait(1000)
+    expect(answersTo(dir, 'cb6')).toEqual([CLOSED])
+    expect(answersTo(dir, 'cb5')).toEqual([null])
+    expect(pressEvents(channel).map(n => n.meta.button)).toEqual(['Yes'])
+    expect(cardSwaps(dir)).toEqual([chosen('Yes')])
+    await channel.close()
+  }, 30000)
+
+  test('I27b a replayed press whose take cannot be written, the folder turning read-only while it waits for the lock, is handed on nowhere, its start line closed not delivered and the press answered press-again; the first poll\'s repeat handles nothing, and a later press on its live buttons delivers once', async () => {
+    const dir = state()
+    cardEntry(dir, {})
+    const first = Date.now() - 60_000
+    const p = cardPress(5)
+    writeRecord(dir, [startLine(p, first, first)])
+    deliver(dir, [p])
+    const release = await holdLoop(dir)
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => startLines(dir, 5).length === 2, 6000)
+    // The start line's append and the lock's file work in a read-only
+    // folder; the take's temporary file and rename do not.
+    chmodSync(dir, 0o500)
+    try {
+      release()
+      await until(() => doneLine(dir, 5) !== undefined, 6000)
+    } finally {
+      chmodSync(dir, 0o700)
+    }
+    expect(doneLine(dir, 5)).toEqual({ line: 'done', update_id: 5, at: expect.any(Number), outcome: 'not delivered', reason: expect.stringMatching(NOT_WRITTEN) })
+    await until(() => answersTo(dir, 'cb5').length > 0, 4000)
+    // The first poll brings the press again, once the folder is writable.
+    await until(() => !existsSync(join(dir, 'inbound.json')), 4000)
+    await wait(1000)
+    expect(answersTo(dir, 'cb5')).toEqual([PRESS_AGAIN])
+    expect(pressEvents(channel)).toEqual([])
+    expect(cardSwaps(dir)).toEqual([])
+    expect(buttonsRecord(dir).entries).toEqual([{ chat: '1', message: 77, keyboard: CARD_KEYBOARD }])
+    deliver(dir, [cardPress(7, 'No')])
+    await until(() => pressEvents(channel).length > 0, 4000)
+    await until(() => cardSwaps(dir).length > 0, 4000)
+    expect(pressEvents(channel).map(n => n.meta.button)).toEqual(['No'])
+    expect(cardSwaps(dir)).toEqual([chosen('No')])
+    await channel.close()
+  }, 30000)
+
+  test('I27c a replayed press whose take already landed, its entry still taken or swapped and gone, reaches Claude once with its label in a read-only folder, with no not delivered line and no press-again notice', async () => {
+    for (const entry of [{ taken: 'Yes' }, undefined]) {
+      const dir = state()
+      cardEntry(dir, entry)
+      const first = Date.now() - 60_000
+      writeRecord(dir, [startLine(cardPress(5), first, first)])
+      const release = await holdLoop(dir)
+      const channel = server(dir)
+      await channel.ready()
+      await until(() => startLines(dir, 5).length === 2, 6000)
+      chmodSync(dir, 0o500)
+      try {
+        release()
+        await until(() => doneLine(dir, 5) !== undefined, 6000)
+      } finally {
+        chmodSync(dir, 0o700)
+      }
+      await until(() => answersTo(dir, 'cb5').length > 0, 4000)
+      expect(doneLine(dir, 5)).toMatchObject({ kind: 'press', outcome: 'delivered' })
+      expect(pressEvents(channel).map(n => n.meta.button)).toEqual(['Yes'])
+      expect(answersTo(dir, 'cb5')).toEqual([null])
+      await channel.close()
+    }
+  }, 40000)
+
+  test('I27d a replayed press waiting for the lock when the server\'s input closes is handed on nowhere and gets no press-again notice, its keyboard taken to its label and its fresh start line its newest line, and the next server delivers it once with no closed notice', async () => {
+    const dir = state()
+    cardEntry(dir, {})
+    const first = Date.now() - 60_000
+    writeRecord(dir, [startLine(cardPress(5), first, first)])
+    const release = await holdLoop(dir)
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => startLines(dir, 5).length === 2, 6000)
+    channel.child.stdin.end()
+    await until(() => channel.stderr().includes('shutting down'), 4000)
+    release()
+    await until(() => channel.exited(), EXIT_MS)
+    expect(channel.inbound()).toEqual([])
+    expect(answersTo(dir, 'cb5')).not.toContain(PRESS_AGAIN)
+    // Taken to its label, or already swapped to it.
+    const entries = buttonsRecord(dir).entries
+    if (entries.length) expect(entries).toEqual([{ chat: '1', message: 77, keyboard: CARD_KEYBOARD, taken: 'Yes' }])
+    else expect(cardSwaps(dir)).toEqual([chosen('Yes')])
+    expect(unfinished(dir)).toEqual([5])
+    const next = server(dir)
+    await next.ready()
+    await until(() => pressEvents(next).length > 0, 6000)
+    await wait(1000)
+    expect(pressEvents(next).map(n => [n.meta.button, n.meta.ts])).toEqual([['Yes', new Date(first).toISOString()]])
+    expect(answersTo(dir, 'cb5')).not.toContain(CLOSED)
+    await next.close()
+  }, 40000)
+
+  test('I28 a press first stored more than 24 hours ago is closed not replayed and reaches nothing, though a replay wrote its newest start line an hour ago', async () => {
+    const dir = state()
+    cardEntry(dir, {})
+    const p = cardPress(5)
+    const first = Date.now() - 25 * HOUR
+    writeRecord(dir, [startLine(p, first, first), startLine(p, first, Date.now() - HOUR)])
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => doneLine(dir, 5) !== undefined, 6000)
+    await wait(1000)
+    expect(doneLine(dir, 5)).toMatchObject({ outcome: 'not replayed', reason: 'older than 24 h, the time Telegram keeps an update' })
+    expect(pressEvents(channel)).toEqual([])
+    expect(answersTo(dir, 'cb5')).toEqual([])
+    expect(buttonsRecord(dir).entries).toEqual([{ chat: '1', message: 77, keyboard: CARD_KEYBOARD }])
+    await channel.close()
+  }, 20000)
+
+  test('I29 an Allow tap and a typed yes <code> the record holds unfinished are closed not replayed, with no verdict, answer, edit or reaction, and so is the first poll\'s repeat of them; another person\'s typed yes abcde replays as an ordinary message', async () => {
+    const dir = state(PEOPLE)
+    const keyboard = { inline_keyboard: [[
+      { text: 'See more', callback_data: 'perm:more:abcde' },
+      { text: '✅ Allow', callback_data: 'perm:allow:abcde' },
+      { text: '❌ Deny', callback_data: 'perm:deny:abcde' },
+    ]] }
+    const tap: Update = { update_id: 1, callback_query: { id: 'cb1', chat_instance: 'c', data: 'perm:allow:abcde', from: OWNER,
+      message: { message_id: 91, date: seconds(), chat: dmOf(OWNER), text: '🔐 Permission: Write', reply_markup: keyboard } } }
+    const typed = text(2, OWNER, 'yes fghij')
+    writeRecord(dir, [startLine(tap), startLine(typed), startLine(text(3, OTHER, 'yes abcde'))])
+    deliver(dir, [tap, typed])
+    const channel = server(dir, [], { TELEGRAM_ALERT_CHAT: '1' })
+    await channel.ready()
+    await until(() => contents(channel).includes('yes abcde'), 6000)
+    await until(() => !existsSync(join(dir, 'inbound.json')), 4000)
+    await wait(1000)
+    expect(verdicts(channel)).toEqual([])
+    for (const method of ['answerCallbackQuery', 'editMessageText', 'setMessageReaction']) expect(called(dir, method)).toBe(false)
+    for (const id of [1, 2]) {
+      expect(record(dir).filter(l => l.update_id === id)).toEqual([
+        expect.objectContaining({ line: 'start' }),
+        { line: 'done', update_id: id, at: expect.any(Number), outcome: 'not replayed', reason: PERMISSION_NOT_REPLAYED },
+      ])
+    }
+    expect(channel.inbound().map(n => [n.meta.user_id, n.content])).toEqual([['2', 'yes abcde']])
+    await channel.close()
+  }, 20000)
+
+  test('I30 in one session, a text, an edit, a reaction, a press, an Allow tap and a typed answer each leave exactly one start line and one done line of their kind, and a restart brought the round again delivers nothing', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'] })
+    const env = { TELEGRAM_ALERT_CHAT: '1', TELEGRAM_TEST_CHATS: JSON.stringify({ ids: 100 }) }
+    const channel = server(dir, [], env)
+    await channel.ready()
+    await until(() => channel.stderr().includes('polling as '), 6000)
+    const sent = (await channel.request('tools/call', { name: 'reply', arguments: { chat_id: '1', text: 'Merge now?', buttons: [['Yes', 'No']] } })).result
+    const asked = Number(/; buttons on message (\d+)$/.exec(sent.content[0].text)![1])
+    const card = calls(dir).find(c => c.method === 'sendMessage' && c.message_id === asked)!
+    const markup = typeof card.payload.reply_markup === 'string' ? JSON.parse(card.payload.reply_markup) : card.payload.reply_markup
+    const yes = markup.inline_keyboard.flat().find((b: { text: string }) => b.text === 'Yes').callback_data
+    const ask = { request_id: 'abcde', tool_name: 'Write', description: 'Write a file', input_preview: '{"file_path":"/w/a.txt"}' }
+    channel.notify('notifications/claude/channel/permission_request', ask)
+    channel.notify('notifications/claude/channel/permission_request', { ...ask, request_id: 'fghij' })
+    const promptOf = (id: string) => calls(dir).find(c => c.method === 'sendMessage' && JSON.stringify(c.payload.reply_markup ?? '').includes(`perm:allow:${id}`))
+    await until(() => promptOf('abcde') !== undefined && promptOf('fghij') !== undefined, 4000)
+    const prompt = promptOf('abcde')!
+    const round: Update[] = [
+      text(1, OWNER, 'first words'),
+      { update_id: 2, edited_message: { message_id: 101, date: seconds(), edit_date: seconds(), from: OWNER, chat: dmOf(OWNER), text: 'first words, edited' } },
+      reaction(3, OWNER, asked, '👍'),
+      { update_id: 4, callback_query: { id: 'cb4', chat_instance: 'c', data: yes, from: OWNER, message: { message_id: asked, date: seconds(), chat: dmOf(OWNER), text: 'Merge now?', reply_markup: markup } } },
+      { update_id: 5, callback_query: { id: 'cb5', chat_instance: 'c', data: 'perm:allow:abcde', from: OWNER, message: { message_id: prompt.message_id, date: seconds(), chat: dmOf(OWNER), text: prompt.payload.text, reply_markup: prompt.payload.reply_markup } } },
+      text(6, OWNER, 'no fghij'),
+    ]
+    deliver(dir, round)
+    await until(() => channel.inbound().length === 4 && verdicts(channel).length === 2, 6000)
+    await until(() => record(dir).filter(l => l.line === 'done').length === 6, 4000)
+    expect(channel.inbound().map(n => n.meta.edited ? 'edit' : n.meta.reaction ? 'reaction' : n.meta.button ? 'press' : n.content)).toEqual(['first words', 'edit', 'reaction', 'press'])
+    expect(verdicts(channel).map(n => n.params)).toEqual([{ request_id: 'abcde', behavior: 'allow' }, { request_id: 'fghij', behavior: 'deny' }])
+    expect(round.map(u => record(dir).filter(l => l.update_id === u.update_id).map(l => l.line === 'done' ? `done:${l.kind}` : l.line))).toEqual([
+      ['start', 'done:text'], ['start', 'done:edit'], ['start', 'done:reaction'], ['start', 'done:press'], ['start', 'done:permission'], ['start', 'done:permission'],
+    ])
+    await channel.close()
+    // Telegram brings the whole round again, as for a round left unconfirmed.
+    deliver(dir, round)
+    const next = server(dir, [], env)
+    await next.ready()
+    await until(() => !existsSync(join(dir, 'inbound.json')), 6000)
+    await wait(1500)
+    expect(next.inbound()).toEqual([])
+    expect(verdicts(next)).toEqual([])
+    await next.close()
+  }, 30000)
 })

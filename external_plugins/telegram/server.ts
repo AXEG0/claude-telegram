@@ -25,7 +25,7 @@ import { execFileSync } from 'child_process'
 import { basename, join, extname } from 'path'
 import { ancestorPids, busyFiles, createTyping, markerFiles, readBusyAt, readTurnEnd, REFRESH_MS, subagentFiles } from './typing.ts'
 import { fetchPhoto, STT_KINDS, sttConfig, transcribeTelegramFile, type FileWork } from './stt.ts'
-import { createArrivals, type DoneSeed, type StartLine } from './arrivals.ts'
+import { createArrivals, PERMISSION_NOT_REPLAYED, type DoneSeed, type StartLine } from './arrivals.ts'
 import { AGENT_TICK_MS, agentEventFile, CHAT_GAP_MS, CLOSING_EDIT_MS, createAgentStream, createEventReader } from './agents.ts'
 import { createPanelStore } from './panels.ts'
 import { createCopy, logCall, setupLog, type Copy, type CopyLine } from './log.ts'
@@ -183,6 +183,12 @@ let conflicted = false
 // The time each update arrived, for a press: grammY handles a round's updates
 // one by one, so a press can wait behind another's swap before its handler runs.
 const arrived = new WeakMap<object, number>()
+// The replay mark: the stored entry of each update the replay at start hands
+// in, keyed by the update object it hands to bot.handleUpdate, as it sets
+// arrived. A handler reads it to learn that it runs on a replay, and the
+// entry's stored sent: a press then skips the judgement, and a permission
+// answer is closed, never sent again.
+const replaying = new WeakMap<object, StartLine>()
 bot.api.config.use(async (prev, method, payload, signal) => {
   const res = await prev(method, payload, signal)
   if (method === 'getUpdates' && !res.ok && res.error_code === 409) conflicted = true
@@ -1659,6 +1665,22 @@ const batcher = createBatcher({
   }),
 })
 
+// A permission verdict, tapped or typed, goes to Claude Code at once, at
+// shutdown too, after its start line. Its done line follows once the write
+// resolves; a write that fails leaves the entry unfinished, and the next
+// server closes it without sending it again. See arrivals.ts.
+function sendVerdict(request_id: string, behavior: string, seed: { update_id: number; chat_id: string; message_id?: string; arrived: number }): void {
+  const handed = Date.now()
+  void mcp.notification({
+    method: 'notifications/claude/channel/permission',
+    params: { request_id, behavior },
+  }).then(() => {
+    arrivals.done({ ...seed, kind: 'permission', queued: 0, handed, outcome: 'delivered' })
+  }, err => {
+    process.stderr.write(`telegram channel: permission answer not written to Claude Code: ${err}\n`)
+  })
+}
+
 // The text Claude last got for each recent message, so an edit that leaves it
 // unchanged sends nothing. See edit.ts.
 const texts = createTextMemory()
@@ -1761,21 +1783,32 @@ bot.command('status', async ctx => {
   beside('/status reply', () => ctx.reply(`Not paired. Send me a message to get a pairing code.`))
 })
 
+// Why a press's start line closes with nothing handed over: the record of
+// buttons no longer lets it count, or its take could not be written.
+const TAKE_REFUSED = 'the record of buttons no longer lets the press count'
+const TAKE_UNWRITTEN = 'its take in buttons.json was not written'
+
 // A press on an answer button. It counts only when its data is on the
 // message's own keyboard, from a sender the chat admits as it would a new
 // message with no mention needed, never a bot, and when the record holds its
 // message with that keyboard current and untaken, or a reservation for its
-// chat with that keyboard, which the press joins. The take is recorded before
-// the press is handed to the session, in one step with nothing awaited
-// between, and both before the next poll confirms the press to Telegram. The
-// answer and the swap to one disabled button showing the choice then run
-// beside polling, the swap under the lock taken again, as the retry of
-// pending swaps does. A press never pairs, writes access.json, answers a
-// permission prompt or joins a batch. See buttons.ts.
+// chat with that keyboard, which the press joins. Its start line in the record
+// of arrivals, the take and the hand-over follow one another with nothing
+// awaited between, all before the next poll confirms the press to Telegram; a
+// take refused or not written closes that start line `not delivered` and
+// hands nothing over. A press the replay hands in skips the judgement: it
+// takes its keyboard if still open, then goes on, or, while the server shuts
+// down, stays in the record for the next server with its take, and gets no
+// notice to press again. The answer and the swap to one disabled button
+// showing the choice then run beside polling, the swap under the lock taken
+// again, as the retry of pending swaps does. A press never pairs, writes
+// access.json, answers a permission prompt or joins a batch. See buttons.ts.
 async function press(ctx: Context): Promise<void> {
   // The time the server got the press, before any wait behind other updates
   // or for the lock.
   const at = arrived.get(ctx.update) ?? Date.now()
+  // The stored entry, when the replay at start hands the press in.
+  const stored = replaying.get(ctx.update)
   const q = ctx.callbackQuery!
   const data = q.data!
   let answered = false
@@ -1794,46 +1827,103 @@ async function press(ctx: Context): Promise<void> {
   if (ctx.from.is_bot || !admitted(loadAccess(), ctx, false)) return answer()
   const chat_id = String(msg.chat.id)
   const message_id = msg.message_id
+  const update_id = ctx.update.update_id
   // Whether the keyboard gets its swap once the lock is let go.
   let swapping = false
-  try {
-    await buttonStore.withLock(async held => {
-      const verdict = judge(held.read(), chat_id, message_id, button.keyboard)
-      if (verdict === 'closed') return answer(CLOSED)
-      if (verdict === 'taken') {
-        // The swap that should have shown the choice, again.
-        answer(CLOSED)
-        swapping = true
-        return
-      }
-      // From here to the hand-over, nothing is awaited.
-      if (!inputOpen()) return answer(PRESS_AGAIN)
-      try {
-        if (!held.update(rec => take(rec, chat_id, message_id, button.keyboard, label))) return answer(CLOSED)
-      } catch (err) {
-        logButtons(`press on message ${message_id} in chat ${chat_id} not recorded: ${reason(err)}`)
-        return answer(PRESS_AGAIN)
-      }
-      const words = msg.text ?? msg.caption ?? richText(msg)
-      const item = pressEvent({
-        chat_id,
-        message_id,
-        label,
-        from: ctx.from,
-        words: words?.trim() ? opening(words) : sentWords.get(chat_id, message_id),
-        at,
-      })
-      // Like a reaction, it goes alone, after every batch waiting in the chat.
-      batcher.flushChat(chat_id)
-      batcher.flush(`${chat_id}:${ctx.from.id}`, item)
-      answer()
+  // When the press's start line was written.
+  let startedAt = Date.now()
+  // Hands the press over, its start line and its take written, in one step
+  // with nothing awaited. Once shutdown has begun the batcher hands nothing
+  // on: the start line and the take stand for the next server, and the press
+  // gets the answer a delivered one gets, never the notice to press again.
+  const handOver = () => {
+    const words = msg.text ?? msg.caption ?? richText(msg)
+    const item = pressEvent({
+      chat_id,
+      message_id,
+      label,
+      from: ctx.from,
+      words: words?.trim() ? opening(words) : sentWords.get(chat_id, message_id),
+      // A replayed press keeps the time the server first got it.
+      at: stored?.sent ?? at,
+    })
+    const done: DoneSeed = {
+      update_id, chat_id, message_id: String(message_id), kind: 'press',
+      arrived: at, queued: Date.now() - startedAt, handed: Date.now(), outcome: 'delivered',
+    }
+    // Like a reaction, it goes alone, after every batch waiting in the chat.
+    const handed = batcher.handOn(`${chat_id}:${ctx.from.id}`, chat_id, { ...item, done: [done] }, undefined, true)
+    answer()
+    if (handed) {
       typing.start(chat_id)
       if (msg.chat.type === 'private') lastChat = chat_id
-      swapping = true
-    })
-  } catch (err) {
-    logButtons(`press on message ${message_id} in chat ${chat_id} not judged: ${reason(err)}`)
-    answer(PRESS_AGAIN)
+    }
+    swapping = true
+  }
+  if (stored) {
+    // Its fresh start line keeps the stored time, so its 24 hours count from
+    // its first arrival. Under the lock, before the hand-over and so before
+    // the first poll, the take for its label, when the record still holds the
+    // keyboard open or reserved; a take already written or an entry gone
+    // writes nothing, and the press goes on. A lock, a read or a write that
+    // fails hands nothing over: the start line closes `not delivered`, the
+    // buttons stay live, and the press is answered press-again.
+    arrivals.start(ctx.update, stored.sent, at)
+    startedAt = Date.now()
+    let locked = false
+    let failure: { err: unknown } | undefined
+    try {
+      await buttonStore.withLock(held => {
+        locked = true
+        try {
+          const verdict = judge(held.read(), chat_id, message_id, button.keyboard)
+          if (verdict === 'open' || verdict === 'reserved') held.update(rec => take(rec, chat_id, message_id, button.keyboard, label))
+        } catch (err) {
+          failure = { err }
+          return
+        }
+        handOver()
+      })
+    } catch (err) {
+      if (locked) throw err
+      failure = { err }
+    }
+    if (failure !== undefined) {
+      logButtons(`replayed press on message ${message_id} in chat ${chat_id} not recorded: ${reason(failure.err)}`)
+      arrivals.close(update_id, 'not delivered', `${TAKE_UNWRITTEN}: ${reason(failure.err)}`)
+      answer(PRESS_AGAIN)
+    }
+  } else {
+    try {
+      await buttonStore.withLock(async held => {
+        const verdict = judge(held.read(), chat_id, message_id, button.keyboard)
+        if (verdict === 'closed') return answer(CLOSED)
+        if (verdict === 'taken') {
+          // The swap that should have shown the choice, again.
+          answer(CLOSED)
+          swapping = true
+          return
+        }
+        // From the start line to the hand-over, nothing is awaited.
+        if (!inputOpen()) return answer(PRESS_AGAIN)
+        arrivals.start(ctx.update, at, at)
+        startedAt = Date.now()
+        try {
+          if (!held.update(rec => take(rec, chat_id, message_id, button.keyboard, label))) {
+            arrivals.close(update_id, 'not delivered', TAKE_REFUSED)
+            return answer(CLOSED)
+          }
+        } catch (err) {
+          logButtons(`press on message ${message_id} in chat ${chat_id} not recorded: ${reason(err)}`)
+          arrivals.close(update_id, 'not delivered', `${TAKE_UNWRITTEN}: ${reason(err)}`)
+          return answer(PRESS_AGAIN)
+        }
+        handOver()
+      })
+    } catch (err) {
+      logButtons(`press on message ${message_id} in chat ${chat_id} not judged: ${reason(err)}`)
+      answer(PRESS_AGAIN)
+    }
   }
   if (swapping) {
     void tracked(buttonStore.withLock(held => swap(held, chat_id, message_id, button.keyboard)).catch(err => {
@@ -1901,14 +1991,20 @@ bot.on('callback_query:data', async ctx => {
     return answer()
   }
 
+  // A permission answer the replay hands in is never sent again, since it
+  // answers only the prompt open when it was given: no verdict, no answer and
+  // no edit, and its entry in the record is closed.
+  if (replaying.has(ctx.update)) return arrivals.close(ctx.update.update_id, 'not replayed', PERMISSION_NOT_REPLAYED)
+  // The start line, at the time the server got the tap, before the verdict.
+  const at = arrived.get(ctx.update) ?? Date.now()
+  arrivals.start(ctx.update, at, at)
   typing.resume()
   idle?.resume()
   // Text batched before the answer reaches Claude before it; text still
   // waiting behind a slow file of its sender's does not hold the answer.
   if (ctx.chat) batcher.flushChat(String(ctx.chat.id))
-  void mcp.notification({
-    method: 'notifications/claude/channel/permission',
-    params: { request_id, behavior },
+  sendVerdict(request_id, behavior, {
+    update_id: ctx.update.update_id, chat_id: String(tapped!.chat.id), message_id: String(tapped!.message_id), arrived: at,
   })
   pendingPermissions.delete(request_id)
   const label = behavior === 'allow' ? '✅ Allowed' : '❌ Denied'
@@ -2039,10 +2135,11 @@ bot.on('edited_message', async ctx => {
 })
 
 // A reaction the sender adds to a message the bot sent reaches Claude at once,
-// as its own event, marked reaction="<emoji>". See reaction.ts. Only a private
-// chat counts, and the sender passes the same check as a new message there,
-// read-only: a reaction never pairs, never writes access.json, and a stranger
-// gets no answer. Telegram sends no reactions set by bots.
+// as its own event, marked reaction="<emoji>", or, when the server is shutting
+// down, through the next server. See reaction.ts. Only a private chat counts,
+// and the sender passes the same check as a new message there, read-only: a
+// reaction never pairs, never writes access.json, and a stranger gets no
+// answer. Telegram sends no reactions set by bots.
 bot.on('message_reaction', async ctx => {
   const r = ctx.messageReaction
   if (r.chat.type !== 'private') return
@@ -2050,11 +2147,20 @@ bot.on('message_reaction', async ctx => {
   const item = reactionEvent(r, ctx.reactions().emojiAdded, texts, sentWords)
   if (!item) return
   const chat_id = String(r.chat.id)
+  // The start line, with the reaction's own date, before the handler returns
+  // and so before the next poll confirms the update to Telegram; the done line
+  // once the event is written. See arrivals.ts.
+  const arrivedAt = arrived.get(ctx.update) ?? Date.now()
+  arrivals.start(ctx.update, r.date * 1000, arrivedAt)
+  const done: DoneSeed = {
+    update_id: ctx.update.update_id, chat_id, message_id: String(r.message_id), kind: 'reaction',
+    arrived: arrivedAt, queued: 0, handed: Date.now(), outcome: 'delivered',
+  }
+  // Like an edit, it goes alone, after every batch waiting in the chat. Once
+  // shutdown has begun nothing goes, and the next server replays it.
+  if (!batcher.handOn(`${chat_id}:${r.user!.id}`, chat_id, { ...item, done: [done] }, undefined, true)) return
   typing.start(chat_id)
   lastChat = chat_id
-  // Like an edit, it goes alone, after every batch waiting in the chat.
-  batcher.flushChat(chat_id)
-  batcher.flush(`${chat_id}:${r.user!.id}`, item)
 })
 
 type AttachmentMeta = {
@@ -2108,17 +2214,20 @@ async function handleInbound(
   // message. See asks.ts.
   const permMatch = ownerAnswers(OWNER, from) ? PERMISSION_REPLY_RE.exec(text) : null
   if (permMatch) {
+    // A permission answer the replay hands in is never sent again, since it
+    // answers only the prompt open when it was given: no verdict and no
+    // reaction, and its entry in the record is closed.
+    if (replaying.has(ctx.update)) return arrivals.close(ctx.update.update_id, 'not replayed', PERMISSION_NOT_REPLAYED)
+    // The start line, with the message's own date, before the verdict.
+    const arrivedAt = arrived.get(ctx.update) ?? Date.now()
+    arrivals.start(ctx.update, (ctx.message?.date ?? 0) * 1000, arrivedAt)
     // Text batched before the answer reaches Claude before it; text still
     // waiting behind a slow file of its sender's does not hold the answer.
     batcher.flushChat(chat_id)
     typing.resume()
     idle?.resume()
-    void mcp.notification({
-      method: 'notifications/claude/channel/permission',
-      params: {
-        request_id: permMatch[2]!.toLowerCase(),
-        behavior: permMatch[1]!.toLowerCase().startsWith('y') ? 'allow' : 'deny',
-      },
+    sendVerdict(permMatch[2]!.toLowerCase(), permMatch[1]!.toLowerCase().startsWith('y') ? 'allow' : 'deny', {
+      update_id: ctx.update.update_id, chat_id, ...(msgId != null ? { message_id: String(msgId) } : {}), arrived: arrivedAt,
     })
     if (msgId != null) {
       const emoji = permMatch[1]!.toLowerCase().startsWith('y') ? '✅' : '❌'
@@ -2233,19 +2342,25 @@ bot.catch(err => {
   process.stderr.write(`telegram channel: handler error (polling continues): ${err.error}\n`)
 })
 
-// The replay at start: every message the record holds that never reached
-// Claude, cut by a crash, a restart or a shutdown, goes through the gate and
-// its sender's lane like a new arrival, its limit counted from now. Once per
-// process: onStart runs again on every poll retry. Nothing in it throws out
-// of onStart. See arrivals.ts.
+// The replay at start: every message, edit, reaction and press the record
+// holds that never reached Claude, cut by a crash, a restart or a shutdown,
+// goes back through its handler, marked in `replaying` with its stored entry:
+// a message or an edit through the gate and its sender's lane like a new
+// arrival, its limit counted from now; a press takes its buttons if still
+// open and skips the judgement (see `press`); a permission answer is closed,
+// never sent again. Once per process: onStart runs again on every poll retry.
+// Nothing in it throws out of onStart. See arrivals.ts.
 let replayed = false
 async function replayArrivals(): Promise<void> {
   if (replayed) return
   replayed = true
   try {
     const { replay, skip } = arrivals.open()
-    await arrivals.replay(replay, async (update: unknown, _entry: StartLine) => {
-      if (update && typeof update === 'object') arrived.set(update, Date.now())
+    await arrivals.replay(replay, async (update: unknown, entry: StartLine) => {
+      if (update && typeof update === 'object') {
+        arrived.set(update, Date.now())
+        replaying.set(update, entry)
+      }
       try {
         await bot.handleUpdate(update as Parameters<typeof bot.handleUpdate>[0])
       } catch (err) {
