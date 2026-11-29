@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import fixture from './fixtures/channel-argv.json'
-import { calls, cleanup, deliver, driveClock, start, state, until, wait, type Server } from './fixtures/harness.ts'
+import { calls, cleanup, deliver, driveClock, inTexts, start, state, until, wait, type Server } from './fixtures/harness.ts'
 import { buttonData, lock } from './buttons.ts'
 
 beforeEach(driveClock)
@@ -104,8 +104,9 @@ describe.skipIf(process.platform !== 'linux')('every message the gate admits rea
     expect(channel.inbound()).toEqual([{
       content: REPORT_MD,
       // A forward carries its origin's mark beside rich="true" (see owner-words.ts).
-      meta: { chat_id: '1', message_id: '101', user: 'owner', user_id: '1', ts: new Date(sent * 1000).toISOString(), rich: 'true', forwarded_from: `${OTHER_BOT.username} (user)` },
+      meta: { chat_id: '1', message_id: '101', user: 'owner', user_id: '1', ts: new Date(sent * 1000).toISOString(), rich: 'true', forwarded_from: `${OTHER_BOT.username} (user)`, text_path: inTexts(dir) },
     }])
+    expect(readFileSync(channel.inbound()[0]!.meta.text_path!, 'utf8')).toBe(REPORT_MD)
     expect(record(dir).find(l => l.line === 'start' && l.update_id === 1)).toMatchObject({ sent: sent * 1000 })
     expect(doneLine(dir, 1)).toMatchObject({ chat_id: '1', message_id: '101', kind: 'rich_message', outcome: 'delivered' })
     await channel.close()
@@ -131,6 +132,10 @@ describe.skipIf(process.platform !== 'linux')('every message the gate admits rea
       attachment_mime: 'application/pdf', attachment_size: '9', attachment_file_ids: 'doc-1,photo-big', attachment_names: 'q3_ final.pdf,',
     })
     expect(channel.inbound()[1]!.meta.message_ids).toBeUndefined()
+    // A rich message of files alone gets its file too: its reading is its
+    // numbered file lines (see inbound-text.ts).
+    expect(channel.inbound()[1]!.meta.text_path).toEqual(inTexts(dir))
+    expect(readFileSync(channel.inbound()[1]!.meta.text_path!).equals(Buffer.from('(file 1: document q3, final.pdf)\n\n(file 2: photo)', 'utf8'))).toBe(true)
     // Nothing downloads on arrival.
     expect(calls(dir).some(c => c.method === 'getFile')).toBe(false)
     for (const [id, file] of Object.entries(FILES)) {

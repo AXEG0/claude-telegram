@@ -102,6 +102,8 @@ See **[ACCESS.md](./ACCESS.md)** for DM policies, groups, mention detection, del
 
 Quick reference: IDs are **numeric user IDs** (get yours from [@userinfobot](https://t.me/userinfobot)). The default policy is `pairing`. `ackReaction` accepts Telegram's fixed set of reaction emoji.
 
+A send, edit or reaction to a group Telegram moved to a new ID, as it does when a group becomes a supergroup, fails naming the new ID and the command that allowlists it with the old group's settings, and asks that the old ID stay on the allowlist, so a later send to it still names the new one; once the new ID is allowlisted, such a send says a new message goes there; see [ACCESS.md](./ACCESS.md#groups).
+
 ## Other bots
 
 Another bot reaches Claude through this one, and Claude writes back to it, when
@@ -121,7 +123,14 @@ username:
 The ID goes on the allowlist, and the username into `botUsernames` in
 `access.json` (see [ACCESS.md](./ACCESS.md#other-bots)). Chat IDs are numeric:
 the tools refuse a `chat_id` that is not, a username included, and Claude
-cannot add a bot itself.
+cannot add a bot itself. A numeric `chat_id` that is not on the allowlist is
+refused with the command that adds it, the ID filled in:
+`/telegram:access group add <id>` for a negative ID, which is a group's or a
+channel's. For a positive ID it names `/telegram:access allow <id>` for a
+person, who is reached once they have written to this bot in a private chat,
+or `/telegram:access bot <id> @username` for another bot: the one that fits a
+chat the server has heard from or looked up since it started, such as in a
+group, and both otherwise, since the ID alone cannot tell the two apart.
 
 Telegram delivers a message from one bot to another when it names the receiving
 bot by `@username`. Sent to the bot's numeric ID before a message by username
@@ -140,9 +149,21 @@ Telegram returns the allowlisted ID for that username, then describes the chat
 as a bot, and returns the same ID for the username it gives the bot, which the
 reply goes to. The [server's log](#server-log) shows `opened chat <id> by @<username>`. A check that
 fails sends nothing, and the reply fails with an error that names the IDs
-involved and no text Telegram returned. Without a stored username, such a bot
-is reached once it has written. With `TELEGRAM_ACCESS_MODE=static`, a bot added
-while the server runs is reached after a restart.
+involved and no text Telegram returned. A stored username that is not a bot's
+username, that leads to another chat, or that Telegram refuses to open with a
+400, fails naming the command that replaces it,
+`/telegram:access bot <id> @username`. Without a stored username, such a bot
+is reached once it has written. When Telegram refuses that lookup with a 400, such as "chat not
+found", for an allowlisted chat with no stored username, the reply or edit
+fails with Telegram's answer and what reaches that chat: a person, once they
+write to this bot in a private chat, and another bot, once the owner runs
+`/telegram:access bot <id> @username`. Flood control names no command. Without
+a stored username, a lookup that fails on any other code, a server error
+included, or gets no answer, names no command either, since no access change
+fixes it; with one, the server goes on to the stored username as above. With
+`TELEGRAM_ACCESS_MODE=static`, a bot added while the server runs is reached
+after a restart, and each refusal and failure that names a command, here and
+under [Access control](#access-control), says so.
 
 After each message of a reply to a bot, text or file, the server compares the
 chat Telegram says the message went to with the bot's ID. When the two differ,
@@ -224,6 +245,10 @@ sends a body it has on disk without typing it out again in the call, once for
 every chat it goes to. A copy already in one file is a list of that one file;
 for copies that differ, a session writes each section once as its own file
 and lists, for each chat, the sections that chat gets.
+
+A message's own words, which its tag names as `text_path` (see [Text as a
+file](#text-as-a-file)), lie in the inbox, so `text_files` takes that file as it
+stands.
 
 Every CRLF in a file is read as LF, a byte-order mark at the start is dropped,
 line breaks at both ends of each file are dropped, and the files are joined in
@@ -319,7 +344,9 @@ messages reach Claude as a `<channel source="plugin:telegram:telegram" chat_id="
 tag around the message's text or caption, a rich message's read as Markdown
 whether or not rich messages are on, with further attributes for what the
 message carries. A message of any other kind reaches Claude by name, so nothing
-the server admits is dropped.
+the server admits is dropped. A message whose content holds words, typed,
+spoken or in a caption, also carries `text_path`, a file holding exactly the
+text inside the tag (see [Text as a file](#text-as-a-file)).
 
 ### Rich messages and other kinds
 
@@ -345,6 +372,42 @@ message, while a pin or a background change made for oneself alone never
 reaches the bot, so nothing reaches Claude. A message the bot itself sent, such
 as Telegram's notice of a pin it made, never reaches Claude and never gets a
 pairing code.
+
+### Text as a file
+
+A text, a caption, a rich message's Markdown, a voice transcript and an edit's
+new text, alone or joined in a burst, reach Claude inline as before, and the
+tag also names `text_path`: a file in `inbox/texts/` in the state directory
+holding exactly the text inside the tag, as UTF-8. For a burst that is the
+joined text, a long paste Telegram split included; for a voice note its caption
+and `[transcript]` words; and wherever a sender's text imitated a channel tag,
+the lookalike `‹` in place of `<` (see [While Claude works](#while-claude-works)).
+So a session keeps the words, hands them to a script or a subagent, or sends
+them on with `text_files`, which takes a file in the inbox, by that path instead
+of typing them out again. A message with no words, such as a photo, sticker or
+voice note with neither caption nor transcript, a reaction or a button press,
+gets no file. A rich message gets one whenever its reading holds anything, its
+numbered file lines included.
+
+Each file is created before its message goes to Claude, never over an existing
+one, and never changed after: it is named `<time>-<pid>-<n>.txt`, the time in
+epoch milliseconds, the server's pid and the file's number in that server, so
+an edit, which arrives as its own message, and a message replayed after a
+restart each get a new file. The folder is owner-only (0700) and each file
+0600, so only the account that runs Claude Code, and what that account runs,
+such as the session's tools, subagents and hooks, reads them. A file untouched
+for a week goes at the next turn end after that, with the turn-end hook's
+sweep, as the log files do, so it stays longer while no turn ends; the server
+counts the disk the files take, and at its first text after a start and
+whenever its count passes 64 MiB, it deletes the oldest others down to 48 MiB,
+so together they take about 64 MiB of disk at most; where the plugin's hooks do
+not run, that alone removes them; the rest of the inbox keeps no expiry, as
+before. A file that cannot be written never stops the message: it reaches
+Claude without `text_path`, and the [server log](#server-log) says why, once
+for each run of failures. Each tag with a file is longer by its path, about 80
+characters. The plugin never reads these files back: the [record of
+arrivals](#record-of-arrivals) keeps what came in for a restart, and the
+owner's words for his copy stay in the server's memory.
 
 ### Photos and files
 
@@ -401,7 +464,8 @@ as one message, so Claude answers the burst once rather than its first message
 alone. Texts join with line breaks, a long paste that Telegram split into pieces
 joins back whole, and photos and documents join their album or the text sent
 with them. The joined message carries the last message's ID, every ID in
-`message_ids`, and the first reply context. Its first photo is in `image_path`,
+`message_ids`, the first reply context and, when it holds words, `text_path`,
+the file of its joined text. Its first photo is in `image_path`,
 and with several photos, every photo is in `image_paths`, comma-separated. Its
 `attachment_*` attributes are its first file's, and with several files, every
 file's `attachment_file_id` is in `attachment_file_ids` and every file's name in
@@ -1325,8 +1389,10 @@ A file past 1 MiB moves to `server-<pid>.jsonl.1`, replacing the one there, so
 a server keeps about 2 MiB. The turn-end hook deletes log files untouched for a
 week, as it does under `turns/` and `outcomes/`, the [saved copies of the words
 sent](#the-saved-copy-of-the-words-sent) through `text_files` included, which
-also sit in `logs/`, as `text-<time>-<pid>-<n>.jsonl`. A line that cannot be written
-to the file still goes to stderr, and the server carries on as before. Once
+also sit in `logs/`, as `text-<time>-<pid>-<n>.jsonl`. It deletes the [texts of
+messages received](#text-as-a-file) under `inbox/texts/` by the same rule. A
+line that cannot be written to the file still goes to stderr, and the server
+carries on as before. Once
 stderr's far end has gone, as when Claude Code exits first, lines still land in
 the file, `shutting down` among them. Before the state directory exists, as when
 no token was ever set, a line goes to stderr only; Claude Code keeps it, since the
