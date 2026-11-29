@@ -397,6 +397,8 @@ describe('message ids', () => {
       start(3, D - 5 * M, D + M, message(1, 460, D - 5 * M)), done(3, D + M + 10),
       start(4, D + 2 * M, D + 2 * M, message(2, 502, D + 2 * M)), done(4, D + 2 * M + 10),
       start(5, D + 4 * M, D + 4 * M, reaction), done(5, D + 4 * M + 10, { kind: 'reaction' }),
+      // An edit of an old message names an id already made and makes none.
+      start(8, D + 5 * M, D + 5 * M, { edited_message: { message_id: 499, chat: { id: 1, type: 'private' }, date: (D - 2 * H) / 1000, edit_date: (D + 5 * M) / 1000, from: { id: 1, is_bot: false, first_name: 'Someone' }, text: 'x' } }),
       start(6, D + 10 * M, D + 10 * M, message(2, 507, D + 10 * M)), done(6, D + 10 * M + 10),
       start(7, D + H + M, D + H + M, message(1, 510, D + H + M)), done(7, D + H + M + 10),
     ])
@@ -404,7 +406,7 @@ describe('message ids', () => {
   }
   const idsPart = (out: string) => summaryOf(out).split('\n').filter(l => /^message ids|^  (sent|arrived|held only|accounted)/.test(l))
 
-  test('T7: ids by sequence, each run of ids no record accounts for with its neighbours and the sends left unanswered to its sequence before the later one, typing and edits left unanswered not among them', () => {
+  test('T7: ids by sequence, each run of ids no record accounts for with its neighbours and the sends left unanswered to its sequence before the later one, typing and edits left unanswered not among them; an edited message makes no id', () => {
     const out = run(planted())
     const send = (t: number, chat: string) => `${at(t - 100)} sendMessage chat ${chat}`
     expect(idsPart(out)).toEqual([
