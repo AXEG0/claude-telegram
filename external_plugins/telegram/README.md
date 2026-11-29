@@ -453,6 +453,12 @@ words of the last 1000 messages it sent with `reply`, as `edit_message` last
 left them; a reaction on a message neither memory holds, such as one sent
 before a restart, names it by its number alone.
 
+A reaction is kept in the [record of arrivals](#record-of-arrivals) before
+Telegram counts it delivered, so one a crash, a restart or a shutdown cut off
+reaches the next session, naming the message by its number alone. A reaction
+the server gets while it shuts down waits for that next session instead of
+reaching Claude at once.
+
 ### Button presses
 
 When you press a button Claude put under a message with `reply` or
@@ -488,9 +494,18 @@ as `edit_message`'s row says. Repeated as it was, the edit works
 whichever copy lands; with other text or other buttons, a first copy that lands
 late shows buttons that answer a press with the closed notice. An edit that never lands leaves the old buttons
 on the message, and a press on them gets that notice until a later edit of the
-message lands. A press is recorded and handed to Claude before the next poll
-confirms it to Telegram; its answer and the swap to the disabled button then
-run beside the update loop, so a call Telegram never answers holds up no other
+message lands. A press is kept in the [record of arrivals](#record-of-arrivals), then taken in
+`buttons.json`, then handed to Claude, all before the next poll confirms it to
+Telegram. A press a crash or a restart cut off reaches the next session with
+its label, though its buttons may already show the choice, unless its buttons
+cannot be recorded as that session starts: then it is not handed on, its
+buttons stay live, and the notice to press again is sent, which Telegram may
+refuse for an old press. It is never answered with the closed notice: when the
+polling server starts, it takes that press's buttons, if they are still open,
+before its first poll, waiting for the lock as a live press does, so a later
+press on them gets the closed notice. After a rare crash such a press can
+arrive twice, as a message can. A press's answer and the swap to the disabled
+button run beside the update loop, so a call Telegram never answers holds up no other
 message. A press waiting for the lock holds back that server's other inbound
 messages for up to 10 seconds per Telegram call made under it. When Telegram answers the swap to the disabled
 button with a 429, the buttons stay live until the next press on them, which
@@ -682,7 +697,10 @@ When Claude Code asks permission for a tool call, the bot sends the request to
 `TELEGRAM_ALERT_CHAT`, the owner's chat, with **See more** for the tool's input
 and **✅ Allow** / **❌ Deny** buttons. Only the owner answers it, with a button
 or a `yes <code>` / `no <code>` reply. An answer goes to Claude Code, and the
-message tapped keeps the outcome. An answer goes after any burst waiting in the
+message tapped keeps the outcome. Each answer, tapped or typed, is kept in the
+[record of arrivals](#record-of-arrivals); one a crash cut off before the pipe
+to Claude Code took it is not sent again, since it answers only the prompt
+open when it was given. An answer goes after any burst waiting in the
 chat, but never waits for a message of the owner's still being prepared, such
 as a voice note in transcription. Anyone else on the allowlist, a person or
 [another bot](#other-bots), gets no prompt: a tap of theirs is refused, and
@@ -1093,35 +1111,46 @@ the process; the server never reads it.
 
 ## Record of arrivals
 
-`arrivals.jsonl` in the state directory keeps every message the server admits
-until it has reached Claude. Before Telegram counts a message delivered, the
-server writes a first line with its raw update. When a photo's download or a
-recording's transcription ends, and before Claude is handed what the work made,
-a result line holds it: the transcript, the model that made it and the
-recording's path, or the saved photo's path, or the reason it failed, with the
-recording's path when it was saved. Once the pipe to Claude Code has taken the
-message, a closing line holds each step's time in milliseconds (`queued`,
-`getFile`, `download`, `transcribe`, `batched` and `total`) and the outcome
-(`transcribed`, `untranscribed`, `photo saved`, `photo missing`, `delivered`)
-or the reason. The file survives restarts, so the reason a voice note went
-untranscribed stays readable afterwards.
+`arrivals.jsonl` in the state directory keeps every message, edit, reaction,
+button press and permission answer the server admits until it has reached
+Claude. Before Telegram counts one delivered, the server writes a first line
+with its raw update. When a photo's download or a recording's transcription
+ends, and before Claude is handed what the work made, a result line holds it:
+the transcript, the model that made it and the recording's path, or the saved
+photo's path, or the reason it failed, with the recording's path when it was
+saved. Once the pipe to Claude Code has taken it, a closing line holds each
+step's time in milliseconds (`queued`, `getFile`, `download`, `transcribe`,
+`batched` and `total`) and the outcome (`transcribed`, `untranscribed`,
+`photo saved`, `photo missing`, `delivered`) or the reason. The file survives
+restarts, so the reason a voice note went untranscribed stays readable
+afterwards.
 
-When the polling server starts, it hands every message with no closing line
-yet, and which is under 24 hours old, the time Telegram keeps an update, back
-through the access check and its sender's order, so a message a crash, a
-restart or a shutdown cut off still reaches the next session, a voice note
-transcribed: from its result line when its transcript had been made, with no
-second download or transcription, and afresh otherwise, a failed try included.
-An older one gets a closing line saying why it was not replayed. A message
+When the polling server starts, it hands every message, edit, reaction and
+press with no closing line yet, and which is under 24 hours old, the time
+Telegram keeps an update, back through the access check, a message or an edit
+also through its sender's order, so one a crash, a restart or a shutdown cut
+off still reaches the next session, a voice note transcribed: from its result
+line when its transcript had been made, with no second download or
+transcription, and afresh otherwise, a failed try included. An older one gets a
+closing line saying why it was not replayed. A permission answer with no
+closing line yet gets a closing line saying it was not sent again. Anything
 Telegram sends again that the file already holds from the last 24 hours is
-skipped. After a rare crash a message can arrive twice; it is never lost. Once
-the file passes 1 MiB, it is copied to `arrivals.jsonl.1`, and the file keeps
-only the messages still on their way; the next copy waits until the file has
-grown by another 1 MiB. The file holds the messages' text and transcripts,
+skipped. After a rare crash a message, edit, reaction or press can arrive
+twice; it is never lost, save a press whose buttons cannot be recorded as the
+next session starts, whose buttons then stay live
+([Button presses](#button-presses)). Read together with its copy
+`arrivals.jsonl.1` (below), the file lists every message, edit, reaction,
+button press and permission answer the server admitted since a given time,
+back to the oldest line the two still hold: each first line holds the update
+and Telegram's time for it, or, for a button press or a tapped permission
+answer, which carry no time of their own, the time the server first got it.
+Once the file passes 1 MiB, it is copied to `arrivals.jsonl.1`, and the file
+keeps only the entries still on their way; the next copy waits until the file
+has grown by another 1 MiB. The file holds the messages' text and transcripts,
 under the state directory's owner-only permissions; a note's transcript stays
 in it, or in `arrivals.jsonl.1`, as long as the note's first line does, so a
 note a session got but never read can still be read back. A failure to read or
-write it goes to the [server's log](#server-log), and the message carries on to
+write it goes to the [server's log](#server-log), and the event carries on to
 Claude.
 
 ## Server log
