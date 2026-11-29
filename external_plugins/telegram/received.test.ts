@@ -314,6 +314,15 @@ describe('messageKind', () => {
 
   test('a forward of a kind a later Bot API adds is named by that kind, never by an older forward field', () => {
     expect(messageKind({ ...envelope, forward_origin: { type: 'user', date: 0 }, ...legacyForward, forward_signature: 's', hologram: { id: 'h' } })).toBe('hologram')
+    // A forward from a channel and one from a hidden user, each with the older
+    // forward fields the server writes for it.
+    const channel = { id: -10, type: 'channel', title: 'C' }
+    expect(messageKind({ ...envelope, forward_origin: { type: 'channel', date: 0, chat: channel, message_id: 2 }, forward_from_chat: channel, forward_from_message_id: 2, forward_signature: 's', forward_date: 0, hologram: { id: 'h' } })).toBe('hologram')
+    expect(messageKind({ ...envelope, forward_origin: { type: 'hidden_user', date: 0, sender_user_name: 'H' }, forward_sender_name: 'H', forward_date: 0, hologram: { id: 'h' } })).toBe('hologram')
+  })
+
+  test('a message of a kind a later Bot API adds, with receiver_chat in its envelope, is named by that kind', () => {
+    expect(messageKind({ ...envelope, receiver_chat: { id: 2, type: 'private' }, hologram: { id: 'h' } })).toBe('hologram')
   })
 
   test('a message holding no content field, such as a screenshot notice, is unknown', () => {
