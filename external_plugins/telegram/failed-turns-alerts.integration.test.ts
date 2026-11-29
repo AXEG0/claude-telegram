@@ -73,6 +73,16 @@ describe.skipIf(process.platform !== 'linux')('the failure notice and the stuck 
     await s.channel.close()
   }, 60000)
 
+  test('a stuck turn whose model answers with text alone: its clean end brings "active again" once', async () => {
+    const dir = state()
+    fromOwner(dir, 'stuck, then a text answer')
+    const s = await failing(STUCK, dir)
+    expect(await s.arrived('1', 1)).toEqual([stuckText(600)])
+    expect(s.stop('OK')).toEqual([0])
+    expect(await s.settled('1', 2)).toEqual([stuckText(600), RECOVERED_TEXT])
+    await s.channel.close()
+  }, 60000)
+
   test('a transcript that lags: the error entry lands two ticks after the record, and the notice still comes', async () => {
     const dir = state()
     fromOwner(dir, 'stuck, then failing late')
