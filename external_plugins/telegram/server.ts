@@ -724,7 +724,7 @@ if (!STATIC) setInterval(checkApprovals, 5000).unref()
 const PHOTO_EXTS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp'])
 
 // A message of a reply to a bot that Telegram says went to another chat. Its
-// text is final: the chunk loop passes it on as it is.
+// text is final: the bot path throws it out of the reply as it is.
 class WentElsewhere extends Error {}
 
 // The opening words of each recent message the bot sent through reply, or
@@ -1413,7 +1413,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
               if (withKeyboard) carrier = sent.message_id
             }
           } catch (err) {
-            if (err instanceof WentElsewhere || err instanceof SendOutcome) throw err
+            if (err instanceof SendOutcome) throw err
             throw textFailed(err)
           }
 
