@@ -718,10 +718,12 @@ export type AgentStream = {
   tick(): void
   agents(): Agent[]
   // The server's shutdown: stops the stream, rewrites each open message's
-  // record with the close-time frame, then makes one last edit of each live
-  // message still open, after any send or edit on its way and at the chat's
-  // next slot, if that slot comes by startBy, unless the message already reads
-  // as that edit would leave it. Resolves once those edits are answered.
+  // record with the close-time frame, or removes it when the message already
+  // reads as that frame and no send or edit of it is on its way, then makes
+  // one last edit of each live message still open, after any send or edit on
+  // its way and at the chat's next slot, if that slot comes by startBy, unless
+  // the message already reads as that edit would leave it. Resolves once those
+  // edits are answered.
   close(startBy: number): Promise<void>
 }
 
@@ -885,8 +887,9 @@ export function createAgentStream(opts: {
 
   // A watched row's final ending, from a stop hook: an open group shows it in
   // its next frame; an ended group's message owes one more edit. The record
-  // takes that final frame first, so a server that stops before the edit
-  // leaves it to the next one.
+  // takes that final frame first, unless the message already shows it and no
+  // edit of it is on its way, so a server that stops before the edit leaves it
+  // to the next one.
   function reopenGroup(a: Agent, t: number) {
     const b = a.group
     if (!b || b.gone || b.msgId === undefined || batches.get(b.chatId) === b) return
@@ -1067,7 +1070,8 @@ export function createAgentStream(opts: {
     for (const a of batch.members.values()) retire(a)
     if (batch.msgId === undefined) return
     // A gone message keeps its record, with the final frame, for the next
-    // server; a message whose final frame went out needs no closing.
+    // server, unless it already shows that frame; a message whose final frame
+    // went out needs no closing.
     if (batch.gone) keep(batch, batch.msgId, closingOf(batch, now()))
     else drop(batch, batch.msgId)
   }
@@ -1079,8 +1083,9 @@ export function createAgentStream(opts: {
         if (a.done !== undefined || a.dropped) retire(a)
       }
       if (![...batch.members.values()].some(a => a.done === undefined && !a.dropped)) {
-        // The gone message's record first takes this final frame, so rows this
-        // server saw finish keep their lines when the next server closes it.
+        // The gone message's record first takes this final frame, unless the
+        // message already shows it, so rows this server saw finish keep their
+        // lines when the next server closes it.
         if (batch.msgId !== undefined) keep(batch, batch.msgId, closingOf(batch, t))
         batches.delete(batch.chatId)
       }
@@ -1163,7 +1168,8 @@ export function createAgentStream(opts: {
     }
     // A frame the message already shows, as Telegram last took it, is taken
     // at once with no call and no slot. The record still follows its closing
-    // frame, rewritten only when that frame changed.
+    // frame, rewritten only when that frame changed, or removed once the
+    // message shows it.
     if (holdsAlready(batch, frame.text, form)) {
       ok(false)
       const closing = closingOf(batch, t)
@@ -1371,10 +1377,11 @@ export function createAgentStream(opts: {
       const closedAt = now()
       closing = Promise.resolve().then(() => {
         update(closedAt)
-        // Every open message's record takes the close-time frame before
-        // anything in flight is waited for, so an answer that lands late
-        // never puts an older frame back, whether or not the closing edit
-        // then goes out.
+        // Every open message's record takes the close-time frame, or goes
+        // when the message already reads as it and nothing is on its way,
+        // before anything in flight is waited for, so an answer that lands
+        // late never puts an older frame back, whether or not the closing
+        // edit then goes out.
         for (const b of batches.values()) {
           const closing = closingOf(b, closedAt)
           closeTexts.set(b, closing)

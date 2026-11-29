@@ -2906,6 +2906,9 @@ describe('createAgentStream', () => {
           await tickTo(h, from + 10 * MINUTE)
           const window = h.calls.filter(c => c.at > from)
           expect(window).toHaveLength(10 * rows)
+          // The record is written before each edit and never between them,
+          // since a shell's closing clock changes with its shown one.
+          expect(h.records.filter(r => r.op === 'write' && r.at > from)).toHaveLength(10 * rows)
           for (const c of window) expect(c.form).toBe(rich ? 'rich' : undefined)
           expectNoRepeat(h)
           for (let k = 1; k <= 10; k++) {
@@ -2995,6 +2998,9 @@ describe('createAgentStream', () => {
       expect(h.calls.at(-1)).toMatchObject({ at: from, text: '🤖 Subagents\n1. ⚠️ No activity for 1h 0m · general-purpose · last: Checking gate · 85.4k tokens' })
       await tickTo(h, from + 10 * MINUTE)
       expect(h.calls.filter(c => c.at > from)).toHaveLength(10)
+      // The record is written at each change of its closing frame and before
+      // each edit, and at no other tick.
+      expect(h.records.filter(r => r.op === 'write' && r.at > from)).toHaveLength(20)
       for (let k = 1; k <= 10; k++) {
         const change = t0 + HOUR + k * MINUTE
         const write = h.records.find(r => r.op === 'write' && r.at >= change && r.text!.includes(`🔌 No longer followed after 1h ${k}m · `))
