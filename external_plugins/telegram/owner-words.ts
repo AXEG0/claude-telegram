@@ -34,7 +34,8 @@
 // handed since the turn end the previous call reported, for the module's line
 // naming the owner's newer messages. An entry goes once the call for a turn
 // that ended after its hand-over is answered and no other call waits; before
-// the first call, at the second turn-end marker after its hand-over.
+// the first call, at the second turn-end marker after its hand-over. A call's
+// end counts no later than the server's own clock when the call arrives.
 //
 // Every channel notification's content, and the words kept for a copy, carry
 // the copy's tag name and the channel tag's name as lookalikes (disarm), so no
@@ -286,7 +287,9 @@ export function createOwnerWords(opts: {
     },
     // Which entries the turn that ran from start to end took in mid-turn.
     due(args: { start: number; end: number; aborted: boolean }): Promise<Answer> {
-      const call: Call = { ...args, answered: false }
+      // An end past this server's own clock counts as now: no call names a
+      // time the server has not reached, so none frees what a later turn takes.
+      const call: Call = { ...args, end: Math.min(args.end, now()), answered: false }
       calls.push(call)
       const candidates = entries.filter(e => e.handed >= call.start - START_SLACK_MS && e.handed <= call.end)
       if (candidates.length === 0) return Promise.resolve(answer(call, []))

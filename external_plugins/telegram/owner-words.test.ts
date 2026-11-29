@@ -324,6 +324,22 @@ describe('when it reads and what it keeps', () => {
     expect(s.ow.held()).toEqual([])
   })
 
+  test('a call naming an end the server has not reached frees nothing handed after a real turn ended', async () => {
+    const transcript = transcriptOf(turn2())
+    const s = store(() => [{ t: TURN.end + 5, transcript }])
+    // A call for a turn that has not ended, as with a wrong number, answered
+    // at once since nothing was handed before it.
+    s.setNow(TURN.start - 50_000)
+    expect((await s.ow.due({ start: TURN.start - 60_000, end: 1e15, aborted: false })).keys).toEqual([])
+    s.ow.handed(own(FOLD, 'mid turn hello'), at('2026-10-27T14:59:40.470Z'))
+    // Sent after the turn ended, before its call: the next turn's.
+    s.ow.handed(own({ ...FOLD, message_id: '11', ts: 'd' }, 'after the turn'), TURN.end + 10)
+    s.setNow(TURN.end + 20)
+    const a = await s.ow.due({ ...TURN, aborted: false })
+    expect(a.due.map(d => d.words)).toEqual(['mid turn hello'])
+    expect(s.ow.held()).toEqual([{ chat_id: '2', message_id: '11', ts: 'd' }])
+  })
+
   test('before the first call, an entry goes at the second turn-end marker after its hand-over', () => {
     const s = store(() => [])
     s.ow.marker(100)
