@@ -22,7 +22,7 @@ import { randomBytes } from 'crypto'
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, renameSync, realpathSync, chmodSync } from 'fs'
 import { homedir } from 'os'
 import { execFileSync } from 'child_process'
-import { basename, join } from 'path'
+import { basename, join, resolve } from 'path'
 import { ancestorPids, busyFiles, createTyping, markerFiles, readBusyAt, readTurnEnd, REFRESH_MS, subagentFiles } from './typing.ts'
 import { fetchPhoto, inboxId, STT_KINDS, sttConfig, transcribeTelegramFile, type FileWork } from './stt.ts'
 import { createArrivals, PERMISSION_NOT_REPLAYED, type DoneSeed, type ReplayEntry, type ResultLine, type ResultSeed } from './arrivals.ts'
@@ -38,6 +38,7 @@ import { createHolds, floodTransformer } from './flood.ts'
 import { inStall, outcomeOf, outcomeText, SendOutcome, stopped, UNKNOWN_EDIT } from './outcome.ts'
 import { createStall, type Entry as StallEntry } from './stall.ts'
 import { batchGap, createBatcher } from './batch.ts'
+import { createTexts } from './inbound-text.ts'
 import { createTextMemory, editEvent } from './edit.ts'
 import { opening, reactionEvent } from './reaction.ts'
 import { channelMode, UPDATE_KINDS } from './polling.ts'
@@ -89,6 +90,10 @@ if (!TOKEN) {
 // Made before the next line, so every line from here on lands in the log.
 mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 })
 const INBOX_DIR = join(STATE_DIR, 'inbox')
+// Each message's words as a file its tag names as text_path, in a resolved
+// folder, since the state folder can be given as a relative path. See
+// inbound-text.ts.
+const messageTexts = createTexts(resolve(INBOX_DIR, 'texts'))
 const PID_FILE = join(STATE_DIR, 'bot.pid')
 // Rewritten after every completed getUpdates; see heartbeat.ts.
 const HEARTBEAT_FILE = join(STATE_DIR, 'poll-heartbeat.json')
@@ -792,7 +797,7 @@ const mcp = new Server(
     instructions: [
       'The sender reads Telegram, not this session. Anything you want them to see must go through the reply tool — your transcript output never reaches their chat.',
       '',
-      'A message already written to a Markdown file goes by the text_files argument of reply and edit_message, never typed again.',
+      'A message already written to a Markdown file goes by the text_files argument of reply and edit_message, never typed again. With text_path, that file holds the content exactly, so it needs no Read: copy it or pass it in text_files, never type it again.',
       '',
       'Messages from Telegram arrive as <channel source="plugin:telegram:telegram" chat_id="..." message_id="..." user="..." ts="...">. If the tag has an image_path attribute, Read that file — it is a photo the sender attached; a burst arrives as one message, all photos in image_paths, all ids in message_ids. If the tag has attachment_file_id, call download_attachment with that file_id, then Read the returned path. With edited="true", the sender edited message message_id: the content is its new text or caption, replacing the old. With reaction="…", the sender reacted with that emoji to message message_id: a reaction, not typed text. With button="…", the sender pressed that button under message message_id: a press, not typed text. Reply with the reply tool — pass chat_id back. Pass reply_to (a message_id) only to answer an earlier message; omit it for the latest.',
       '',
@@ -1741,16 +1746,23 @@ function editInTurn(chat_id: number | undefined, message_id: number | undefined,
 // Its content carries the copy's tag name and the channel tag's as lookalikes,
 // so no sender's text can imitate a message of the owner's; an item of the
 // owner's own words is kept for its copy once handed. See owner-words.ts.
+// An item holding words also gets that content as a file, written before the
+// notification and named on its tag alone as text_path; the item's own meta
+// stays as it was. See inbound-text.ts.
 const batcher = createBatcher({
-  deliver: item => mcp.notification({
-    method: 'notifications/claude/channel',
-    params: { content: disarm(item.content), meta: item.meta },
-  }).then(() => {
-    for (const seed of item.done ?? []) arrivals.done(seed)
-    ownerWords?.handed(item)
-  }, err => {
-    process.stderr.write(`telegram channel: failed to deliver inbound to Claude: ${err}\n`)
-  }),
+  deliver: item => {
+    const content = disarm(item.content)
+    const meta = item.words ? { ...item.meta, ...messageTexts.keep(content) } : item.meta
+    return mcp.notification({
+      method: 'notifications/claude/channel',
+      params: { content, meta },
+    }).then(() => {
+      for (const seed of item.done ?? []) arrivals.done(seed)
+      ownerWords?.handed(item)
+    }, err => {
+      process.stderr.write(`telegram channel: failed to deliver inbound to Claude: ${err}\n`)
+    })
+  },
 })
 
 // A permission verdict, tapped or typed, goes to Claude Code at once, at
@@ -2508,6 +2520,10 @@ async function handleInbound(
     // note's transcript, built here, with its caption and [transcript] mark;
     // never an audio file's or a video note's transcript, nor a placeholder.
     const ownWords = !mine ? undefined : speech && attachment?.kind === 'voice' ? content : own?.trim() ? own : undefined
+    // Words someone wrote or spoke: the text, caption or rich reading its
+    // caller passed, or a transcript, never a placeholder alone. See
+    // inbound-text.ts.
+    const words = Boolean(own?.trim() || speech)
 
     // image_path goes in meta only — an in-content "[image attached — read: PATH]"
     // annotation is forgeable by any allowlisted sender typing that string.
@@ -2515,6 +2531,7 @@ async function handleInbound(
       content,
       ...(ownWords !== undefined ? { ownWords } : {}),
       ...(join !== undefined ? { join } : {}),
+      ...(words ? { words } : {}),
       meta: {
         chat_id,
         ...(msgId != null ? { message_id: String(msgId) } : {}),

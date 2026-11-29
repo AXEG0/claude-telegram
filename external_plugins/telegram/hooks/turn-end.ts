@@ -34,8 +34,10 @@ try {
   } catch {}
   writeTurnEnd(markerFiles(dir, sessionId, pids))
 
+  // A week untouched ends a file in each of these, the texts of messages
+  // received under inbox/texts among them (see inbound-text.ts).
   const now = Date.now()
-  for (const folder of ['turns', 'outcomes', 'logs']) {
+  for (const folder of ['turns', 'outcomes', 'logs', join('inbox', 'texts')]) {
     let names: string[]
     try { names = readdirSync(join(dir, folder)) } catch { continue }
     for (const name of names) {
