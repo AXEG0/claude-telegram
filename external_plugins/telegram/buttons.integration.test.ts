@@ -612,6 +612,21 @@ describe.skipIf(process.platform !== 'linux')('answer buttons in the running ser
     await again.close()
   }, 20000)
 
+  test('a press on a rich message whose only text is a media caption quotes that caption as its opening words', async () => {
+    const dir = state()
+    const srv = await channel(dir)
+    const m = await ask(srv, 'Ship the release?')
+    const p = press(dir, m, 'No')
+    // Telegram returns the message as a rich message holding a captioned photo.
+    Object.assign(p.update.callback_query.message, { rich_message: { blocks: [
+      { type: 'photo', photo: [{ file_id: 'f', file_unique_id: 'u', width: 1, height: 1 }], caption: { text: 'the chart' } },
+    ] } })
+    deliver(dir, [p.update])
+    await until(() => pressed(srv).length === 1)
+    expect(pressed(srv)[0].content).toBe(`Pressed "No" on message ${m}: "the chart"`)
+    await srv.close()
+  }, 20000)
+
   test('a second press queued before the swap, carrying the original keyboard, is answered and delivers nothing', async () => {
     const dir = state()
     const srv = await channel(dir)

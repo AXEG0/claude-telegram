@@ -155,9 +155,10 @@ session on the same bot, stops at its own first message that goes elsewhere.
 `react` and `edit_message` keep the numeric ID.
 
 A reply or an edit to a bot goes as plain text, exactly as Claude wrote it,
-whichever listed `format` Claude passes. The receiving plugin hands its session a
-message's text, caption or media, and a [rich message](#rich-messages) or
-its edit carries none of them. A person's chat keeps the format Claude passes.
+whichever listed `format` Claude passes. A receiving plugin on an older release,
+and other bridges, hand their session only a message's text, caption or media,
+which a [rich message](#rich-messages) or its edit lacks. A person's chat keeps
+the format Claude passes.
 
 A reply with files to a bot sends the files first, every file as a document,
 so up to ten go as one album; more go as albums of ten, and a single file left
@@ -283,10 +284,37 @@ sit in the transcript, and its answer stays as it was.
 
 ## Messages Claude receives
 
-Texts, photos, files, voice and audio, videos, video notes and stickers reach
-Claude as a `<channel source="plugin:telegram:telegram" chat_id="…" message_id="…" user="…" user_id="…" ts="…">`
-tag around the message's text or caption, with further attributes for what the
-message carries.
+Texts, photos, files, voice and audio, videos, video notes, stickers and rich
+messages reach Claude as a `<channel source="plugin:telegram:telegram" chat_id="…" message_id="…" user="…" user_id="…" ts="…">`
+tag around the message's text or caption, a rich message's read as Markdown
+whether or not rich messages are on, with further attributes for what the
+message carries. A message of any other kind reaches Claude by name, so nothing
+the server admits is dropped.
+
+### Rich messages and other kinds
+
+A rich message, sent or forwarded, such as a reply from another bot with rich
+messages on, arrives as the Markdown that renders its blocks, with
+`rich="true"`. Its files are numbered in the text, `(file 1: document plan.pdf)`,
+and carried on the tag as a burst's files are, for `download_attachment`;
+nothing downloads on arrival.
+
+A message the server cannot show, such as a poll, a location, a contact, a
+checklist, a story or a service message such as a pin, arrives as its caption,
+if any, and `(unsupported message: <kind>)`, with `unsupported="<kind>"`, the
+kind as the Bot API's Message type names it, or `unknown` for a message that
+holds no content field the Bot API names, such as a screenshot notice. Each
+goes alone. A rich message never answers a permission prompt, and a message the
+server cannot show answers one only through its caption, as a photo's caption
+does.
+
+A pin or a background change made for both sides, and an auto-delete change,
+that someone the bot admits makes in their private chat with it arrives as such
+a notice, and so do joins, leaves and pins in a group that takes every member's
+message, while a pin or a background change made for oneself alone never
+reaches the bot, so nothing reaches Claude. A message the bot itself sent, such
+as Telegram's notice of a pin it made, never reaches Claude and never gets a
+pairing code.
 
 ### Photos and files
 
@@ -346,8 +374,9 @@ message limit, and a few seconds after its first message at the latest. A
 photo or document from another bot waits 3 seconds, for the text another copy
 of this plugin sends right after a reply's files (see [Other bots](#other-bots)).
 A message that would take it past its size limit starts a new batch. Any other
-message (a voice note, audio file, video, video note, sticker, or a person's
-text starting with `/`) sends the waiting batch first and then goes alone; a
+message (a voice note, audio file, video, video note, sticker, a rich message, a
+message the server cannot show, or a person's text starting with `/`) sends the
+waiting batch first and then goes alone; a
 bot's text starting with `/` joins like any text. A message from another sender
 in the chat, or one replying to a different message than an earlier reply in
 the batch, sends the waiting batch first and starts its own.
@@ -358,8 +387,8 @@ A message that replies to another carries what it replies to on the tag:
 `reply_to_message_id`, `reply_to_user` (`this bot` for the bot's own messages),
 `reply_to_text` on one line and shortened to 300 characters, `reply_to_kind`
 for a photo, voice note or other media, and `reply_quote` for the part the
-sender highlighted. A reply to one of the bot's rich messages carries the text
-of its blocks.
+sender highlighted. A reply to a rich message carries the text of its blocks,
+captions and credits included, in the order Telegram reads them.
 
 ### Edits
 
@@ -383,8 +412,9 @@ it never answers a permission prompt. It goes alone, after any burst still
 waiting in the chat and after any message of the sender's still being
 prepared, such as a voice note in transcription, so the chat keeps its order.
 Telegram also reports changes that are not someone correcting text, such as a live location moving or a
-formatting change, so an edit without text or a caption sends nothing, and so
-does one whose text is what Claude last got for that message. The server
+formatting change, so an edit without text, a caption or rich content sends
+nothing, and so does one whose text is what Claude last got for that message.
+An edit of a rich message carries its new reading and `rich="true"`. The server
 remembers that text for the last 1000 messages since it started; an edit of a
 message outside that memory always goes through.
 
@@ -1050,12 +1080,15 @@ the process; the server never reads it.
 ## Record of arrivals
 
 `arrivals.jsonl` in the state directory keeps every message the server admits
-until it has reached Claude. Before Telegram counts a message delivered, the
+until it has reached Claude, whatever its kind: a rich message, and a message
+of a kind the server cannot show, kept with that kind. Before Telegram counts a
+message delivered, the
 server writes a line with its raw update; once Claude Code has taken the
 message, a second line with each step's time in milliseconds (`queued`,
 `getFile`, `download`, `transcribe`, `batched` and `total`) and the outcome
-(`transcribed`, `untranscribed`, `photo saved`, `photo missing`, `delivered`)
-or the reason. The file survives restarts, so the reason a voice note went
+(`transcribed`, `untranscribed`, `photo saved`, `photo missing`, `delivered`,
+and `unsupported` for a message of a kind the server cannot show, whose notice
+names its kind) or the reason. The file survives restarts, so the reason a voice note went
 untranscribed stays readable afterwards.
 
 When the polling server starts, it hands every message whose newest line is

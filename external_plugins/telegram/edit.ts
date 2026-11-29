@@ -4,24 +4,28 @@
 //
 // Telegram also sends edited_message for changes that are not a person
 // correcting text, such as a live location moving, and "at times" for changes
-// to fields the bot does not use. So only an edit that carries text or a
-// caption becomes an event, and only when that text differs from what Claude
-// last got for the message.
+// to fields the bot does not use. So only an edit that carries text, a
+// caption or rich content becomes an event, and only when that text differs
+// from what Claude last got for the message. A rich edit carries the rich
+// message's new Markdown form, marked rich="true" with its files, as the
+// message itself did (see received.ts).
 
 import type { Message } from 'grammy/types'
 import type { Inbound } from './batch.ts'
+import { richFileMeta, richOf } from './received.ts'
 import { replyMeta } from './reply.ts'
 
 // Media whose caption the sender can edit.
 const CAPTIONED = ['photo', 'video', 'animation', 'document', 'audio', 'voice', 'paid_media'] as const
 
 // The edit as Claude receives it, and the text compared with what Claude last
-// got for the message; undefined for an edit that carries no text or caption,
-// or no sender.
+// got for the message; undefined for an edit that carries no text, caption or
+// rich content, or no sender.
 export function editEvent(msg: Message, botUsername?: string): { text: string; item: Inbound } | undefined {
-  const text = msg.text ?? msg.caption
+  const rich = msg.text === undefined && msg.caption === undefined ? richOf(msg) : undefined
+  const text = msg.text ?? msg.caption ?? rich?.markdown
   if (text === undefined || !msg.from) return undefined
-  const kind = msg.text === undefined ? CAPTIONED.find(k => msg[k] != null) : undefined
+  const kind = msg.text === undefined && !rich ? CAPTIONED.find(k => msg[k] != null) : undefined
   return {
     text,
     item: {
@@ -36,6 +40,7 @@ export function editEvent(msg: Message, botUsername?: string): { text: string; i
         ts: new Date((msg.edit_date ?? msg.date) * 1000).toISOString(),
         ...replyMeta(msg, botUsername),
         ...(kind ? { attachment_kind: kind } : {}),
+        ...(rich ? { rich: 'true', ...richFileMeta(rich.files) } : {}),
       },
     },
   }

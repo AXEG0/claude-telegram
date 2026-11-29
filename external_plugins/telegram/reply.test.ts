@@ -38,6 +38,27 @@ describe('replyMeta', () => {
     expect(replyMeta(m, 'helper_bot').reply_to_text).toBe('Status path $HOME ok a b item More echo hi')
   })
 
+  const richReply = (blocks: unknown[]) => replyMeta(msg({ reply_to_message: { message_id: 40, date: 0, chat, from: bot, rich_message: { blocks } } }), 'helper_bot').reply_to_text
+
+  test('a reply to a rich message reads a custom emoji and a button piece\'s whole label', () => {
+    const emoji = (alt: string) => ({ type: 'custom_emoji', custom_emoji_id: '1', alternative_text: alt })
+    const button = { type: 'button', button: { text: ['Open ', emoji('🚀')], url: 'https://example.com' } }
+    expect(richReply([{ type: 'paragraph', text: ['Ready ', emoji('✅'), ' ', button] }])).toBe('Ready ✅ Open 🚀')
+  })
+
+  test('a reply to a rich message whose only text is a media caption reads the caption', () => {
+    expect(richReply([{ type: 'photo', photo: [{ file_id: 'f', file_unique_id: 'u', width: 1, height: 1 }], caption: { text: 'the chart' } }])).toBe('the chart')
+  })
+
+  test('a reply to a rich message reads a quotation\'s credit', () => {
+    expect(richReply([{ type: 'blockquote', blocks: [{ type: 'paragraph', text: 'Be brief.' }], credit: 'A style guide' }])).toBe('Be brief. A style guide')
+  })
+
+  test('a reply to a 10.5 expandable quotation reads its words once', () => {
+    expect(richReply([{ type: 'expandable_blockquote', blocks: [{ type: 'paragraph', text: 'once' }], text: 'once' }])).toBe('once')
+    expect(richReply([{ type: 'expandable_blockquote', blocks: [{ type: 'paragraph', text: 'one' }, { type: 'paragraph', text: 'two' }], text: '' }])).toBe('one two')
+  })
+
   test('a reply to media without a caption names its kind', () => {
     const m = msg({ reply_to_message: { message_id: 40, date: 0, chat, from: user(1, 'owner'), photo: [{ file_id: 'f', file_unique_id: 'u', width: 1, height: 1 }] } })
     expect(replyMeta(m)).toEqual({ reply_to_message_id: '40', reply_to_user: 'owner', reply_to_kind: 'photo' })

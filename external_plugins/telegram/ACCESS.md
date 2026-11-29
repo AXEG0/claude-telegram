@@ -28,6 +28,8 @@ Only the owner changes access, in the terminal. The skill refuses a request that
 | `allowlist` | Drop silently. No reply. Useful if the bot's username is guessable and pairing replies would attract spam. |
 | `disabled` | Drop everything, including allowlisted users and groups. |
 
+Under every policy, and in groups too, a message the bot itself sent, such as Telegram's notice of a pin it made, is dropped: it never reaches Claude and never gets a pairing code.
+
 ```
 /telegram:access policy allowlist
 ```
@@ -81,9 +83,9 @@ The ID must be positive, and the username 5 to 32 letters, digits and underscore
 
 In groups with `requireMention: true`, any of the following triggers the bot:
 
-- A structured `@botusername` mention
+- A structured `@botusername` mention, in a rich message too
 - A reply to one of the bot's messages
-- A match against any regex in `mentionPatterns`
+- A match against any regex in `mentionPatterns`, over a rich message's text too
 
 ```
 /telegram:access set mentionPatterns '["^hey claude\\b", "\\bassistant\\b"]'
