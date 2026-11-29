@@ -508,6 +508,15 @@ describe('hooks/answer.ts', () => {
     expect(answer(dir)).toBeGreaterThan(second)
   })
 
+  test('a subagent whose agent_id is no file name gets no files, and its calls bring no sign', () => {
+    const dir = scratch()
+    for (const agent_id of ['a/b', '../../../x']) {
+      expect(run(dir, pre('s1', { agent_id, agent_type: 'general-purpose' }))).toBe(0)
+      expect(run(dir, batch(['s1'], { agent_id, agent_type: 'general-purpose' }))).toBe(0)
+    }
+    expect(readdirSync(dir)).toEqual([])
+  })
+
   test('a call run for another session writes nothing and costs the next real call nothing', () => {
     const dir = scratch()
     run(dir, pre('x', { session_id: 'served:unknown', transcript_path: '' }))
