@@ -71,11 +71,16 @@ function setup(o: { record?: AwaitingEvent[]; recentTaken?: boolean; awaiting?: 
     },
     call: (keys: Key[], turn: 'running' | 'idle' = 'idle') => tr.call(keys, turn),
     // The clock moves on, the armed timer firing at its moment on the way.
+    // A read that does not settle the moment it was armed for would arm it
+    // again and again, which fails here rather than spinning.
     pass(ms: number) {
       const end = t + ms
+      let again = 0
       while (armed && armed.at <= end) {
         const { at, fn } = armed
         armed = undefined
+        again = at === t ? again + 1 : 0
+        if (again > 100) throw new Error(`the tracker's timer fires again and again at ${new Date(at).toISOString()}: the read it was armed for did not settle it`)
         t = Math.max(t, at)
         fn()
       }
@@ -137,6 +142,16 @@ describe('Rule 2, idle', () => {
     expect(s.resent.length).toBe(1)
     s.pass(5 * IDLE_MS)
     expect(s.resent.length).toBe(1)
+
+    // After a report, a later event's read leaves the earlier copy alone.
+    const o = setup()
+    o.hand(item('5', [1]))
+    o.call([key('5', 1)])
+    o.hand(item('5', [2]))
+    o.pass(IDLE_MS)
+    o.hand(item('5', [3]))
+    o.pass(IDLE_MS)
+    expect(o.resent.map(i => i.meta.message_id)).toEqual(['2', '3'])
 
     const r = setup()
     r.call([], 'running')
@@ -211,9 +226,9 @@ describe('the gate and the guard', () => {
     s.hand(item('5', [1]))
     s.pass(IDLE_MS)
     expect(s.resent.length).toBe(1)
-    s.hand(item('5', [2]))
     s.pass(IDLE_MS)
     expect(s.logs.filter(l => l.includes('the idle rule stops')).length).toBe(1)
+    s.hand(item('5', [2]))
     s.pass(2 * IDLE_MS)
     expect(s.resent.length).toBe(1)
     s.call([key('5', 1)])
@@ -254,8 +269,9 @@ describe('what is kept, and the key on a done line', () => {
     expect(cap.logs.filter(l => l.includes('let go past the cap')).length).toBe(1)
 
     const e = setup({ record: [recordEvent(key('5', 40), [{ update_id: 80, message_id: '40' }])] })
+    e.hand(item('5', [1]))
     e.pass(ANNOUNCE_MS + 1000)
-    expect(e.tr.kept().length).toBe(1)
+    expect(e.tr.kept().map(k => k.key.message_id)).toEqual(['40'])
     e.pass(KEEP_MS - ANNOUNCE_MS - 2000)
     expect(e.tr.kept().length).toBe(1)
     e.pass(1000)
