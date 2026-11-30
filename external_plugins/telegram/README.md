@@ -235,6 +235,7 @@ can answer no prompt. The typing indicator still goes to the bot's chat.
 | `download_attachment` | Downloads an attachment by the `attachment_file_id` on its message to the inbox and returns the local path. Telegram serves bot downloads up to 20MB. |
 | `edit_message` | Edits a message the bot sent, for progress updates such as "working…" turning into the result. Takes `text` or `text_files`, which reads the new text from files as `reply` does, at most one of the two, each refusal naming the path and the reason, and the answer naming a saved copy of the words sent (see [Messages from files](#messages-from-files)), `buttons`, or both, and the same `format` as `reply`: any other is refused and nothing is edited, an edit of the buttons alone included. With `text`, the edit carries `buttons` in the same call, so a text edit without `buttons` leaves the message without buttons, a shown choice included. With `buttons` alone only the buttons change, under a file too, and an empty list removes them, which works from any server. Text on a file whose caption holds a reply's text, as the first file of a reply to another bot can, edits that caption, 1 to 1024 characters once trimmed as Telegram trims it; text on a file with no text is refused, and nothing is edited. The server knows what each message holds from the reply that sent it: from its own memory of the last thousand it sent, and past that, after a restart or for a message another session sent, from the [call record](#the-call-record) of every server on the state directory, for as long as that record keeps the reply's line; a message neither holds is edited as before. An edit Telegram answers with "message is not modified" counts as done. An edit Telegram refuses says not edited, and one whose outcome is unknown says so in a result that is no error: in a server that polls the bot, `edit outcome unknown: Telegram has left this bot's sends unanswered since <time>; do not send it again yet: once Telegram answers a write again, one event names this send and says what to do`, and [that event](#after-telegram-leaves-sends-unanswered) then names it under Edits, to repeat as it stands; in a server that does not poll the bot, as before, that repeating the same edit is safe. Repeating it is safe either way: an edit that repeats the message's text, or sets no text, with the buttons the message already carries, unpressed, keeps their keyboard, so either copy carries the same buttons. An edit to other text gets a new keyboard, the same labels included, so a press made under the old text gets the closed notice. An edit stays one message, so longer text goes in a new reply, and an edit sends no notification, so a finished task gets a new reply too. |
 | `owner_words_due` | Read only, for the plugin's own hooks module: which of the owner's messages a turn that ended took in mid-turn, and the keys alone of every message of his handed in that turn. It changes nothing and tells only what the session already read. See [While Claude works](#while-claude-works). |
+| `arrivals_taken` | For the plugin's own hooks module: the keys of the Telegram events the session kept, and whether a turn is running. See [When the session never got it](#when-the-session-never-got-it). |
 
 ### Messages from files
 
@@ -347,7 +348,10 @@ whether or not rich messages are on, with further attributes for what the
 message carries. A message of any other kind reaches Claude by name, so nothing
 the server admits is dropped. A message whose content holds words, typed,
 spoken or in a caption, also carries `text_path`, a file holding exactly the
-text inside the tag (see [Text as a file](#text-as-a-file)).
+text inside the tag (see [Text as a file](#text-as-a-file)). An event the
+plugin sends again, having seen no sign that the session got it, after newer
+ones reached Claude, carries `sent_again`, which names them (see
+[When the session never got it](#when-the-session-never-got-it)).
 
 ### Rich messages and other kinds
 
@@ -447,7 +451,10 @@ A message's file work, a photo's download or a recording's download and
 transcription, runs beside the server's handling of other updates, so other
 chats, reactions and button presses never wait for it. A sender's own messages
 and edits still reach Claude in the order they were sent: a text sent after a
-slow voice note waits for it. A button press and a typed permission answer
+slow voice note waits for it. An event the plugin sends again, having seen no
+sign that the session got it, arrives after the newer ones that reached Claude
+first, carrying `sent_again`, which names them
+([When the session never got it](#when-the-session-never-got-it)). A button press and a typed permission answer
 (`yes <code>`) pass a waiting note, so a choice or a prompt never stalls behind
 it, and in a group another member's message passes it too. Two notes from one
 sender download side by side, so the text after them waits for the slower one.
@@ -462,7 +469,8 @@ download, with `transcript_error` naming the step and the cause, such as
 
 Texts, photos and documents one sender sends in quick succession reach Claude
 as one message, so Claude answers the burst once rather than its first message
-alone. Texts join with line breaks, a long paste that Telegram split into pieces
+alone. A burst a new server sends again because the session never got it
+arrives one message at a time. Texts join with line breaks, a long paste that Telegram split into pieces
 joins back whole, and photos and documents join their album or the text sent
 with them. The joined message carries the last message's ID, every ID in
 `message_ids`, the first reply context and, when it holds words, `text_path`,
@@ -524,6 +532,9 @@ the same chat, read-only: it never starts pairing or writes `access.json`, and
 it never answers a permission prompt. It goes alone, after any burst still
 waiting in the chat and after any message of the sender's still being
 prepared, such as a voice note in transcription, so the chat keeps its order.
+An event the plugin sends again, having seen no sign that the session got it,
+arrives after the newer ones that reached Claude first, carrying `sent_again`,
+which names them ([When the session never got it](#when-the-session-never-got-it)).
 Telegram also reports changes that are not someone correcting text, such as a live location moving or a
 formatting change, so an edit without text, a caption or rich content sends
 nothing, and so does one whose text is what Claude last got for that message.
@@ -620,8 +631,9 @@ buttons stay live, and the notice to press again is sent, which Telegram may
 refuse for an old press. It is never answered with the closed notice: when the
 polling server starts, it takes that press's buttons, if they are still open,
 before its first poll, waiting for the lock as a live press does, so a later
-press on them gets the closed notice. After a rare crash such a press can
-arrive twice, as a message can. A press's answer and the swap to the disabled
+press on them gets the closed notice. After a rare crash such a press can be
+sent twice, as a message can; the hooks module replaces the words of a repeat
+the conversation already holds. A press's answer and the swap to the disabled
 button run beside the update loop, so a call Telegram never answers holds up no other
 message. A press waiting for the lock holds back that server's other inbound
 messages for up to 10 seconds per Telegram call made under it. When Telegram answers the swap to the disabled
@@ -734,7 +746,9 @@ organization's own policy that refuses plugins with a hooks module keeps out
 this plugin as a whole. Claude Code delivers it with no label, though some of
 its own checks, such as auto mode's, may still count it as the plugin's. After
 an interrupt (Esc), it waits until someone types at the session's prompt. A
-copy still due when the server restarts is lost.
+copy still due when the server restarts is lost. A message of his the server
+sends again because the session never got it, by the rules below, comes back
+as his words like any other that reaches a working session, once.
 
 A forwarded message carries `forwarded_from`, its origin's name and kind, and a
 message sent through an inline bot carries `via_bot`, that bot's username; each
@@ -747,6 +761,55 @@ mid-turn, copies stop, and, where Claude Code keeps the message's text in that
 record, the reason goes to the [server's log](#server-log) and to
 `failure-run.json`.
 
+### When the session never got it
+
+The pipe to Claude Code taking an event says nothing of the session: Claude
+Code drops a channel event that arrives before it listens, as in the second
+after a restart, and one that fails its check of the channel as it lands, with
+no word to the server. So the plugin's hooks module
+([hooks/taken.ts](./hooks/taken.ts)) reports to the server, through
+`arrivals_taken`, the key of each Telegram event in a row the conversation
+keeps, before the row is stored: a turn-starting row and a message folded into
+a running turn are the two that count. It also says at each turn's start and
+end whether a turn is running. The polling server keeps each message, edit,
+reaction and press it hands until that report comes, and sends one again,
+once, by either of two rules:
+
+- **In order.** Claude Code processes queued events in order, so when the
+  session reports an event, each the server handed before it that the session
+  has not reported was never queued, and goes again at once.
+- **Idle.** One not reported after 30 seconds in which, by the module's own
+  word, no turn ran, counted from its hand-on and never from before the
+  module's first call to this server, goes again: an idle session takes a
+  queued event at once. However long a turn runs, waiting on a question, a
+  long tool call or the model, none of it counts.
+
+An event goes again the way it first went: the same notification, its words
+in a fresh `text_path`, or, for one an earlier server handed that the record
+still shows awaiting the session, through its handler as the start-up replay
+hands it, alone, never joined into a burst. One that goes after a newer event
+of its chat already reached the session carries `sent_again`, naming those
+newer events and saying the plugin sent it again because it saw no sign the
+session got it, never that the session lacked it. A repeat the conversation
+already holds, in the same message or in what Claude reads now (the messages
+Claude Code builds its next request from, folds and tool results included),
+keeps its tag and every attribute, and its words are replaced by one line:
+"The Telegram plugin sent this event again; the conversation already holds it
+above, so nothing here is new." A copy whose original a `/clear`, a `/rewind`
+or a compaction took away, or one a `/resume` brought back whose key the module
+never met, arrives in full. A tool result, an answer or typed text that quotes
+a tag is never rewritten.
+
+Both rules stay off until the module's first call reaches the server. Where
+mods are off (an organization's policy, `--safe-mode`, a mod worker Claude
+Code unloaded after a crash), under `claude -p`, or where the module never
+loads, nothing is sent again and the record is as before. While no event has
+been reported to a server, the idle rule sends each event again once, and
+stops for that server 30 seconds after such a copy with still no report, until
+a report comes. It needs Claude Code's mods, on by default from 2.1.287 in the
+terminal, as the owner's-words copies do. A session busy for hours with no
+later event reported keeps a dropped event until its turn ends.
+
 ## What the chat shows
 
 ### Typing
@@ -758,7 +821,7 @@ started. Telegram drops the indicator after a few seconds or when the bot sends,
 so the server re-sends it while the turn runs.
 
 The plugin's hooks mark the session busy at the start and the end of each of
-Claude's tool calls but `owner_words_due` and on each prompt ([hooks/busy.ts](./hooks/busy.ts)), and
+Claude's tool calls but `owner_words_due` and `arrivals_taken` and on each prompt ([hooks/busy.ts](./hooks/busy.ts)), and
 record the turn's end on `Stop`,
 `StopFailure` and `SessionEnd` ([hooks/turn-end.ts](./hooks/turn-end.ts)), under
 `turns/` in the state directory, and, for the [failure notice](#failed-turns)
@@ -792,10 +855,10 @@ that shape, built by hand or copied from a real hook, it marks the session as a
 real hook would.
 
 The indicator pauses while a permission prompt waits on you, and resumes when
-you answer in Telegram, or at Claude's next tool call but `owner_words_due` after an answer
-in the terminal. `owner_words_due` marks no activity and lifts no pause,
-whoever calls it, so the plugin's call at a turn's end starts no typing and
-no stuck notice, and leaves the idle clock as it was.
+you answer in Telegram, or at Claude's next tool call but `owner_words_due` and `arrivals_taken` after an answer
+in the terminal. `owner_words_due` and `arrivals_taken` mark no activity and lift no pause,
+whoever calls them, so the plugin's calls start no typing and
+no stuck notice, and leave the idle clock as it was.
 After 10 minutes with neither activity nor a turn end, leaving out the time a
 prompt waited, the indicator stops and the bot sends the [stuck
 notice](#stuck-alerts). An interrupt (Esc) runs no hook, so after one the
@@ -808,7 +871,7 @@ still runs.
 ### Stuck alerts
 
 Two alerts tell you that Claude may be stuck, both from the activity the hooks
-record: prompts, the start and end of tool calls but `owner_words_due`, a subagent's
+record: prompts, the start and end of tool calls but `owner_words_due` and `arrivals_taken`, a subagent's
 tool calls, and turn ends.
 
 - **The stuck notice** goes to the chat that is typing, when its turn shows no
@@ -1410,19 +1473,26 @@ Telegram sends again that the file already holds from the last 24 hours is
 skipped. At its start, the polling server also reads from both files which
 messages came in, by chat and message ID alone, so a reaction on one of your
 own messages sends nothing after a restart too ([Reactions](#reactions)).
-After a rare crash a message, edit, reaction or press can arrive
-twice; it is never lost, save a press whose buttons cannot be recorded as the
-next session starts, whose buttons then stay live
-([Button presses](#button-presses)). Read together with its copy
+An event the pipe took but the session never kept, by the word of the
+plugin's hooks module, is kept by the next server and sent again once the
+session shows it never got it
+([When the session never got it](#when-the-session-never-got-it)).
+After a rare crash a message, edit, reaction or press can be sent twice; the
+hooks module replaces the words of a repeat the conversation already holds
+with one line saying so, and an event the session never kept is sent to it
+again, save a press whose buttons cannot be recorded as the next session
+starts, whose buttons then stay live ([Button presses](#button-presses)). Read together with its copy
 `arrivals.jsonl.1` (below), the file lists every message, edit, reaction,
 button press and permission answer the server admitted since a given time,
 back to the first line of `arrivals.jsonl.1` that a compaction never carries
-over, today a closing or `replayed` line, or that file's last line when it
-holds neither, or to its own first line while it has no copy: each first line holds the update
+over: a `replayed` line, a closing line without `key` of an update none of
+whose closing lines in that file carries `key`, or a `taken` line; or that
+file's last line when it holds none, or to its own first line while it has no copy: each first line holds the update
 and Telegram's time for it, or, for a button press or a tapped permission
 answer, which carry no time of their own, the time the server first got it.
 Once the file passes 1 MiB, it is copied to `arrivals.jsonl.1`, and the file
-keeps only the entries still on their way; the next copy waits until the file
+keeps only the entries still on their way and those under 24 hours old still
+awaiting the session; the next copy waits until the file
 has grown by another 1 MiB. The file holds the messages' text and transcripts,
 under the state directory's owner-only permissions; a note's transcript stays
 in it, or in `arrivals.jsonl.1`, as long as the note's first line does, so a
@@ -1438,15 +1508,22 @@ write `at` as UTC text:
 | --- | --- |
 | `start` | `line`; `update_id` (number); `sent` (number: Telegram's time for the event, or for a button press or a tapped permission answer the time the server first got it); `arrived` (number: when the poll brought it, or a replay's time); `at` (number: when the line was written); `update` (object: the raw update) |
 | `result` | `line`; `update_id`; `at`; `outcome` (text: `transcribed`, `untranscribed`, `photo saved` or `photo missing`); as the work made them, `text` (text: the transcript), `path` (text: the saved recording or photo), `transcribed_by` (text: the model) and `reason` (text: why the work failed) |
-| `done` | `line`; `update_id`; `at`; `chat_id` (text); `message_id` (text: the message, or for a reaction or a press the bot's message); `kind` (text: the event's kind, such as `text`, `photo`, `edit` or `reaction`); `size` (number: a file's, when known); `ms` (object of numbers: `queued`, `getFile`, `download`, `transcribe`, `batched` and `total`, each step that ran); `outcome` (text); `reason` (text, when there is one) |
+| `done` | `line`; `update_id`; `at`; `chat_id` (text); `message_id` (text: the message, or for a reaction or a press the bot's message); `kind` (text: the event's kind, such as `text`, `photo`, `edit` or `reaction`); `size` (number: a file's, when known); `ms` (object of numbers: `queued`, `getFile`, `download`, `transcribe`, `batched` and `total`, each step that ran); `outcome` (text); `reason` (text, when there is one); `key` (array, as a `taken` line's: the server awaits the session's word for the event, written once the hooks module's reports are shown to work, by a report to that server or a `taken` line under 24 hours old in either file, and always on a copy of an earlier server's awaiting event) |
 | `done`, closing a line with nothing handed | `line`; `update_id`; `at`; `outcome` (`not replayed` or `not delivered`); `reason` |
 | `replayed` | `line`; `update_id`; `at`: the replay handed the update in and its handler wrote no line of its own |
+| `taken` | `line`; `update_id`; `at`; `key` (array: `chat_id`, `message_id`, `ts`, `edited`, `late`, `reaction` and `button`, each mark `null` when absent): the plugin's hooks module saw the event's tag in a row the session's conversation kept, a turn-starting row or a fold into a running turn, before the row was stored; one per update id the event covers, written by the server on the module's report. It says the session kept the event, not that Claude read or acted on it |
 
 Every outcome but `not replayed` and `not delivered` means the pipe to Claude
-Code took the event; a `replayed` line, which has no outcome, closes an entry
-whose event never reached that pipe. A compaction starts the new file with each
-unfinished entry's newest first line and result line, which `arrivals.jsonl.1`
-also holds, so a reader of both reads such a line once.
+Code took the event, and a `taken` line that the session kept it; a
+`replayed` line, which has no outcome, closes an entry whose event never
+reached that pipe. An entry awaits the session while its newest closing line
+outside `not replayed` and `not delivered` carries a `key` that no later
+`taken` line names; an event sent again as the same notification adds its own
+closing line to the entry, and one sent again through its handler opens an
+entry of its own. A compaction starts the new file with each unfinished
+entry's newest first line and result line, and every line of each entry under
+24 hours old that awaits the session but its older result lines, which
+`arrivals.jsonl.1` also holds, so a reader of both reads such a line once.
 
 ## Server log
 
@@ -1462,7 +1539,14 @@ lines stays one record:
 ```
 
 The file holds the plugin's own lines, the errors and warnings its libraries
-print with `console.error` and `console.warn`, and Bun's process warnings. The
+print with `console.error` and `console.warn`, and Bun's process warnings.
+Among the plugin's own lines, those of [When the session never got
+it](#when-the-session-never-got-it) hold only counts, update ids, chat ids,
+message ids and rule names, never a message's words: the hooks module's first
+sign of life to the server, each event sent again with its rule, whether it
+went as the same notification or through its handler and whether it carried
+`sent_again`, the idle rule stopping and coming back on, and at start the
+count of events an earlier server handed that the session has not reported. The
 server prints each warning once, as Bun 1.4 prints it with `--trace-warnings`:
 its code, its message, where it came from and its detail. The plugin prints
 every warning that reaches it, so `NODE_NO_WARNINGS`, `--no-warnings`,
@@ -1558,6 +1642,20 @@ record; the messages the pipe to Claude Code did not take; the longest delay;
 and the bot's message ids; then every line in order. Telegram's times are whole
 seconds, so a delay can read up to a second long. A button press carries no
 time of its own, so it has no delay.
+
+An update's entries whose first lines' Telegram times lie under 24 hours
+apart read as one arrival, so an event sent again through its handler, which
+opens an entry of its own, counts once: Telegram gives a new update an old id
+only after a week with none. Where the hooks module reports
+([When the session never got it](#when-the-session-never-got-it)), the
+arrivals line also counts those taken by the session, an arrival with a
+`taken` line, and lists as not taken each arrival still awaiting the session,
+as in `arrivals: 4, 4 taken by the pipe to Claude Code (delivered 4), 4 taken
+by the session, 0 not`; the next line gains `sent again: N`, an arrival of
+more than one entry or with two closing lines handed on in one entry, counted
+once, and its `came in` counts it once. Each arrival's line in the order shows
+when it was sent again and when the session took it. A record with no `key`
+and no `taken` line prints as before.
 
 Message ids in private chats and basic groups run on one sequence across all of
 the bot's chats, and each supergroup has its own, so the summary reads ids by
