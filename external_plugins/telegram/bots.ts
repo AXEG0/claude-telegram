@@ -42,8 +42,14 @@ export type Peer = { is_bot: boolean; username?: string }
 export type Peers = {
   // The sender of a message the access check let through.
   learn(user: { id: number; is_bot: boolean; username?: string }): void
-  // Whether the chat is a bot's, from what the server has heard since it started.
+  // Whether the chat is a bot's, from what the server has heard since it
+  // started, else from a kind recalled for it.
   isBot(chatId: string): boolean
+  // A chat's kind kept from before the server started (last-chat.ts): isBot
+  // alone reads it, after a heard sender or a lookup; botUsername, kept,
+  // target and botChat never do, so a reply to that bot still asks Telegram
+  // for its current username.
+  recall(chatId: string, isBot: boolean): void
   // The username of a chat known as a bot's, from the same entry isBot reads;
   // undefined for any other chat. It asks Telegram nothing.
   botUsername(chatId: string): string | undefined
@@ -295,6 +301,9 @@ export function createPeers(lookup: (userId: string, signal?: AbortSignal) => Pr
   const known = new Map<string, Peer>()
   // Chats whose message went elsewhere since the entry was kept.
   const forgotten = new Set<string>()
+  // Each chat's kind recalled from before the server started, read while no
+  // sender or lookup is kept for the chat.
+  const recalled = new Map<string, boolean>()
   // When learn last set a chat's entry, and when forget last ran for it.
   let clock = 0
   const learnedAt = new Map<string, number>()
@@ -359,7 +368,11 @@ export function createPeers(lookup: (userId: string, signal?: AbortSignal) => Pr
       learnedAt.set(id, ++clock)
     },
     isBot(chatId) {
-      return known.get(chatId)?.is_bot === true
+      const entry = known.get(chatId)
+      return entry ? entry.is_bot === true : recalled.get(chatId) === true
+    },
+    recall(chatId, isBot) {
+      recalled.set(chatId, isBot === true)
     },
     botUsername(chatId) {
       const entry = known.get(chatId)
