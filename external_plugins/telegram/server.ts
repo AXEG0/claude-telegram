@@ -23,7 +23,7 @@ import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, 
 import { homedir } from 'os'
 import { execFileSync } from 'child_process'
 import { basename, join, resolve } from 'path'
-import { ancestorPids, answerFiles, busyFiles, createTyping, markerFiles, placeKey, placeOf, readBusyAt, readTurnEnd, REFRESH_MS, subagentFiles, type Place } from './typing.ts'
+import { ancestorPids, answerFiles, busyFiles, createTyping, markerFiles, placeKey, placeOf, readBusyAt, readTurnEnd, REFRESH_MS, subagentFiles } from './typing.ts'
 import { fetchPhoto, inboxId, STT_KINDS, sttConfig, transcribeTelegramFile, type FileWork } from './stt.ts'
 import { createArrivals, PERMISSION_NOT_REPLAYED, type DoneSeed, type ReplayEntry, type ResultLine, type ResultSeed } from './arrivals.ts'
 import { createLastChats, LAST_CHAT_FILE } from './last-chat.ts'
