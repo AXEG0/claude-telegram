@@ -44,12 +44,19 @@ function setup(o: { record?: AwaitingEvent[]; recentTaken?: boolean; awaiting?: 
   const lines: [number, KeyArray][] = []
   const resent: Inbound[] = []
   const replayed: AwaitingLine[] = []
+  // The one timer the tracker arms, as the server's setTimeout would run it.
+  let armed: { at: number; fn: () => void } | undefined
+  let arms = 0
   const tr = createTaken({
     now: () => t, log: l => logs.push(l),
     taken: (id, k) => { lines.push([id, k]); o.takenLine?.(id, k) },
     awaiting: o.awaiting ?? (() => []),
     resend: i => resent.push(i),
     replay: l => replayed.push(l),
+    timer: {
+      set: (fn, ms) => { arms++; armed = { at: t + ms, fn }; return armed },
+      clear: h => { if (armed === h) armed = undefined },
+    },
   })
   tr.load(o.record ?? [], o.recentTaken ?? false)
   return {
@@ -63,8 +70,20 @@ function setup(o: { record?: AwaitingEvent[]; recentTaken?: boolean; awaiting?: 
       return (i.done ?? []).map(s => keyFor(s))
     },
     call: (keys: Key[], turn: 'running' | 'idle' = 'idle') => tr.call(keys, turn),
-    // The clock moves a second at a time, the server's tick on each.
-    pass(ms: number) { for (let s = 0; s < ms; s += 1000) { t += Math.min(1000, ms - s); tr.tick() } },
+    // The clock moves on, the armed timer firing at its moment on the way.
+    pass(ms: number) {
+      const end = t + ms
+      while (armed && armed.at <= end) {
+        const { at, fn } = armed
+        armed = undefined
+        t = Math.max(t, at)
+        fn()
+      }
+      t = end
+    },
+    // When the armed timer fires, or none, and how many times one was set.
+    armedAt: () => armed?.at,
+    arms: () => arms,
   }
 }
 
@@ -337,6 +356,44 @@ describe('a copy takes the place of what it copies', () => {
     s.call([key('5', 11)])
     expect(record.awaiting().filter(a => a.key[0] === '5')).toEqual([])
     expect(s.lines.length).toBe(4)
+  })
+})
+
+describe('when the tracker reads', () => {
+  test('one timer, armed for the moment the next read falls due: the two-minute let-go, an idle deadline, the guard, the 24-hour let-go; none while nothing is due', () => {
+    const s = setup()
+    expect(s.armedAt()).toBeUndefined()
+    // Before the module's first call: the two-minute let-go.
+    s.hand(item('5', [1]))
+    expect(s.armedAt()).toBe(T0 + ANNOUNCE_MS)
+    // The first call: the idle deadline, 30 s from it.
+    s.pass(5000)
+    s.call([])
+    expect(s.armedAt()).toBe(T0 + 5000 + IDLE_MS)
+    // A running turn: only the event's 24 hours.
+    s.call([], 'running')
+    expect(s.armedAt()).toBe(Date.parse(ts(1)) + KEEP_MS)
+    // Idle again: the deadline counts from the turn's end.
+    s.pass(5000)
+    s.call([], 'idle')
+    expect(s.armedAt()).toBe(T0 + 10_000 + IDLE_MS)
+    // The copy goes at that moment, and the guard's 30 s follow it.
+    s.pass(IDLE_MS)
+    expect(s.resent.length).toBe(1)
+    expect(s.armedAt()).toBe(T0 + 10_000 + 2 * IDLE_MS)
+    // The guard stops the idle rule: only the event's 24 hours.
+    s.pass(IDLE_MS)
+    expect(s.logs.filter(l => l.startsWith('the idle rule stops')).length).toBe(1)
+    expect(s.armedAt()).toBe(Date.parse(ts(1)) + KEEP_MS)
+    // Its report closes it: nothing is due, and no timer.
+    s.call([key('5', 1)])
+    expect(s.armedAt()).toBeUndefined()
+    // A call that changes no deadline sets no new timer.
+    const arms = s.arms()
+    s.hand(item('5', [2]))
+    s.call([])
+    s.call([])
+    expect(s.arms()).toBe(arms + 1)
   })
 })
 

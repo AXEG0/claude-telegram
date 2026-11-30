@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from 'path'
 import { cleanup, deliver, driveClock, stamp, start, state, STEP_MS, until, wait, type Server } from './fixtures/harness.ts'
 import fixture from './fixtures/channel-argv.json'
-import { IDLE_MS, TICK_MS } from './taken.ts'
+import { IDLE_MS } from './taken.ts'
 
 beforeEach(driveClock)
 afterEach(cleanup)
@@ -51,7 +51,7 @@ describe.skipIf(process.platform !== 'linux')('an event the session never got', 
     const s = await server(dir)
     await until(() => s.inbound().length === 1, 6000)
     await report(s, [])
-    await wait(IDLE_MS + TICK_MS + STEP_MS)
+    await wait(IDLE_MS + STEP_MS)
     expect(s.inbound().length).toBe(2)
     const [first, copy] = s.inbound()
     expect(said(copy!)).toEqual(said(first!))
@@ -120,7 +120,7 @@ describe.skipIf(process.platform !== 'linux')('an event the session never got', 
     await until(() => lines(dir).filter(l => l.line === 'taken').length === 3)
     await wait(1000)
     await report(s2, [keyOf(s2.inbound()[2]!.meta)])
-    await wait(IDLE_MS + TICK_MS + STEP_MS)
+    await wait(IDLE_MS + STEP_MS)
     expect(s2.inbound().length).toBe(3)
     expect(burst.meta.message_id).toBe('12')
     await s2.close()
@@ -148,7 +148,7 @@ describe.skipIf(process.platform !== 'linux')('an event the session never got', 
     await burstLeftAwaiting(dir)
     const s2 = await server(dir)
     await report(s2, [])
-    await wait(IDLE_MS + TICK_MS + STEP_MS)
+    await wait(IDLE_MS + STEP_MS)
     await until(() => s2.inbound().length === 2, 2000)
     await until(() => lines(dir).filter(l => l.line === 'done' && l.key).length === 4)
     await s2.close()
@@ -163,7 +163,7 @@ describe.skipIf(process.platform !== 'linux')('an event the session never got', 
     const s = await server(dir)
     await until(() => s.inbound().length === 1, 6000)
     await s.request('tools/call', { name: 'owner_words_due', arguments: { start: Date.now() - 1000, end: Date.now(), aborted: false } })
-    await wait(IDLE_MS + TICK_MS + STEP_MS)
+    await wait(IDLE_MS + STEP_MS)
     expect(s.inbound().length).toBe(1)
     expect(lines(dir).some(l => l.key !== undefined)).toBe(false)
     await s.close()
@@ -197,7 +197,7 @@ describe.skipIf(process.platform !== 'linux')('an event the session never got', 
     const busy = join(dir, 'turns', `busy-${s.child.pid}`)
     writeFileSync(busy, '')
     stamp(busy)
-    await wait(IDLE_MS + TICK_MS + STEP_MS)
+    await wait(IDLE_MS + STEP_MS)
     expect(s.inbound().length).toBe(2)
     await s.close()
   }, 60000)

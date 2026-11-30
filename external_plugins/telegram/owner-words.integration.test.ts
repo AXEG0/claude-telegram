@@ -70,11 +70,15 @@ describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in
     await s.channel.close()
   }, 60000)
 
-  test('16. his message the session never got, sent again by the in-order rule into a running turn when a later one of his is reported, is due once at that turn\'s end, and the module submits one copy holding it once', async () => {
+  // His message the session never got, sent again by the in-order rule into a
+  // running turn when a later one of his is reported. With the window from
+  // before the first hand-on, it holds both hand-ons, the one Claude Code
+  // dropped and the copy, so a second entry would show the message due twice;
+  // with the window from after it, only the copy's own registration of his
+  // words makes the message due at all.
+  async function sentAgainIntoTurn(window: 'both hand-ons' | 'the copy alone') {
     const s = await session()
-    // The turn runs from here, so its window holds both hand-ons of the first
-    // message: the one Claude Code dropped and the copy.
-    const start = Date.now() - 2000
+    let start = Date.now() - 2000
     s.write(prompt('p0', Date.now(), '5', 1))
     const report = (keys: Record<string, string>[]) => s.channel.request('tools/call', { name: 'arrivals_taken', arguments: { keys, turn: 'running' } })
     const keyOf = (m: Record<string, string>) => ({ chat_id: m.chat_id!, message_id: m.message_id!, ts: m.ts! })
@@ -82,6 +86,7 @@ describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in
     deliver(s.dir, [dm(OWNER, 60, 'first word')])
     await until(() => s.channel.inbound().length === 1, 6000)
     await wait(3000)
+    if (window === 'the copy alone') start = Date.now()
     deliver(s.dir, [{ update_id: 2, ...dm(OWNER, 61, 'second word') }])
     await until(() => s.channel.inbound().length === 2, 6000)
     const second = s.channel.inbound()[1]!
@@ -102,7 +107,9 @@ describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in
     expect(m.submits.length).toBe(1)
     expect(m.submits[0]!.text.split('message_id="60"').length).toBe(2)
     await s.channel.close()
-  }, 60000)
+  }
+  test('16. his message the session never got, sent again by the in-order rule into a running turn when a later one of his is reported, is due once at that turn\'s end, and the module submits one copy holding it once: a turn whose window holds both hand-ons', () => sentAgainIntoTurn('both hand-ons'), 60000)
+  test('16. his message the session never got, sent again by the in-order rule into a running turn when a later one of his is reported, is due once at that turn\'s end, and the module submits one copy holding it once: a turn that began after the first hand-on, so only the copy registers his words', () => sentAgainIntoTurn('the copy alone'), 60000)
 
   test('his message that started a turn is never due', async () => {
     const s = await session()

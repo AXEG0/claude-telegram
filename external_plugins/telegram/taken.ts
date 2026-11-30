@@ -40,6 +40,10 @@
 // handed in its first ANNOUNCE_MS, unless the record holds a taken line under
 // 24 hours old. While no key has been reported to this server, the idle rule
 // stops once IDLE_MS pass after a copy with still no report, until one comes.
+//
+// The server reads the idle rule, the guard and what leaves at the moment the
+// next of them falls due, on one timer armed for that moment after each
+// change, and arms none while nothing is due.
 
 import type { AwaitingEvent, AwaitingLine, DoneSeed, KeyArray } from './arrivals.ts'
 import type { Inbound } from './batch.ts'
@@ -47,8 +51,6 @@ import { describeKey, keyId, keyOf, type Key } from './tags.ts'
 
 export const TAKEN_TOOL = 'arrivals_taken'
 export const IDLE_MS = 30_000
-// How often the server reads the idle rule, the guard and what leaves.
-export const TICK_MS = 1000
 export const ANNOUNCE_MS = 2 * 60_000
 export const KEEP_CAP = 1000
 export const KEEP_MS = 24 * 60 * 60 * 1000
@@ -116,6 +118,9 @@ export function createTaken(opts: {
   // Sends an earlier server's event through its handler, from its stored
   // update and newest result line.
   replay: (line: AwaitingLine) => void
+  // The timer the tracker arms for the moment its next read falls due. With
+  // none, the caller reads it by tick().
+  timer?: { set: (fn: () => void, ms: number) => unknown; clear: (handle: unknown) => void }
 }) {
   const now = opts.now ?? Date.now
   const startedAt = now()
@@ -184,6 +189,52 @@ export function createTaken(opts: {
     }
   }
 
+  // The moment the next read falls due, or none: an event's 24 hours, the
+  // announcement window's end for this server's own events while the module
+  // is silent, and, while the module says the session is idle, the guard's
+  // 30 s and each event's idle deadline. Each is one tick() settles.
+  function due(): number | undefined {
+    let at = Infinity
+    for (const ev of kept.values()) at = Math.min(at, ev.sent + KEEP_MS)
+    if (!alive() && !recentTaken && [...kept.values()].some(own)) at = Math.min(at, startedAt + ANNOUNCE_MS)
+    if (alive() && turn === 'idle') {
+      if (!reportedHere && guardSince !== undefined && !guardStopped) at = Math.min(at, guardSince + IDLE_MS)
+      if (!guardStopped) for (const ev of kept.values()) if (!ev.sentAgain) at = Math.min(at, Math.max(ev.handed, firstCall!, idleSince) + IDLE_MS)
+    }
+    return at === Infinity ? undefined : at
+  }
+  let armed: { at: number; handle: unknown } | undefined
+  function arm(): void {
+    const timer = opts.timer
+    if (!timer) return
+    const at = due()
+    if (armed?.at === at) return
+    if (armed) timer.clear(armed.handle)
+    armed = undefined
+    if (at === undefined) return
+    armed = { at, handle: timer.set(() => { armed = undefined; tick() }, Math.max(0, at - now())) }
+  }
+
+  // The idle rule, the guard and what leaves, read now.
+  function tick(): void {
+    const t = now()
+    for (const ev of [...kept.values()]) if (t - ev.sent >= KEEP_MS) kept.delete(ev.serial)
+    if (!alive() && !recentTaken && t - startedAt >= ANNOUNCE_MS) for (const ev of [...kept.values()]) if (own(ev)) kept.delete(ev.serial)
+    if (alive() && turn === 'idle') {
+      if (!reportedHere && guardSince !== undefined && !guardStopped && t - guardSince >= IDLE_MS) {
+        guardStopped = true
+        opts.log(`the idle rule stops: no event was reported taken since the start, ${Math.round(IDLE_MS / 1000)} s after a copy`)
+      }
+      if (!guardStopped) {
+        for (const ev of [...kept.values()].sort((a, b) => a.position - b.position)) {
+          if (ev.sentAgain) continue
+          if (t - Math.max(ev.handed, firstCall!, idleSince) >= IDLE_MS) sendAgain(ev, 'idle')
+        }
+      }
+    }
+    arm()
+  }
+
   // The session's word for one event: a taken line for each update id it
   // covers, and it leaves.
   function close(ev: Kept): void {
@@ -212,6 +263,7 @@ export function createTaken(opts: {
         n++
       }
       if (n) opts.log(`kept ${n} ${n === 1 ? 'event' : 'events'} an earlier server handed that the session has not yet reported taken`)
+      arm()
     },
 
     // Before deliver writes an item: its place, and for a copy through a
@@ -255,6 +307,7 @@ export function createTaken(opts: {
           position: id === ev.id ? ev.position : plan.position,
           handed: t, sent: ev.sent, sentAgain: true, item,
         })
+        arm()
         return () => keyArray(key)
       }
       // This server's own, kept while the module has shown a sign of life,
@@ -265,6 +318,7 @@ export function createTaken(opts: {
         id: keyId(key), key, chat: key.chat_id, updateIds: (item.done ?? []).map(s => s.update_id),
         position: plan.position, handed: t, sent: Number.isFinite(ts) ? ts : t, sentAgain: false, item,
       })
+      arm()
       return writesKey() ? () => keyArray(key) : none
     },
 
@@ -309,25 +363,13 @@ export function createTaken(opts: {
       if (highest > -Infinity) {
         for (const ev of [...kept.values()].filter(k => k.position < highest && !k.sentAgain).sort((a, b) => a.position - b.position)) sendAgain(ev, 'in order')
       }
+      arm()
       return n
     },
 
-    // Once a second: the idle rule, the guard and what leaves.
-    tick(): void {
-      const t = now()
-      for (const ev of [...kept.values()]) if (t - ev.sent >= KEEP_MS) kept.delete(ev.serial)
-      if (!alive() && !recentTaken && t - startedAt >= ANNOUNCE_MS) for (const ev of [...kept.values()]) if (own(ev)) kept.delete(ev.serial)
-      if (!alive() || turn !== 'idle') return
-      if (!reportedHere && guardSince !== undefined && !guardStopped && t - guardSince >= IDLE_MS) {
-        guardStopped = true
-        opts.log(`the idle rule stops: no event was reported taken since the start, ${Math.round(IDLE_MS / 1000)} s after a copy`)
-      }
-      if (guardStopped) return
-      for (const ev of [...kept.values()].sort((a, b) => a.position - b.position)) {
-        if (ev.sentAgain) continue
-        if (t - Math.max(ev.handed, firstCall!, idleSince) >= IDLE_MS) sendAgain(ev, 'idle')
-      }
-    },
+    // The idle rule, the guard and what leaves, read now; the armed timer
+    // calls it at each moment one falls due.
+    tick,
 
     // What the server keeps, for its tests.
     kept: () => [...kept.values()].sort((a, b) => a.position - b.position).map(ev => ({
