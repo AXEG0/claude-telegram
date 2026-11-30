@@ -11,6 +11,8 @@ import { TEXT_GAP_MS } from './batch.ts'
 import { buttonData, CLOSED, lock, PRESS_AGAIN } from './buttons.ts'
 import { PERMISSION_NOT_REPLAYED } from './arrivals.ts'
 import { row, session } from './fixtures/session.ts'
+import { failing } from './fixtures/failing.ts'
+import { prompt, type Line } from './fixtures/turns.ts'
 import { metaText } from './reply.ts'
 
 beforeEach(driveClock)
@@ -1272,4 +1274,273 @@ describe.skipIf(process.platform !== 'linux')('what a file work made, in the rec
     expect(results(dir, 1).map(l => l.outcome)).toEqual(['untranscribed', 'transcribed'])
     await channel.close()
   }, 20000)
+})
+
+// An owed entry as a server stopped in the hour leaves it: its start line,
+// then its done line with retrying_until, its first event handed.
+const owedDone = (u: Update, until: number, kind = 'voice') => {
+  const m = u.message as { chat: { id: number }; message_id: number }
+  return {
+    line: 'done', update_id: u.update_id, at: Date.now(), chat_id: String(m.chat.id), message_id: String(m.message_id), kind,
+    ms: { queued: 0, total: 300_000 }, outcome: kind === 'photo' ? 'photo missing' : 'untranscribed', reason: 'getFile: Gateway Timeout', retrying_until: until,
+  }
+}
+// A channel tag as Claude Code writes one around a notification it took, and
+// its record of a fold mid-turn: the queue record, then the attachment.
+const tag = (n: { content: string; meta: Record<string, string> }) =>
+  `<channel source="telegram" ${Object.entries(n.meta).map(([k, v]) => `${k}="${v.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"`).join(' ')}>\n${n.content}\n</channel>`
+const fold = (n: { content: string; meta: Record<string, string> }, t: number): Line[] => [
+  { type: 'queue-operation', timestamp: new Date(t).toISOString(), operation: 'remove', reason: 'absorbed_mid_turn', content: tag(n) },
+  { type: 'attachment', uuid: `fold-${n.meta.message_id}`, timestamp: new Date(t - 50).toISOString(), attachment: { type: 'queued_command', prompt: tag(n), commandMode: 'prompt', origin: { kind: 'channel', server: 'telegram' }, isMeta: true } } as Line,
+]
+const lateLines = (dir: string, id: number) => record(dir).filter(l => l.line === 'late' && l.update_id === id)
+const lateOf = (s: Server, message_id: string) => s.inbound().filter(n => n.meta.message_id === message_id && n.meta.late === 'true')
+const serverLog = (dir: string, s: Server) => readFileSync(join(dir, 'logs', `server-${s.serverPid()}.jsonl`), 'utf8')
+const callLines = (dir: string, s: Server, call: string) =>
+  readFileSync(join(dir, 'logs', `calls-${s.serverPid()}.jsonl`), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(l => l.call === call)
+const download = (s: Server, file_id: string, timeout = 10_000) => s.request('tools/call', { name: 'download_attachment', arguments: { file_id } }, timeout)
+
+describe.skipIf(process.platform !== 'linux')('an owed entry at a start, and download_attachment', () => {
+  test('I45 an owed note is resumed once, its late event sent once after a text sent at the start, the next start sends nothing, one near its window\'s end gives up then, and his resumed transcript gives no copy', async () => {
+    const dir = state(PEOPLE)
+    const note = voice(1, OWNER, 'v1')
+    const near = voice(2, OTHER, 'v2')
+    writeRecord(dir, [startLine(note), owedDone(note, Date.now() + 30 * 60_000), startLine(near), owedDone(near, Date.now() + 15_000)])
+    const s = await failing({
+      TELEGRAM_STT_OPENAI_KEY: 'test-key',
+      TELEGRAM_TEST_FILES: JSON.stringify(FILES),
+      TELEGRAM_TEST_RULES: JSON.stringify([
+        { method: 'getUpdates', times: 1, error: CONFLICT },
+        { method: 'getFile', has: '"file_id":"v1"', holdMs: 3000 },
+        { method: 'getFile', has: '"file_id":"v2"', error: { error_code: 504, description: 'Gateway Timeout' } },
+      ]),
+    }, dir)
+    const channel = s.channel
+    const turnStart = Date.now() - 2000
+    s.write(prompt('p0', Date.now(), '5', 1))
+    const t0 = Date.now()
+    await until(() => channel.stderr().includes('409 Conflict'), 4000)
+    await until(() => calls(dir).some(c => c.method === 'getUpdates' && !c.refused), 4000)
+    deliver(dir, [text(3, OWNER, 'sent after the start')])
+    await until(() => contents(channel).includes('sent after the start'), 2000)
+    expect(lateOf(channel, '101')).toEqual([])
+    await until(() => lateLines(dir, 1).length === 1, 10_000)
+    expect(contents(channel)).toEqual(['sent after the start', heard('v1')])
+    expect(lateOf(channel, '101')[0]!.meta).toMatchObject({ late: 'true', transcribed_by: 'gpt-transcribe' })
+    expect(channel.inbound().filter(n => n.meta.message_id === '101')).toHaveLength(1)
+    expect(lateLines(dir, 1)[0]).toMatchObject({ outcome: 'transcribed' })
+    // The near one gives up at its stored window's end, about 15 s on.
+    await until(() => lateLines(dir, 2).length === 1, 20_000)
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(14_000)
+    expect(Date.now() - t0).toBeLessThan(17_000)
+    const gave = lateOf(channel, '102')[0]!
+    expect(gave.content).toBe('(voice message)')
+    expect(gave.meta.attachment_file_id).toBe('v2')
+    expect(gave.meta.transcript_error).toContain('504')
+    // One resume line for each owed note, though onStart ran twice.
+    const log = serverLog(dir, channel)
+    expect(log.split('resuming owed update 1,').length - 1).toBe(1)
+    expect(log.split('resuming owed update 2,').length - 1).toBe(1)
+    expect(calls(dir).filter(c => c.method === 'getFile' && c.payload.file_id === 'v1')).toHaveLength(1)
+    // His resumed late transcript, folded mid-turn, is no copy of his words.
+    s.write(...fold(lateOf(channel, '101')[0]!, Date.now()))
+    expect(s.stop('done')).toEqual([0])
+    const due = await channel.request('tools/call', { name: 'owner_words_due', arguments: { start: turnStart, end: Date.now(), aborted: false } }, 40_000)
+    expect(JSON.parse(due.result.content[0].text).due).toEqual([])
+    await channel.close()
+    const next = server(dir)
+    await next.ready()
+    await until(() => polledBy(dir, next), 4000)
+    await wait(1000)
+    expect(next.inbound()).toEqual([])
+    await next.close()
+  }, 60000)
+
+  test('I46 an owed entry whose window ended while no server ran gets its give-up at once, however old, with no not replayed line; with speech to text off, the same', async () => {
+    const dir = state(PEOPLE)
+    const old = voice(1, OWNER, 'v1', seconds() - 25 * 60 * 60)
+    const recent = photo(2, OTHER, 'p1')
+    writeRecord(dir, [
+      startLine(old, Date.now() - 25 * HOUR, Date.now() - 25 * HOUR), owedDone(old, Date.now() - 24 * HOUR),
+      startLine(recent), owedDone(recent, Date.now() - 1000, 'photo'),
+    ])
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => lateLines(dir, 1).length === 1 && lateLines(dir, 2).length === 1, 4000)
+    const [a, b] = [lateOf(channel, '101')[0]!, lateOf(channel, '102')[0]!]
+    expect(a.content).toBe('(voice message)')
+    expect(a.meta.attachment_file_id).toBe('v1')
+    expect(a.meta.transcript_error).toContain('the server was stopped until after the window\'s end')
+    expect(b.content).toBe('(photo)')
+    expect(b.meta.attachment_file_id).toBe('p1')
+    expect(b.meta.image_path).toBeUndefined()
+    expect(record(dir).filter(l => l.outcome === 'not replayed')).toEqual([])
+    expect(called(dir, 'getFile')).toBe(false)
+    await channel.close()
+    const next = server(dir)
+    await next.ready()
+    await until(() => polledBy(dir, next), 4000)
+    await wait(1000)
+    expect(next.inbound()).toEqual([])
+    await next.close()
+    // Speech to text off at the start: the give-up at once, saying so.
+    const off = state(PEOPLE)
+    const note = voice(3, OWNER, 'v1')
+    writeRecord(off, [startLine(note), owedDone(note, Date.now() + 30 * 60_000)])
+    const quiet = server(off, [], { TELEGRAM_STT_OPENAI_KEY: '' })
+    await quiet.ready()
+    await until(() => lateLines(off, 3).length === 1, 4000)
+    expect(lateOf(quiet, '103')[0]!.meta.transcript_error).toContain('speech to text is off')
+    expect(called(off, 'getFile')).toBe(false)
+    await quiet.close()
+  }, 40000)
+
+  test('I47 the sender of an owed entry taken off the allowlist, before a start or while the work runs, gets no late event, its late line not admitted', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'] })
+    const shot = photo(1, OTHER, 'p1')
+    writeRecord(dir, [startLine(shot), owedDone(shot, Date.now() + 30 * 60_000, 'photo')])
+    const channel = server(dir, [], { TELEGRAM_ACCESS_MODE: '' })
+    await channel.ready()
+    await until(() => lateLines(dir, 1).length === 1, 4000)
+    expect(lateLines(dir, 1)[0]).toMatchObject({ outcome: 'not admitted' })
+    expect(channel.inbound()).toEqual([])
+    expect(called(dir, 'getFile')).toBe(false)
+    await channel.close()
+    // Taken off while the resumed work runs.
+    const live = state(PEOPLE)
+    const shot2 = photo(2, OTHER, 'p2')
+    writeRecord(live, [startLine(shot2), owedDone(shot2, Date.now() + 30 * 60_000, 'photo')])
+    const running = server(live, [{ method: 'getFile', holdMs: 3000 }], { TELEGRAM_ACCESS_MODE: '' })
+    await running.ready()
+    await until(() => called(live, 'getFile'), 4000)
+    writeFileSync(join(live, 'access.json'), JSON.stringify({ dmPolicy: 'allowlist', allowFrom: ['1'] }))
+    await until(() => lateLines(live, 2).length === 1, 8000)
+    expect(lateLines(live, 2)[0]).toMatchObject({ outcome: 'not admitted' })
+    expect(running.inbound()).toEqual([])
+    await running.close()
+  }, 40000)
+
+  test('I48 an owed note whose late event never completes, Claude Code gone, reaches the next server from its result line, with one transcription across both', async () => {
+    const dir = state()
+    const note = voice(1, OWNER, 'v1')
+    writeRecord(dir, [startLine(note), owedDone(note, Date.now() + 30 * 60_000)])
+    const channel = server(dir, [{ method: 'transcribe', holdMs: 5000 }])
+    await channel.ready()
+    await until(() => called(dir, 'transcribe'), 4000)
+    channel.child.stdout.destroy()
+    channel.child.stderr.destroy()
+    await until(() => results(dir, 1).length > 0, 8000)
+    await wait(1000)
+    expect(lateLines(dir, 1)).toEqual([])
+    channel.child.stdin.end()
+    await until(() => channel.exited(), EXIT_MS)
+    const next = server(dir)
+    await next.ready()
+    await until(() => next.inbound().length > 0, 6000)
+    await wait(1000)
+    expect(contents(next)).toEqual([heard('v1')])
+    expect(next.inbound()[0]!.meta.late).toBe('true')
+    expect(transcribed(dir, 'v1')).toHaveLength(1)
+    expect(lateLines(dir, 1)).toHaveLength(1)
+    await next.close()
+  }, 30000)
+
+  test('I49 an owed entry holding an older entry\'s result line before its newest start line runs its work again; one with a result line after it sends that, with no file call', async () => {
+    const dir = state()
+    const note = voice(1, OWNER, 'v1')
+    const older = { line: 'result', update_id: 1, at: Date.now() - HOUR, outcome: 'transcribed', text: 'an older message\'s words', path: join(dir, 'inbox', '1-u-v9.ogg'), transcribed_by: 'model-a' }
+    writeRecord(dir, [older, startLine(note), owedDone(note, Date.now() + 30 * 60_000)])
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => lateLines(dir, 1).length === 1, 6000)
+    expect(contents(channel)).toEqual([heard('v1')])
+    expect(transcribed(dir, 'v1')).toHaveLength(1)
+    await channel.close()
+    const kept = state()
+    const own = { line: 'result', update_id: 1, at: Date.now(), outcome: 'transcribed', text: 'the kept words', path: join(kept, 'inbox', '1-u-v1.ogg'), transcribed_by: 'model-b' }
+    writeRecord(kept, [startLine(note), owedDone(note, Date.now() + 30 * 60_000), own])
+    const again = server(kept)
+    await again.ready()
+    await until(() => lateLines(kept, 1).length === 1, 4000)
+    expect(contents(again)).toEqual(['[transcript] the kept words'])
+    expect(again.inbound()[0]!.meta).toMatchObject({ late: 'true', transcribed_by: 'model-b' })
+    expect(['getFile', 'download', 'transcribe'].some(m => called(kept, m))).toBe(false)
+    await again.close()
+  }, 30000)
+
+  test('I50 a getFile 400 on a voice note ends at once: the note arrives untranscribed with no retrying_ids, after one getFile call', async () => {
+    const dir = state()
+    const channel = server(dir, [{ method: 'getFile', error: { error_code: 400, description: 'Bad Request: invalid file_id' } }])
+    await channel.ready()
+    deliver(dir, [voice(1, OWNER, 'v1')])
+    await until(() => channel.inbound().length > 0, 4000)
+    const [note] = channel.inbound()
+    expect(note.content).toBe('(voice message)')
+    expect(note.meta.retrying_ids).toBeUndefined()
+    expect(note.meta.attachment_file_id).toBe('v1')
+    expect(note.meta.transcript_error).toContain('400')
+    await until(() => doneLine(dir, 1) !== undefined, 4000)
+    expect(doneLine(dir, 1).retrying_until).toBeUndefined()
+    expect(callLines(dir, channel, 'getFile')).toHaveLength(1)
+    await channel.close()
+  }, 20000)
+
+  test('I51 download_attachment tries a 504 again and returns the path, fails a 400 at once naming it and one try, and two calls at once for one file_id make one getFile call', async () => {
+    const dir = state()
+    const channel = server(dir, [
+      { method: 'getFile', has: '"file_id":"p1"', error: { error_code: 504, description: 'Gateway Timeout' }, times: 1 },
+      { method: 'getFile', has: '"file_id":"p2"', error: { error_code: 400, description: 'Bad Request: invalid file_id' } },
+      { method: 'getFile', has: '"file_id":"v1"', holdMs: 3000 },
+    ])
+    await channel.ready()
+    const got = await download(channel, 'p1')
+    expect(got.result.isError).toBeUndefined()
+    expect(got.result.content[0].text).toMatch(/-u-p1\.jpg$/)
+    expect(callLines(dir, channel, 'getFile')).toHaveLength(2)
+    const refused = await download(channel, 'p2')
+    expect(refused.result.isError).toBe(true)
+    expect(refused.result.content[0].text).toContain('400')
+    expect(refused.result.content[0].text).toContain('after 1 try')
+    expect(callLines(dir, channel, 'getFile')).toHaveLength(3)
+    const [x, y] = await Promise.all([download(channel, 'v1'), download(channel, 'v1')])
+    expect(x.result.content[0].text).toBe(y.result.content[0].text)
+    expect(callLines(dir, channel, 'getFile')).toHaveLength(4)
+    await channel.close()
+  }, 30000)
+
+  test('I52 a shutdown while an owed note\'s transcription is held, the next server started at once: one late event, each server\'s transcription counted, no result line from the stopped one', async () => {
+    const dir = state()
+    const note = voice(1, OWNER, 'v1')
+    writeRecord(dir, [startLine(note), owedDone(note, Date.now() + 30 * 60_000)])
+    const first = server(dir, [{ method: 'transcribe', holdMs: 8000 }])
+    await first.ready()
+    await until(() => called(dir, 'transcribe'), 4000)
+    const stopped = first.serverPid()
+    first.child.stdin.end()
+    const next = server(dir)
+    await next.ready()
+    await until(() => next.inbound().length > 0, 15_000)
+    await until(() => first.exited(), EXIT_MS)
+    expect(first.inbound()).toEqual([])
+    expect(contents(next)).toEqual([heard('v1')])
+    expect(lateLines(dir, 1)).toHaveLength(1)
+    expect(results(dir, 1)).toHaveLength(1)
+    const by = transcribed(dir, 'v1').map(c => (c.pid === stopped ? 'stopped' : 'next'))
+    expect(by).toEqual(['stopped', 'next'])
+    await next.close()
+  }, 40000)
+
+  test('I53 a download_attachment call whose getFile is held when the server shuts down answers with an error before the server exits, and no further getFile goes', async () => {
+    const dir = state()
+    const channel = server(dir, [{ method: 'getFile', holdMs: 60_000 }])
+    await channel.ready()
+    const call = download(channel, 'p1', 20_000)
+    await until(() => called(dir, 'getFile'), 4000)
+    channel.child.stdin.end()
+    const r = await call
+    expect(r.result.isError).toBe(true)
+    expect(r.result.content[0].text).toContain('shutting down')
+    await until(() => channel.exited(), EXIT_MS)
+    expect(calls(dir).filter(c => c.method === 'getFile')).toHaveLength(1)
+  }, 30000)
 })
