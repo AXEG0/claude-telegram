@@ -1021,14 +1021,13 @@ describe('line breaks', () => {
     ['list-item', '- a  \n  continued\n- b  \nclosing'],
     ['quote-lazy', '> a  \nb'],
     ['details', '<details><summary>S</summary>\n\nline a  \nline b\n\n</details>'],
-    ['footnote', 'Text[^1]\n\n[^1]: first  \n    second'],
+    ['footnote', 'Text[^1]\n\n[^1]: first  \nsecond'],
     ['bold', '**a  \nb**'],
     ['link-text', '[a  \nb](https://x.y)'],
     ['u-element', '<u>a  \nb</u>'],
     ['img-mid-line', 'intro <img src="https://telegram.org/example/photo.jpg"> more  \nline two  \nline three'],
     ['void-mid-line', 'intro <input type="checkbox"> more  \nline two  \nline three'],
     ['image-mid-line', 'intro ![](https://telegram.org/example/photo.jpg) more  \nline two  \nline three'],
-    ['time-image', `at ![12:37](tg://time?unix=${TIME})  \nnext`],
     ['time-image-format', `at ![12:37](tg://time?unix=${TIME}&format=t)  \nnext`],
     ['summary-two-lines', '<details><summary>first  \nsecond</summary>\n\nbody\n</details>'],
     ['escaped-backslash', 'x\\\\  \ny'],
@@ -1047,6 +1046,9 @@ describe('line breaks', () => {
       const md = BREAK_SHAPES.find(s => s.name === name)!.md
       expect([name, richMarkdown(md)]).toEqual([name, want])
     }
+    // A time written with no format takes the same rule as the page's form,
+    // any tg://time address, though Telegram refuses it whatever the pass does.
+    expect(richMarkdown(`at ![12:37](tg://time?unix=${TIME})\nnext`)).toBe(`at ![12:37](tg://time?unix=${TIME})  \nnext`)
     // An escaped backslash ends the line as text: main leaves it a soft break.
     expect((parse('x\\\\\ny').children[0] as any).children.map((c: any) => c.type)).toEqual(['text'])
   })

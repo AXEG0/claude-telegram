@@ -607,15 +607,15 @@ test('line breaks: a shape that differs is printed with Telegram\'s reading of e
   expect(b.said.filter(l => l.includes('Telegram read:'))).toHaveLength(2)
 })
 
-const timeShape = BREAK_SHAPES.find(s => s.name === 'time-image')!
+const timeShape = BREAK_SHAPES.find(s => s.name === 'time-image-format')!
 const REFUSAL = 'refused 400: Bad Request: RICH_MESSAGE_MARKDOWN_INVALID'
 test.each([
   ['both forms', (md: string) => md === richMarkdown(timeShape.md) || md === richMarkdown(timeShape.md, false),
-    [`DIFFERS  time-image: with the pass ${REFUSAL}; before it ${REFUSAL}`]],
+    [`DIFFERS  time-image-format: with the pass ${REFUSAL}; before it ${REFUSAL}`]],
   ['the pass\'s form alone', (md: string) => md === richMarkdown(timeShape.md),
-    [`DIFFERS  time-image: with the pass ${REFUSAL}; before it taken`]],
+    [`DIFFERS  time-image-format: with the pass ${REFUSAL}; before it taken`]],
   ['the form before the pass alone', (md: string) => md === richMarkdown(timeShape.md, false),
-    [`DIFFERS  time-image: with the pass taken; before it ${REFUSAL}`]],
+    [`DIFFERS  time-image-format: with the pass taken; before it ${REFUSAL}`]],
   ['the form an edit starts from', (md: string) => md === 'line\n• a\n• b\nclosing',
     [`DIFFERS  reported: with the pass taken; before it ${REFUSAL}`, `DIFFERS  reported-edit: before the pass ${REFUSAL}, so the pass's edit was not sent`]],
 ] as [string, (md: string) => boolean, string[]][])('line breaks: a refusal of %s names each form\'s answer', async (_, refuse, lines) => {

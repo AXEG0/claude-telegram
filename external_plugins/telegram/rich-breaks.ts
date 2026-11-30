@@ -31,7 +31,10 @@ export const BREAK_SHAPES: BreakShape[] = [
   { name: 'list-item', md: '- a\n  continued\n- b\nclosing', judge: 'breaks' },
   { name: 'quote-lazy', md: '> a\nb', judge: 'breaks' },
   { name: 'details', md: '<details><summary>S</summary>\n\nline a\nline b\n\n</details>', judge: 'breaks' },
-  { name: 'footnote', md: 'Text[^1]\n\n[^1]: first\n    second', judge: 'breaks' },
+  // The footnote's second line as a lazy line of its definition: Telegram
+  // reads a line indented four spaces under a definition as a code block of
+  // its own, outside the footnote, where the plugin's parser keeps it in.
+  { name: 'footnote', md: 'Text[^1]\n\n[^1]: first\nsecond', judge: 'breaks' },
   { name: 'bare-link', md: 'see https://x.y/z\nnext', judge: 'breaks' },
   { name: 'bold', md: '**a\nb**', judge: 'breaks' },
   { name: 'link-text', md: '[a\nb](https://x.y)', judge: 'breaks' },
@@ -39,9 +42,11 @@ export const BREAK_SHAPES: BreakShape[] = [
   { name: 'img-mid-line', md: `intro <img src="${PHOTO}"> more\nline two\nline three`, judge: 'breaks' },
   { name: 'void-mid-line', md: 'intro <input type="checkbox"> more\nline two\nline three', judge: 'breaks' },
   { name: 'image-mid-line', md: `intro ![](${PHOTO}) more\nline two\nline three`, judge: 'breaks' },
-  { name: 'time-image', md: `at ![12:37](tg://time?unix=${TIME})\nnext`, judge: 'breaks' },
-  // The same time as the page's Rich Markdown sample writes one, with its
-  // format, so a refusal of either form tells which form Telegram takes.
+  // A time as the page's Rich Markdown sample writes one, with its format.
+  // Telegram refuses a time written with no format as a photo whose address is
+  // invalid (RICH_MESSAGE_PHOTO_URL_INVALID), before the pass and with it
+  // alike, so that form reads nothing of the pass; the pass treats both forms
+  // by one rule, any tg://time address.
   { name: 'time-image-format', md: `at ![12:37](tg://time?unix=${TIME}&format=t)\nnext`, judge: 'breaks' },
   { name: 'summary-two-lines', md: '<details><summary>first\nsecond</summary>\n\nbody\n</details>', judge: 'breaks' },
   { name: 'escaped-backslash', md: 'x\\\\\ny', judge: 'breaks' },
