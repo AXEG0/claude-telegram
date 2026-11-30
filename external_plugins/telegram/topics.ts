@@ -161,17 +161,18 @@ export function createTopics(opts: { file: string; lockFile: string; log?: (line
 }
 export type Topics = ReturnType<typeof createTopics>
 
-// The list list_topics returns for a chat: newest first, each topic's number,
-// its name cleaned for one line, marked when only its name at creation is
-// known, when it was last seen and whether it is closed, then the line on
-// General and on what the record can know.
+// The list list_topics returns for a chat: first the line on General and on
+// what the record can know, so a tool answer the session cuts short drops only
+// the oldest topics, then newest first each topic's number, its name cleaned
+// for one line, marked when only its name at creation is known, when it was
+// last seen and whether it is closed.
 export function topicList(topics: Record<string, Topic>, clean: (name: string) => string): string {
   const rows = Object.entries(topics).sort(([, a], [, b]) => b.seen - a.seen).map(([id, t]) => {
     const name = t.name === undefined ? 'name unknown' : `"${clean(t.name)}"${t.source === 'message' ? ' (name at creation, a later rename may be unseen)' : ''}`
     return `message_thread_id ${id}: ${name}, last seen ${new Date(t.seen).toISOString()}${t.closed ? ', closed' : ''}`
   })
   return [
-    ...(rows.length ? rows : ['No topics seen in this chat.']),
     'A message sent with no message_thread_id goes to General. The list holds only the topics this bot has seen since its record began.',
+    ...(rows.length ? rows : ['No topics seen in this chat.']),
   ].join('\n')
 }

@@ -415,7 +415,7 @@ describe.skipIf(process.platform !== 'linux')('a chat with topics', () => {
     await channel.close()
   }, 30000)
 
-  test('list_topics names the topics the record holds, newest first, with their names cleaned, the mark on a name at creation until a rename, closed topics marked and the General line; a chat on no list is refused; a server that polls nothing reads the same', async () => {
+  test('list_topics names the topics the record holds, newest first, with their names cleaned, the mark on a name at creation until a rename, closed topics marked, the General line first; a chat on no list is refused; a server that polls nothing reads the same', async () => {
     const dir = state(ACCESS)
     const channel = polling(dir)
     await channel.ready()
@@ -433,17 +433,17 @@ describe.skipIf(process.platform !== 'linux')('a chat with topics', () => {
     const seen = (id: string) => new Date(topicsOf(dir)['-200']![id]!.seen).toISOString()
     const GENERAL = 'A message sent with no message_thread_id goes to General. The list holds only the topics this bot has seen since its record began.'
     expect(ok(await tool(channel, 'list_topics', { chat_id: '-200' }))).toBe([
+      GENERAL,
       `message_thread_id 9: "Jobs" (name at creation, a later rename may be unseen), last seen ${seen('9')}`,
       `message_thread_id 8: "${metaText(ODD, 128)}", last seen ${seen('8')}, closed`,
       `message_thread_id 7: "Health", last seen ${seen('7')}`,
-      GENERAL,
     ].join('\n'))
     expect(metaText(ODD, 128)).not.toContain('\n')
 
     deliver(dir, [up(service(g, 9, { forum_topic_edited: { name: 'Jobs board' } }, t))])
     await until(() => topicsOf(dir)['-200']?.['9']?.name === 'Jobs board', 6000)
     const now = ok(await tool(channel, 'list_topics', { chat_id: '-200' }))
-    expect(now.split('\n')[0]).toBe(`message_thread_id 9: "Jobs board", last seen ${seen('9')}`)
+    expect(now.split('\n')[1]).toBe(`message_thread_id 9: "Jobs board", last seen ${seen('9')}`)
 
     const refused = await tool(channel, 'list_topics', { chat_id: '-300' })
     expect(refused.isError).toBe(true)

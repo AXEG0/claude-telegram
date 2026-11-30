@@ -106,16 +106,25 @@ test('a topic is read from a message only when Telegram marks it a topic message
   expect(topicOf(undefined)).toBeUndefined()
 })
 
-test('the list names each topic newest first, cleaned, marked when only its name at creation is known, closed, then General', () => {
+// General's line comes first, so a tool answer the session cuts short drops
+// only the oldest topics.
+test('the list opens with General, then names each topic newest first, cleaned, marked when only its name at creation is known, closed', () => {
   const list = topicList({
     7: { name: 'Old', source: 'created', named: 1, seen: 1_000 },
     8: { name: 'Jobs', source: 'message', seen: 3_000 },
     9: { seen: 2_000, closed: true },
   }, n => n.toUpperCase())
   expect(list.split('\n')).toEqual([
+    'A message sent with no message_thread_id goes to General. The list holds only the topics this bot has seen since its record began.',
     'message_thread_id 8: "JOBS" (name at creation, a later rename may be unseen), last seen 1970-01-01T00:00:03.000Z',
     'message_thread_id 9: name unknown, last seen 1970-01-01T00:00:02.000Z, closed',
     'message_thread_id 7: "OLD", last seen 1970-01-01T00:00:01.000Z',
+  ])
+})
+
+test('a list with no topics opens with General, then says none were seen', () => {
+  expect(topicList({}, n => n).split('\n')).toEqual([
     'A message sent with no message_thread_id goes to General. The list holds only the topics this bot has seen since its record began.',
+    'No topics seen in this chat.',
   ])
 })
