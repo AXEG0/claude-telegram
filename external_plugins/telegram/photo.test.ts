@@ -19,6 +19,13 @@ describe('a file\'s route', () => {
     for (const f of ['/w/demo.mp4', '/w/report.pdf', '/w/README', '/w/demo.gif.txt', '/w/.gif']) expect({ f, route: routeOf(f, 1000) }).toEqual({ f, route: 'document' })
   })
 
+  test('over the size Telegram takes as a photo, a .gif is still an animation, a .png goes as a document in a photo\'s place, and a .txt stays a document', () => {
+    expect(routeOf('/w/demo.gif', PHOTO_MAX_BYTES + 1)).toBe('animation')
+    expect(routeOf('/w/big.png', PHOTO_MAX_BYTES)).toBe('photo')
+    expect(routeOf('/w/big.png', PHOTO_MAX_BYTES + 1)).toBe('image-document')
+    expect(routeOf('/w/notes.txt', PHOTO_MAX_BYTES + 1)).toBe('document')
+  })
+
   test('the photo test takes a .png in either case, and not a .pdf, a name with no extension or a .gif', () => {
     expect(asPhoto('/tmp/chart.png', 1000)).toBe(true)
     expect(asPhoto('/tmp/CHART.PNG', 1000)).toBe(true)
@@ -53,6 +60,8 @@ test('the words that name a file\'s message are its route and its name', () => {
   expect(fileWords('/w/chart.png', 'document')).toBe('(document: chart.png)')
   // After a fallback the words follow the route the file went by.
   expect(fileWords('/w/demo.gif', 'photo')).toBe('(photo: demo.gif)')
+  // A document in an image's place is named a document.
+  expect(fileWords('/w/big.png', 'image-document')).toBe('(document: big.png)')
 })
 
 test('after a 400 an animation goes once more as a photo, or over the size Telegram takes as a photo as a document in its place, a photo goes as a document, and a document goes no further', () => {

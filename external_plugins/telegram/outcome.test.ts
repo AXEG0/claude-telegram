@@ -7,6 +7,7 @@ import { createServer, type Server, type Socket } from 'node:net'
 import { Api, GrammyError, HttpError } from 'grammy'
 import { GaveUp, withinLimit } from './buttons.ts'
 import { inStall, outcomeOf, outcomeText, photoRefused, SendOutcome, stallVerdict, stopped, UNKNOWN_EDIT, UNKNOWN_SEND } from './outcome.ts'
+import { PHOTO_MAX_BYTES } from './photo.ts'
 
 const servers: Server[] = []
 afterEach(() => { for (const s of servers.splice(0)) s.close() })
@@ -198,9 +199,12 @@ describe('a photo Telegram refused', () => {
     expect(photoRefused(new Error('Bad Request: PHOTO_INVALID_DIMENSIONS'))).toBeUndefined()
   })
 
-  test('a stop\'s note of the images that went as documents ends its text, after the kept buttons\' words', () => {
-    const others = [{ id: 101, name: 'thin.png', route: 'image-document' as const, refusals: [{ route: 'photo' as const, description: 'Bad Request: PHOTO_INVALID_DIMENSIONS' }] }]
-    const note = '; went in another form: 101 thin.png as a document (as a photo, Telegram answered 400: Bad Request: PHOTO_INVALID_DIMENSIONS)'
+  test('a stop\'s note of the images that went as documents ends its text, after the kept buttons\' words, each with its refusal or its size', () => {
+    const others = [
+      { id: 101, name: 'thin.png', route: 'image-document' as const, refusals: [{ route: 'photo' as const, description: 'Bad Request: PHOTO_INVALID_DIMENSIONS' }] },
+      { id: 102, name: 'big.png', route: 'image-document' as const, refusals: [], size: PHOTO_MAX_BYTES + 1 },
+    ]
+    const note = `; went in another form: 101 thin.png as a document (as a photo, Telegram answered 400: Bad Request: PHOTO_INVALID_DIMENSIONS), 102 big.png as a document (${PHOTO_MAX_BYTES + 1} bytes, over the ${PHOTO_MAX_BYTES} Telegram takes as a photo)`
     const unknown = { sent: 'unknown' as const, cause: 'Telegram answered 504: Gateway Timeout' }
     expect(stopped({ outcome: unknown, part: 3, total: 3, sent: [100, 101], kept: true, others }).message).toBe(
       `part 3 of 3: ${UNKNOWN_SEND} (Telegram answered 504: Gateway Timeout); sent so far: 2 message(s) (ids: 100, 101); never tried: none; its buttons are kept, so a press on them counts if it arrives${note}`)
@@ -213,5 +217,9 @@ describe('a photo Telegram refused', () => {
     const e = stopped({ outcome: { sent: 'unknown', cause }, part: 2, total: 3, sent: [100] })
     const since = '2026-11-29T12:00:00.000Z'
     expect(inStall(e.message, since)).toBe(`part 2 of 3: ${stallVerdict(since)} (${cause}); sent so far: 1 message(s) (ids: 100); never tried: part 3`)
+    // The photo's refusal and the document's own outcome, as the reply hands
+    // them over, read the same.
+    const refused = stopped({ outcome: { sent: 'unknown', cause: 'Telegram answered 504: Gateway Timeout' }, part: 2, total: 3, sent: [100], refusals: [{ route: 'photo', description: 'Bad Request: PHOTO_INVALID_DIMENSIONS' }], route: 'image-document' })
+    expect(refused.message).toBe(e.message)
   })
 })

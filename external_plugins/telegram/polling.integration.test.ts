@@ -2251,13 +2251,15 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     }
   }, 15000)
 
-  test('a file Telegram refuses for a moved group stops the reply with its stop text, then names the new id, a reply of the file alone with no text too', async () => {
+  test('a file Telegram refuses for a moved group stops the reply with its stop text, then names the new id, a reply of the file alone with no text and a .gif too', async () => {
     const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: MOVED_GROUPS })
     mkdirSync(join(dir, 'inbox'))
     writeFileSync(join(dir, 'inbox', 'chart.png'), 'png')
+    writeFileSync(join(dir, 'inbox', 'demo.gif'), 'gif')
     // The photo refused with a 400 goes once more as a document, which the
-    // moved group refuses the same way, so the stop names both refusals.
-    const sender = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_TEST_RULES: JSON.stringify([upgraded({ method: 'sendPhoto' }), upgraded({ method: 'sendDocument' })]) })
+    // moved group refuses the same way, so the stop names both refusals; an
+    // animation refused so goes as a photo first.
+    const sender = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_TEST_RULES: JSON.stringify([upgraded({ method: ['sendPhoto', 'sendAnimation'] }), upgraded({ method: 'sendDocument' })]) })
     await sender.ready()
     const refusals = `as a photo, Telegram answered 400: ${UPGRADED}; as a document, Telegram answered 400: ${UPGRADED}`
     const words = failure(await toolCall(sender, 'reply', { chat_id: '-100', text: 'with a photo', files: [join(dir, 'inbox', 'chart.png')] }))
@@ -2270,6 +2272,12 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     const alone = failure(await toolCall(sender, 'reply', { chat_id: '-100', files: [join(dir, 'inbox', 'chart.png')] }))
     expect(alone).toBe(`reply failed: not sent (${refusals})${MOVED_100}`)
     expect(calls(dir).slice(before).filter(c => c.method.startsWith('send')).map(c => c.method)).toEqual(['sendPhoto', 'sendDocument'])
+    // A text and a .gif: the animation, the photo and the document are each
+    // refused, and the stop names the three refusals, then the new id.
+    const beforeGif = calls(dir).length
+    const gif = failure(await toolCall(sender, 'reply', { chat_id: '-100', text: 'with a gif', files: [join(dir, 'inbox', 'demo.gif')] }))
+    const gifText = calls(dir).slice(beforeGif).find(c => c.method === 'sendMessage' && c.message_id !== undefined)!.message_id
+    expect(gif).toBe(`reply failed: part 2 of 2: not sent (as an animation, Telegram answered 400: ${UPGRADED}; ${refusals}); sent so far: 1 message(s) (ids: ${gifText}); never tried: none${MOVED_100}`)
     await sender.close()
   }, 15000)
 })

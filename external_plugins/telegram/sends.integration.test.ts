@@ -268,6 +268,20 @@ describe.skipIf(process.platform !== 'linux')('each file goes by its kind: a pho
     await srv.close()
   }, 15000)
 
+  test('a .gif over the size Telegram takes as a photo, refused as an animation, goes once more as a document, its content type detection off, with no photo', async () => {
+    const dir = state()
+    const file = inbox(dir)
+    truncateSync(file('demo.gif'), PHOTO_MAX_BYTES + 1)
+    const srv = await server(dir, { rules: [refuse('sendAnimation', NO_ANIMATIONS)] })
+    const answer = ok(await tool(srv, 'reply', { chat_id: '1', text: 'the demo', files: [file('demo.gif')] }, 30_000))
+    expect(sends(dir).map(c => [c.method, fileOf(c), c.payload.disable_content_type_detection])).toEqual([
+      ['sendMessage', undefined, undefined], ['sendAnimation', 'file:demo.gif', undefined], ['sendDocument', 'file:demo.gif', 'true'],
+    ])
+    expect(calls(dir).filter(c => c.method === 'sendPhoto')).toEqual([])
+    expect(answer).toBe(`sent 2 parts (ids: 100, 101); what each holds: 100 text, 101 file; went in another form: 101 demo.gif as a document (as an animation, Telegram answered 400: ${NO_ANIMATIONS})`)
+    await srv.close()
+  }, 40000)
+
   test('a reply that stops on a later file names the .gif that went as a photo before it, at the end of its stop text', async () => {
     const dir = state()
     const file = inbox(dir)
@@ -758,6 +772,38 @@ describe.skipIf(process.platform !== 'linux')('an image Telegram will not take a
     expect(doc.payload.disable_content_type_detection).toBe('true')
     expect(record(dir).entries).toEqual([expect.objectContaining({ chat: '1', message: doc.message_id, rows: [['Yes', 'No']] })])
     expect(answer).toBe(`sent 2 parts (ids: 100, 101); buttons on message ${doc.message_id}; what each holds: 100 text, 101 file; went in another form: 101 big.png as a document (${PHOTO_MAX_BYTES + 1} bytes, over the ${PHOTO_MAX_BYTES} Telegram takes as a photo)`)
+    await srv.close()
+  }, 40000)
+
+  test('beside an animation and a plain document, only the document in a refused photo\'s place goes with its content type detection off', async () => {
+    const dir = state()
+    const srv = await server(dir, { rules: [REFUSE_THIN] })
+    const answer = ok(await tool(srv, 'reply', { chat_id: '1', text: 'three files', files: inbox(dir, 'thin.png', 'demo.gif', 'notes.txt') }))
+    expect(sends(dir).map(c => [c.method, c.payload.photo ?? c.payload.animation ?? c.payload.document ?? null, c.refused ?? null, c.payload.disable_content_type_detection ?? null])).toEqual([
+      ['sendMessage', null, null, null],
+      ['sendPhoto', 'file:thin.png', 'Bad Request: PHOTO_INVALID_DIMENSIONS', null],
+      ['sendDocument', 'file:thin.png', null, 'true'],
+      ['sendAnimation', 'file:demo.gif', null, null],
+      ['sendDocument', 'file:notes.txt', null, null],
+    ])
+    expect(answer).toBe(`sent 4 parts (ids: 100, 101, 102, 103); what each holds: 100 text, 101 file, 102 file, 103 file; went in another form: 101 thin.png as a document ${AS_PHOTO}`)
+    await srv.close()
+  }, 15000)
+
+  test('beside an animation and a plain document, only an image over the size Telegram takes as a photo goes as a document with its content type detection off', async () => {
+    const dir = state()
+    const srv = await server(dir)
+    const [big, demo, notes] = inbox(dir, 'big.png', 'demo.gif', 'notes.txt')
+    truncateSync(big!, PHOTO_MAX_BYTES + 1)
+    const answer = ok(await tool(srv, 'reply', { chat_id: '1', text: 'three files', files: [big, demo, notes] }, 30_000))
+    expect(sends(dir).map(c => [c.method, c.payload.photo ?? c.payload.animation ?? c.payload.document ?? null, c.payload.disable_content_type_detection ?? null])).toEqual([
+      ['sendMessage', null, null],
+      ['sendDocument', 'file:big.png', 'true'],
+      ['sendAnimation', 'file:demo.gif', null],
+      ['sendDocument', 'file:notes.txt', null],
+    ])
+    expect(calls(dir).filter(c => c.method === 'sendPhoto')).toEqual([])
+    expect(answer).toBe(`sent 4 parts (ids: 100, 101, 102, 103); what each holds: 100 text, 101 file, 102 file, 103 file; went in another form: 101 big.png as a document (${PHOTO_MAX_BYTES + 1} bytes, over the ${PHOTO_MAX_BYTES} Telegram takes as a photo)`)
     await srv.close()
   }, 40000)
 
