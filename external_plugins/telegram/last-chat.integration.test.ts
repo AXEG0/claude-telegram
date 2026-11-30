@@ -95,6 +95,18 @@ const typing = (dir: string, s: Server): string[] => calls(dir).filter(c => c.pi
 const panelSends = (dir: string, s: Server): Call[] => calls(dir).filter(c => c.pid === s.serverPid() && c.method === 'sendMessage' && /^(🤖|🐚)/u.test(c.payload.text ?? ''))
 const sendsOf = (dir: string, s: Server): Call[] => calls(dir).filter(c => c.pid === s.serverPid() && c.method === 'sendMessage')
 
+// A press on Yes of a reply with buttons the server sends into the chat, as
+// Telegram returns it: the record of buttons holds its keyboard open.
+async function buttonPress(dir: string, s: Server, update_id: number, from: User, chat: { id: number; type: string }): Promise<Update> {
+  const text = `Pick one, ${update_id}`
+  const r = (await s.request('tools/call', { name: 'reply', arguments: { chat_id: String(chat.id), text, buttons: [['Yes', 'No']] } })).result
+  expect(r.isError).toBeFalsy()
+  const sent = calls(dir).find(c => c.method === 'sendMessage' && c.payload.text === text)!
+  const markup = typeof sent.payload.reply_markup === 'string' ? JSON.parse(sent.payload.reply_markup) : sent.payload.reply_markup
+  const data = markup.inline_keyboard.flat().find((b: any) => b.text === 'Yes').callback_data
+  return { update_id, callback_query: { id: `cb${update_id}`, chat_instance: 'c', data, from,
+    message: { message_id: sent.message_id, date: seconds(), chat, text, reply_markup: markup } } }
+}
 // Typing for a turn no message started and the shells message, each to the
 // chats it went to. The wait runs to its limit without failing, so the
 // caller's check names the chats that got each, or none.
@@ -155,15 +167,7 @@ describe.skipIf(process.platform !== 'linux')('the private chat that last wrote,
     ['a message', async () => message(2, PERSON, 'later')],
     ['an edit', async () => edited(2, PERSON, 'later, edited')],
     ['a reaction', async () => reacted(2, PERSON)],
-    ['an answer-button press', async (dir, s) => {
-      const r = (await s.request('tools/call', { name: 'reply', arguments: { chat_id: '5', text: 'Pick one', buttons: [['Yes', 'No']] } })).result
-      expect(r.isError).toBeFalsy()
-      const sent = calls(dir).find(c => c.method === 'sendMessage' && c.payload.text === 'Pick one')!
-      const markup = typeof sent.payload.reply_markup === 'string' ? JSON.parse(sent.payload.reply_markup) : sent.payload.reply_markup
-      const data = markup.inline_keyboard.flat().find((b: any) => b.text === 'Yes').callback_data
-      return { update_id: 2, callback_query: { id: 'cb2', chat_instance: 'c', data, from: PERSON,
-        message: { message_id: sent.message_id, date: seconds(), chat: dmOf(PERSON), text: 'Pick one', reply_markup: markup } } }
-    }],
+    ['an answer-button press', async (dir, s) => buttonPress(dir, s, 2, PERSON, dmOf(PERSON))],
   ]
   test.each(laterEvent)('of two people allowed, the later writer by %s keeps typing and the subagents message after a restart', async (_, event) => {
     const dir = state(BOTH)
@@ -217,10 +221,29 @@ describe.skipIf(process.platform !== 'linux')('the private chat that last wrote,
     await s.close()
   }, 20000)
 
-  test('a message in a group after the private chat wrote moves no chat: after a restart, typing and the subagents message go to the private chat alone', async () => {
+  // An admitted group that needs no mention, and the events of each kind that
+  // come in it after the private chat wrote: a message; the same message, then
+  // its edit to new text; a press on a reply with buttons sent to the group.
+  const GROUP = { id: -100, type: 'supergroup', title: 'g' }
+  const inGroup = (update_id: number, text: string): Update => ({ update_id, message: { message_id: 102, date: seconds(), from: OWNER, chat: GROUP, text } })
+  const groupEvents: [string, (dir: string, s: Server) => Promise<Update[]>][] = [
+    ['a message', async () => [inGroup(2, 'in the group')]],
+    ['an edit', async () => [inGroup(2, 'in the group'), { update_id: 3, edited_message: { message_id: 102, date: seconds() - 60, edit_date: seconds(), from: OWNER, chat: GROUP, text: 'in the group, edited' } }]],
+    ['an answer-button press', async (dir, s) => [await buttonPress(dir, s, 2, OWNER, GROUP)]],
+  ]
+  test.each(groupEvents)('%s in a group after the private chat wrote moves no chat: after a restart, typing and the subagents message go to the private chat alone', async (kind, events) => {
     const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: { '-100': { requireMention: false } } })
-    const group = { id: -100, type: 'supergroup', title: 'g' }
-    await first(dir, [message(1, OWNER, 'in private'), { update_id: 2, message: { message_id: 102, date: seconds(), from: OWNER, chat: group, text: 'in the group' } }])
+    const s1 = await polling(dir)
+    deliver(dir, [message(1, OWNER, 'in private')])
+    await until(() => done(dir, 1), 6000)
+    for (const update of await events(dir, s1)) {
+      deliver(dir, [update])
+      await until(() => done(dir, update.update_id), 6000)
+    }
+    // The group's event reached the session from the group, so it passed the
+    // gate to its setter's line.
+    expect(s1.inbound().map(n => n.meta.chat_id)).toEqual(kind === 'an edit' ? ['1', '-100', '-100'] : ['1', '-100'])
+    await s1.close()
     expect(kept(dir)).toMatchObject({ chat_id: '1', update_id: 1 })
     const s = await polling(dir)
     expect(await served(dir, s, '1')).toEqual({ typed: ['1'], panels: ['1'] })
