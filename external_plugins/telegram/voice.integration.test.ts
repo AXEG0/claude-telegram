@@ -1522,6 +1522,8 @@ describe.skipIf(process.platform !== 'linux')('an owed entry at a start, and dow
     await until(() => next.inbound().length > 0, 15_000)
     await until(() => first.exited(), EXIT_MS)
     expect(first.inbound()).toEqual([])
+    // Its transcription was aborted as the close began, never left to finish.
+    expect(first.stderr()).toContain('speech to text failed: the server is shutting down')
     expect(contents(next)).toEqual([heard('v1')])
     expect(lateLines(dir, 1)).toHaveLength(1)
     expect(results(dir, 1)).toHaveLength(1)
