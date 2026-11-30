@@ -161,4 +161,27 @@ describe.skipIf(process.platform !== 'linux')('the format of reply and edit_mess
     }
     await srv.close()
   }, 20000)
+
+  test('with rich messages on, a line right under another goes with two spaces before its line ending in a rich reply and edit; text and markdownv2 go byte for byte as written', async () => {
+    const { dir, srv } = await sender(true)
+    const text = 'line\n• a\n• b\nclosing'
+    const spaced = 'line  \n• a  \n• b  \nclosing'
+    for (const [name, args, want] of [
+      ['reply', { chat_id: '1', text }, { rich_message: { markdown: spaced } }],
+      ['edit_message', { chat_id: '1', message_id: '7', text }, { rich_message: { markdown: spaced } }],
+      ['reply', { chat_id: '1', text, format: 'text' }, { text }],
+      ['edit_message', { chat_id: '1', message_id: '7', text, format: 'text' }, { text }],
+      ['reply', { chat_id: '1', text, format: 'markdownv2' }, { text, parse_mode: 'MarkdownV2' }],
+      ['edit_message', { chat_id: '1', message_id: '7', text, format: 'markdownv2' }, { text, parse_mode: 'MarkdownV2' }],
+    ] as [string, any, Record<string, unknown>][]) {
+      const from = calls(dir).length
+      const r = await tool(srv, name, args)
+      expect(r.isError).not.toBe(true)
+      const made = calls(dir).slice(from).filter(c => c.method !== 'getChatMember')
+      expect(made).toHaveLength(1)
+      const sent = Object.fromEntries(Object.keys(want).map(k => [k, made[0]!.payload[k]]))
+      expect([name, args.format, sent]).toEqual([name, args.format, want])
+    }
+    await srv.close()
+  }, 20000)
 })

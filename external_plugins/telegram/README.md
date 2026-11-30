@@ -1115,7 +1115,12 @@ gets one blank line above it, quote markers included, unless that would take its
 part past the part's size or block limit or the table past Telegram's 20 columns
 or 16 levels, or the table sits where Telegram's reading was never checked, such
 as inside raw HTML or with a picture in a cell; such a table goes out as
-written.
+written. A line written right under another inside a paragraph shows on its
+own line: it goes out with two spaces at its end, Markdown's own line break.
+Code, tables and headings keep theirs, and text and markdownv2 replies are
+sent as written. A line next to a picture, a `<br>`, a `<details>` or
+`<summary>` tag, or next to or inside an HTML link or block, goes out as
+written, since Telegram's reading of a break there was never checked.
 
 A long reply goes out in parts cut between top-level blocks, each within the
 size and block count Telegram renders whole. A `<details>` section stays in one
@@ -1677,7 +1682,7 @@ for a photo, one byte apart, beside a smaller one Telegram takes as a photo, a
 sent as animations: one of twenty frames that moves, whose answer must hold an
 animation, and one of a single frame, whose answer must hold a GIF document
 alone, as Telegram keeps a GIF of one picture; rich messages, whose answers the
-stand-in also shapes, are not covered:
+stand-in also shapes, are not covered by these cases:
 
     TELEGRAM_LIVE_CHECK_TOKEN=<bot token> bun live-check.ts --chat <chat id>
 
@@ -1687,6 +1692,19 @@ plugin's own 50MB cap, which sets the plugin's bound for a photo; it runs again
 whenever a live run shows the two size cases differing. It exits 0 when it
 prints that size, and 2 when it settles nothing or refuses its arguments,
 always saying why.
+
+`bun live-check.ts --chat <chat id> --rich-breaks`, with the same token, runs
+no stand-in: it sends each line-break shape of `rich.test.ts`
+(`rich-breaks.ts`) as a rich message, as written and as the plugin's pass
+writes it, reads how Telegram parsed each, and exits 0 when every line the
+pass breaks comes back on its own line, each such shape as written comes back
+joined, and a shape the pass leaves because a `<br>` already breaks the line
+or a formula or picture stands as a block there comes back that way, 1 when
+any differs, and 2 when it could not run or delete every message. It checks
+first that the pass leaves byte for byte each shape it should leave, and exits
+1 before any call when it does not. Three shapes the pass leaves, a formula
+and an inline `<code>` across two lines and the line above a `<details>`, are
+printed with Telegram's reading and judged by no rule.
 
 It takes the token from that variable alone and the chat from `--chat`, and
 refuses before any call without either. Each message goes to the chat

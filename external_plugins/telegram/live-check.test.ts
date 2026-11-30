@@ -10,7 +10,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { crc32 } from 'zlib'
-import { buildGif, CASES, CONTROL_BYTES, GIFS, MOVING_FRAMES, photoEdge, pictureBytes, PLUGIN_CAP, runCases, show, SIDE, sizePair, sizePng, squareFrame, TEXT_MAX, WEBP_BYTES, webpTwin, type EdgeRun, type Seen } from './live-check.ts'
+import { buildGif, CASES, CONTROL_BYTES, GIFS, MOVING_FRAMES, photoEdge, pictureBytes, PLUGIN_CAP, richBreaks, runCases, show, SIDE, sizePair, sizePng, squareFrame, TEXT_MAX, WEBP_BYTES, webpTwin, type EdgeRun, type Seen } from './live-check.ts'
+import { richMarkdown } from './rich.ts'
+import { BREAK_SHAPES } from './rich-breaks.ts'
 import { PHOTO_MAX_BYTES } from './photo.ts'
 import { SENDS } from './fixtures/sends.ts'
 import { withCounts } from './fixtures/uploads.ts'
@@ -506,4 +508,99 @@ test('the edge search takes --photo-edge bare, and a value after it is refused w
   expect(r.err).toContain('[--photo-edge]')
   expect(r.out).toBe('')
   expect(r.calls).toEqual([])
+}, BOUND)
+
+// The line-break mode, on a fake Telegram that reads a rich message as the
+// mode expects Telegram to: two spaces before a line ending, or a <br>, break
+// the line, any other line ending joins its lines with a space, and a formula
+// block or a picture on a line of its own between two lines stands as a block
+// of its own. Each test can change one reading (the read option).
+type Reading = { type: string; text?: string }[]
+function telegramLike(md: string): Reading {
+  const own = /^intro\n(<tg-math-block>.*<\/tg-math-block>|!\[\]\(.*\))\nafter$/.exec(md)
+  if (own) return [{ type: 'paragraph', text: 'intro' }, { type: own[1]!.startsWith('<') ? 'mathematical_expression' : 'photo' }, { type: 'paragraph', text: 'after' }]
+  return [{ type: 'paragraph', text: md.replace(/ {2}\r?\n|<br\/?>/g, '\u0000').replace(/\r?\n/g, ' ').replace(/\u0000/g, '\n') }]
+}
+function breaksRun(o: { read?: (md: string, method: string) => Reading; render?: (md: string, breaks: boolean) => string; refuse?: (md: string) => boolean } = {}) {
+  const calls: { method: string; payload: Record<string, unknown> }[] = []
+  const said: string[] = [], warned: string[] = []
+  const taken: number[] = [], deleted: number[] = []
+  let id = 0
+  const run = {
+    raw: async (method: string, payload: Record<string, unknown>) => {
+      calls.push({ method, payload })
+      if (method === 'deleteMessage') {
+        deleted.push(payload.message_id as number)
+        return true
+      }
+      const md = (payload.rich_message as { markdown: string }).markdown
+      if (o.refuse?.(md)) throw { error_code: 400, description: 'Bad Request: RICH_MESSAGE_MARKDOWN_INVALID' }
+      const blocks = (o.read ?? telegramLike)(md, method)
+      if (method === 'editMessageText') return { message_id: payload.message_id, rich_message: { blocks } }
+      taken.push(++id)
+      return { message_id: id, date: 0, chat: { id: 1, type: 'private' }, rich_message: { blocks } }
+    },
+    sendTo: 1, editIn: 1, pace: 0,
+    say: (line: string) => { said.push(line) },
+    warn: (line: string) => { warned.push(line) },
+    ...(o.render ? { render: o.render } : {}),
+  }
+  return { run, calls, said, warned, taken, deleted }
+}
+const judged = BREAK_SHAPES.filter(s => s.judge !== 'shown').length
+
+test('line breaks: where Telegram reads each form as expected, every judged shape holds, the shown ones print whatever Telegram read, each message is deleted, and the mode returns 0', async () => {
+  const shown = BREAK_SHAPES.filter(s => s.judge === 'shown').map(s => s.md)
+  const b = breaksRun({ read: md => shown.includes(md) ? [{ type: 'anything', text: 'read any way' }] : telegramLike(md) })
+  expect(await richBreaks(b.run)).toBe(0)
+  expect(b.warned).toEqual([])
+  expect(b.said.at(-1)).toBe(`${judged} of ${judged} judged shapes hold`)
+  expect(b.said.filter(l => l.startsWith('shown'))).toHaveLength(3)
+  expect(b.said.filter(l => l.startsWith('DIFFERS'))).toEqual([])
+  // Each shape the pass changes goes as before the pass and as the pass writes
+  // it, the edit shape's second form as an edit; each shape it leaves once.
+  const sent = b.calls.filter(c => c.method !== 'deleteMessage').map(c => [c.method, (c.payload.rich_message as { markdown: string }).markdown])
+  const want = BREAK_SHAPES.flatMap(s => s.judge !== 'breaks' ? [['sendRichMessage', richMarkdown(s.md)]]
+    : [['sendRichMessage', richMarkdown(s.md, false)], [s.edit ? 'editMessageText' : 'sendRichMessage', richMarkdown(s.md)]])
+  expect(sent).toEqual(want)
+  expect(b.calls.filter(c => c.method === 'sendRichMessage').every(c => c.payload.disable_notification === true)).toBe(true)
+  expect(b.deleted).toEqual(b.taken)
+})
+
+test.each([
+  ['a paragraph that comes back joined where a break was sent', 'reported', (md: string, method: string) => method === 'sendRichMessage' && md === richMarkdown('line\n• a\n• b\nclosing') ? [{ type: 'paragraph', text: 'line • a • b closing' }] : undefined],
+  ['a paragraph that comes back broken where the form before the pass was sent', 'quote-lazy', (md: string) => md === '> a\nb' ? [{ type: 'paragraph', text: '> a\nb' }] : undefined],
+  ['a <br> line with no break at the tag', 'br-end', (md: string) => md === 'a<br>\nb' ? [{ type: 'paragraph', text: 'a b' }] : undefined],
+  ['a formula block that comes back inside its paragraph', 'math-block', (md: string) => md.includes('<tg-math-block>') ? [{ type: 'paragraph', text: 'intro x^2 after' }] : undefined],
+  ['a picture that comes back inside its paragraph', 'photo', (md: string) => md.includes('![](') && md.startsWith('intro\n') ? [{ type: 'paragraph', text: 'intro after' }] : undefined],
+] as [string, string, (md: string, method: string) => Reading | undefined][])('line breaks: %s differs, is named, and the mode returns 1', async (_, name, read) => {
+  const b = breaksRun({ read: (md, method) => read(md, method) ?? telegramLike(md) })
+  expect(await richBreaks(b.run)).toBe(1)
+  expect(b.said.filter(l => l.startsWith('DIFFERS')).map(l => l.split(':')[0])).toEqual([`DIFFERS  ${name}`])
+  expect(b.said.at(-1)).toBe(`${judged - 1} of ${judged} judged shapes hold; 1 differ: ${name}`)
+  expect(b.deleted).toEqual(b.taken)
+})
+
+test('line breaks: a pass that changes a shape it should leave, or leaves one it should change, returns 1 before any call', async () => {
+  const touches = breaksRun({ render: (md, breaks) => breaks && md === 'a<br>\nb' ? 'a<br>  \nb' : richMarkdown(md, breaks) })
+  expect(await richBreaks(touches.run)).toBe(1)
+  expect(touches.calls).toEqual([])
+  expect(touches.warned).toEqual(['live-check: the pass changes br-end, which it should leave; nothing was sent'])
+  const leaves = breaksRun({ render: (md, breaks) => richMarkdown(md, breaks && md !== '> a\nb') })
+  expect(await richBreaks(leaves.run)).toBe(1)
+  expect(leaves.calls).toEqual([])
+  expect(leaves.warned).toEqual(['live-check: the pass leaves quote-lazy, which it should change; nothing was sent'])
+})
+
+test('line breaks: --rich-breaks without a token or a chat refuses before any call, and beside --photo-edge too', async () => {
+  const none = await check({ args: ['--chat', '5', '--rich-breaks'] })
+  expect([none.code, none.out, none.calls]).toEqual([2, '', []])
+  expect(none.err).toContain("live-check: no token: set TELEGRAM_LIVE_CHECK_TOKEN to the bot's token; nothing was sent")
+  const noChat = await check({ token: TOKEN, args: ['--rich-breaks'] })
+  expect([noChat.code, noChat.out, noChat.calls]).toEqual([2, '', []])
+  expect(noChat.err).toContain('live-check: no chat: name it with --chat; nothing was sent')
+  expect(noChat.err).toContain('[--rich-breaks]')
+  const both = await check({ token: TOKEN, args: ['--chat', '5', '--photo-edge', '--rich-breaks'] })
+  expect([both.code, both.out, both.calls]).toEqual([2, '', []])
+  expect(both.err).toContain('live-check: --photo-edge and --rich-breaks are two runs; name one; nothing was sent')
 }, BOUND)

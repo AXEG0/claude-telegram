@@ -155,10 +155,13 @@ function parseLikeTelegram(md: string): { root: Root; tags: Tag[] } {
 // formula ("path $HOME/$USER" became math), so it gets a backslash. Only text
 // nodes are touched: in code, autolinks and link URLs the backslash would
 // show. A tag Telegram does not render becomes &lt;.
-function collectEdits(md: string, root: Root, tags: Tag[]): Map<number, Edit> {
+function collectEdits(md: string, root: Root, tags: Tag[], breaks = true): Map<number, Edit> {
   const edits = new Map<number, Edit>()
   const walk = (node: Nodes, parent: Parents | undefined) => {
     switch (node.type) {
+      case 'paragraph':
+        if (breaks) lineBreaks(md, node, tags, edits)
+        break
       case 'text':
         for (let i = startOf(node); i < endOf(node); i++) {
           if (md[i] === '\\') i++
@@ -181,6 +184,116 @@ function collectEdits(md: string, root: Root, tags: Tag[]): Map<number, Edit> {
   walk(root, undefined)
   tableGaps(md, root, tags, edits)
   return edits
+}
+
+// A line ending inside a paragraph is a soft break, which Telegram shows as a
+// space ("all the text above was on the same line", its Rich Markdown sample),
+// so lines written one under another arrived joined. Each such line ending,
+// at any depth, gets two spaces before it, Markdown's hard line break, which
+// the parser here reads as one too, so the byte and block counts see what is
+// sent. A line ending is left as written where Telegram's reading of a break
+// was never sent, or where the line already breaks:
+// - outside a text node: in code, inline code, raw HTML, or a hard break the
+//   line already ends in (two spaces, or a backslash not itself escaped);
+// - inside an inline <code>, <pre>, <tg-math> or <tg-math-block>, or inside
+//   any other rich tag the page can build a block from (outside TEXT_TAGS,
+//   <details> and <summary> aside, whose content Telegram reads as Markdown),
+//   from its opening tag to its closing one or the paragraph's end; a tag that
+//   closes nothing holds no content;
+// - beside an inline <br>, which already breaks the line, or beside such a
+//   block tag or a Markdown image that can be a media block, at the line's end
+//   or the next line's start, read through links and emphasis down to the
+//   image at that edge; a custom emoji or a time written as an image is text;
+// - right above a line that opens with a <details> or <summary> tag, which the
+//   parse reads as an inert word, and inside such a tag;
+// - a lone CR, as tableGaps leaves it. A CRLF gets the spaces before its CR.
+type Leaf = { from: number; to: number; kind: 'text' | 'br' | 'block' | 'media' | 'other'; tag?: { name: string; open: boolean; void: boolean } }
+const CONTENT_TAGS = new Set(['code', 'pre', 'tg-math', 'tg-math-block'])
+const INLINE_IMAGE = /^tg:\/\/(emoji|time)\b/i
+function lineBreaks(md: string, paragraph: Nodes, tags: Tag[], edits: Map<number, Edit>): void {
+  const leaves: Leaf[] = []
+  const collect = (node: Nodes) => {
+    switch (node.type) {
+      case 'text':
+        leaves.push({ from: startOf(node), to: endOf(node), kind: 'text' })
+        return
+      case 'html': {
+        const at = startOf(node)
+        const m = /^<(\/?)([A-Za-z][A-Za-z0-9-]*)\b[^>]*?(\/?)>/.exec(md.slice(at, endOf(node)))
+        const name = m?.[2]?.toLowerCase()
+        const tag = m && name ? { name, open: !m[1], void: VOID_TAGS.has(name) || !!m[3] } : undefined
+        const kind = name === 'br' ? 'br' : name && RICH_TAGS.has(name) && !TEXT_TAGS.has(name) ? 'block' : 'other'
+        leaves.push({ from: at, to: endOf(node), kind, ...(tag ? { tag } : {}) })
+        return
+      }
+      case 'image':
+        leaves.push({ from: startOf(node), to: endOf(node), kind: INLINE_IMAGE.test(node.url) ? 'other' : 'media' })
+        return
+      case 'imageReference':
+        leaves.push({ from: startOf(node), to: endOf(node), kind: 'media' })
+        return
+    }
+    if ('children' in node) for (const child of node.children as Nodes[]) collect(child)
+    else leaves.push({ from: startOf(node), to: endOf(node), kind: 'other' })
+  }
+  collect(paragraph)
+  // The kind of what stands at a line's end or the next line's start, past
+  // whitespace and quote markers: the text around the line ending in its own
+  // leaf, else the nearest leaf on that side that is not blank text.
+  const blank = (s: string) => /^[ \t>\r\n]*$/.test(s)
+  const before = (k: number): Leaf['kind'] | undefined => {
+    for (let j = k - 1; j >= 0; j--) if (leaves[j]!.kind !== 'text' || !blank(md.slice(leaves[j]!.from, leaves[j]!.to))) return leaves[j]!.kind
+    return undefined
+  }
+  const after = (k: number): Leaf['kind'] | undefined => {
+    for (let j = k + 1; j < leaves.length; j++) if (leaves[j]!.kind !== 'text' || !blank(md.slice(leaves[j]!.from, leaves[j]!.to))) return leaves[j]!.kind
+    return undefined
+  }
+  const edge = new Set(['br', 'block', 'media'])
+  const inSection = (at: number) => tags.some(t => at >= t.from && at < t.to)
+  // The tags whose content keeps its line endings, innermost last.
+  const open: string[] = []
+  for (let k = 0; k < leaves.length; k++) {
+    const leaf = leaves[k]!
+    if (leaf.tag) {
+      const { name, open: opening, void: closesNothing } = leaf.tag
+      if (closesNothing) continue
+      if (opening) {
+        if (CONTENT_TAGS.has(name) || (leaf.kind === 'block' && name !== 'details' && name !== 'summary')) open.push(name)
+      } else {
+        const i = open.lastIndexOf(name)
+        if (i >= 0) open.length = i
+      }
+      continue
+    }
+    if (leaf.kind !== 'text' || open.length > 0) continue
+    let lineStart = leaf.from
+    for (let i = leaf.from; i < leaf.to; i++) {
+      const c = md[i]
+      if (c === '\\') {
+        i++
+        continue
+      }
+      if (c !== '\n' && c !== '\r') continue
+      // A lone CR stays as written.
+      if (c === '\r' && md[i + 1] !== '\n') {
+        lineStart = i + 1
+        continue
+      }
+      const at = i
+      const next = c === '\r' ? i + 2 : i + 1
+      if (c === '\r') i++
+      let lineEnd = next
+      while (lineEnd < leaf.to && md[lineEnd] !== '\n' && md[lineEnd] !== '\r') lineEnd++
+      const prevKind = lineStart === leaf.from && blank(md.slice(lineStart, at)) ? before(k) : 'text'
+      const nextKind = lineEnd === leaf.to && blank(md.slice(next, lineEnd)) ? after(k) : 'text'
+      const opensSection = /^<\/?(details|summary)\b/i.test(md.slice(next, next + 300).replace(/^[ \t>]*/, ''))
+      lineStart = next
+      if (inSection(at) || opensSection) continue
+      if (edge.has(prevKind ?? '') || edge.has(nextKind ?? '')) continue
+      edits.set(at, { drop: 0, insert: '  ' })
+    }
+  }
 }
 
 // Telegram's limits on a table's columns and on levels of nested formatting
@@ -393,10 +506,12 @@ const NOT_BLOCKS = new Set([
 ])
 
 // The rich Markdown Telegram is sent for md, whole, with every blank line
-// above a table.
-export function richMarkdown(md: string): string {
+// above a table. With breaks off, a line ending inside a paragraph keeps its
+// soft break, as releases before the line-break pass sent it: the live check
+// sends that form beside this one (live-check.ts).
+export function richMarkdown(md: string, breaks = true): string {
   const { root, tags } = parseLikeTelegram(md)
-  return new Rendered(md, root, tags).render(0, md.length, true)
+  return new Rendered(md, root, tags, breaks).render(0, md.length, true)
 }
 
 const isHigh = (c: number) => c >= 0xd800 && c < 0xdc00
@@ -415,8 +530,8 @@ class Rendered {
   private readonly bytes: Uint32Array
   private readonly gaps: Uint32Array
   private readonly blocks: Uint32Array
-  constructor(readonly md: string, root: Root, tags: Tag[]) {
-    this.edits = collectEdits(md, root, tags)
+  constructor(readonly md: string, root: Root, tags: Tag[], breaks = true) {
+    this.edits = collectEdits(md, root, tags, breaks)
     this.bytes = new Uint32Array(md.length + 1)
     this.gaps = new Uint32Array(md.length + 1)
     this.blocks = new Uint32Array(md.length + 1)
