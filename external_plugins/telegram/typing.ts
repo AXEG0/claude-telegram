@@ -134,11 +134,13 @@ export const BUSY_EVENTS = ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', '
 // in the order the events happen.
 export const ANSWER_EVENTS = ['PreToolUse', 'PostToolBatch'] as const
 
-// The plugin's own call at a turn's end, owner_words_due under whatever server
-// prefix Claude Code gives it (see owner-words.ts): no model answer asks for
-// it, so hooks/busy.ts marks no activity for it and hooks/answer.ts no answer.
+// The plugin's own calls, owner_words_due at a turn's end and arrivals_taken
+// as the session keeps each Telegram event and at each turn's start and end,
+// under whatever server prefix Claude Code gives them (see owner-words.ts and
+// taken.ts): no model answer asks for them, so hooks/busy.ts marks no
+// activity for them and hooks/answer.ts no answer.
 export function ownToolCall(input: { tool_name?: unknown }): boolean {
-  return typeof input.tool_name === 'string' && /(^|__)owner_words_due$/.test(input.tool_name)
+  return typeof input.tool_name === 'string' && /(^|__)(owner_words_due|arrivals_taken)$/.test(input.tool_name)
 }
 
 // Its other fields stay unchecked, for each hook to read as it needs.

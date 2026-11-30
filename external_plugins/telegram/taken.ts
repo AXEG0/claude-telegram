@@ -1,0 +1,337 @@
+// The server keeps each event it hands Claude Code until the session has it,
+// and sends again one the session never got.
+//
+// A notification resolves once the pipe to Claude Code takes the write, which
+// says nothing of the session: Claude Code drops a channel event written
+// before its channel handler exists, and one that fails its check of the
+// channel as it lands, with no word to the server. The plugin's hooks module
+// sees each row the conversation keeps (hooks/taken.ts) and reports the key
+// of each Telegram tag in a turn-starting row or a fold into a running turn
+// through the server's arrivals_taken tool, with its word on whether a
+// main-session turn runs. That report is the session's word for the event.
+//
+// The server keeps every message, edit, reaction and press it hands, never a
+// permission answer, which becomes no row, until the session's word comes for
+// its key, or for 24 hours, Telegram's keeping time, at most KEEP_CAP of them.
+// Each reported tag closes the oldest kept event with its key, and the record
+// gets a taken line for each update id that event covers. Two rules send an
+// event again, each at most once per event and server process, and both stay
+// off until the module's first call of arrivals_taken reaches this server:
+//
+// - In order. Claude Code processes the events queued into a session in
+//   order, so when the session reports an event at position p, every kept
+//   event written before p that it has not reported was never queued. Each
+//   goes again at once, in position order. A call's keys are all marked first.
+// - Idle. An event not reported after IDLE_MS in which the module's own word
+//   said no main-session turn ran, counted from the latest of its hand-on,
+//   this server's first call from the module and the module's last turn end,
+//   goes again: an idle session takes a queued event at once.
+//
+// A copy goes the way its event first went: an event this server handed, as
+// the same notification; an earlier server's event the record still shows
+// awaiting the session, through its handler, from its stored update and
+// newest result line, as the start-up replay hands one. A copy is never a
+// second kept event: it takes the place of the event it copies, already
+// counted as sent again. One that goes after a newer event of its chat
+// already reached the session carries sent_again, naming those events.
+//
+// Without the module's word, nothing is ever sent again and no done line
+// carries a key: until the first sign of life the server keeps only what it
+// handed in its first ANNOUNCE_MS, unless the record holds a taken line under
+// 24 hours old. While no key has been reported to this server, the idle rule
+// stops once IDLE_MS pass after a copy with still no report, until one comes.
+
+import type { AwaitingEvent, AwaitingLine, DoneSeed, KeyArray } from './arrivals.ts'
+import type { Inbound } from './batch.ts'
+import { describeKey, keyId, keyOf, type Key } from './tags.ts'
+
+export const TAKEN_TOOL = 'arrivals_taken'
+export const IDLE_MS = 30_000
+export const ANNOUNCE_MS = 2 * 60_000
+export const KEEP_CAP = 1000
+export const KEEP_MS = 24 * 60 * 60 * 1000
+// How many newer events sent_again names before "and N more".
+export const MARK_NAMES = 5
+
+export type Turn = 'running' | 'idle'
+export type Rule = 'in order' | 'idle'
+
+// One event the server keeps: this server's own item as it first handed it,
+// or an earlier server's awaiting event from the record.
+type Kept = {
+  serial: number
+  id: string
+  key: Key
+  chat: string
+  updateIds: number[]
+  position: number
+  // When this server handed it; 0 for an earlier server's.
+  handed: number
+  // The start line's sent, for its 24 hours.
+  sent: number
+  sentAgain: boolean
+  item?: Inbound
+  record?: AwaitingLine[]
+  // An earlier server's event's mark, set as its copies go.
+  mark?: string
+}
+// What deliver does with an item: one this server hands for the first time,
+// a same-notification copy, or a copy through a handler of an earlier
+// server's event.
+export type Plan =
+  | { kind: 'new'; position: number }
+  | { kind: 'same'; serial: number }
+  | { kind: 'handler'; ids: number[]; mark?: string; position: number }
+
+const keyArray = (k: Key): KeyArray => JSON.parse(keyId(k))
+const keyFromArray = (a: KeyArray): Key | undefined => {
+  const [chat_id, message_id, ts, edited, late, reaction, button] = a
+  return keyOf({
+    ...(chat_id ? { chat_id } : {}), ...(message_id ? { message_id } : {}), ...(ts ? { ts } : {}),
+    ...(edited != null ? { edited } : {}), ...(late != null ? { late } : {}),
+    ...(reaction != null ? { reaction } : {}), ...(button != null ? { button } : {}),
+  })
+}
+
+// The value of sent_again: what the plugin knows, never that the session
+// lacked the event.
+export function sentAgainText(newer: Key[]): string {
+  const named = newer.slice(0, MARK_NAMES).map(describeKey).join('; ')
+  const more = newer.length > MARK_NAMES ? `; and ${newer.length - MARK_NAMES} more` : ''
+  return `this event came before ${named}${more}, which already reached you; the plugin sent it again because it saw no sign the session got it`
+}
+
+export function createTaken(opts: {
+  now?: () => number
+  log: (line: string) => void
+  // The record's writer of a taken line, and its live read of the events
+  // awaiting the session (see arrivals.ts).
+  taken: (update_id: number, key: KeyArray) => void
+  awaiting: () => AwaitingEvent[]
+  // Hands a same-notification copy on, alone, after every batch waiting in
+  // its chat.
+  resend: (item: Inbound) => void
+  // Sends an earlier server's event through its handler, from its stored
+  // update and newest result line.
+  replay: (line: AwaitingLine) => void
+}) {
+  const now = opts.now ?? Date.now
+  const startedAt = now()
+  const kept = new Map<number, Kept>()
+  let serials = 0
+  let positions = 0
+  // The module's word: its first call, its turn state and when it last went
+  // from running to idle.
+  let firstCall: number | undefined
+  let turn: Turn = 'idle'
+  let idleSince = 0
+  // Whether a key has been reported to this server, and the guard's state.
+  let reportedHere = false
+  let guardSince: number | undefined
+  let guardStopped = false
+  // The events reported to this server, by chat, for sent_again.
+  const reported = new Map<string, { position: number; key: Key }[]>()
+  // The update ids of earlier servers' events whose copy is on its way
+  // through a handler.
+  const copying = new Set<number>()
+  // Whether either file of the record held a taken line under 24 hours old
+  // at start, which shows the module reports on this installation.
+  let recentTaken = false
+
+  function keep(k: Omit<Kept, 'serial'>): Kept {
+    const ev: Kept = { ...k, serial: ++serials }
+    kept.set(ev.serial, ev)
+    if (kept.size > KEEP_CAP) {
+      const oldest = [...kept.values()].reduce((a, b) => (b.position < a.position ? b : a))
+      kept.delete(oldest.serial)
+      opts.log(`event let go past the cap of ${KEEP_CAP} kept: update ${oldest.updateIds.join(',')} chat ${oldest.chat} message ${oldest.key.message_id}`)
+    }
+    return ev
+  }
+
+  const alive = () => firstCall !== undefined
+  // Keys go on done lines once the module's reports are shown to work.
+  const writesKey = () => reportedHere || recentTaken
+  const own = (ev: Kept) => ev.item !== undefined
+
+  function markFor(ev: Kept): string | undefined {
+    const inChat = reported.get(ev.chat) ?? []
+    const newer = (own(ev) ? inChat.filter(r => r.position > ev.position) : inChat)
+      .slice().sort((a, b) => a.position - b.position).map(r => r.key)
+    return newer.length ? sentAgainText(newer) : undefined
+  }
+
+  function sendAgain(ev: Kept, rule: Rule): void {
+    ev.sentAgain = true
+    if (!reportedHere && rule === 'idle' && guardSince === undefined) guardSince = now()
+    const mark = markFor(ev)
+    if (ev.item) {
+      const t = now()
+      const meta = { ...ev.item.meta }
+      if (mark) meta.sent_again = mark
+      const copy: Inbound = { ...ev.item, meta, done: (ev.item.done ?? []).map(s => ({ ...s, handed: t })), resend: ev.serial }
+      opts.log(`sent again by the ${rule} rule as the same notification: update ${ev.updateIds.join(',')} chat ${ev.chat} message ${ev.key.message_id}${mark ? ', marked sent_again' : ''}`)
+      opts.resend(copy)
+      return
+    }
+    ev.mark = mark
+    opts.log(`sent again by the ${rule} rule through its handler: update ${ev.updateIds.join(',')} chat ${ev.chat} message ${ev.key.message_id}${mark ? ', marked sent_again' : ''}`)
+    for (const line of ev.record ?? []) {
+      copying.add(line.update_id)
+      opts.replay(line)
+    }
+  }
+
+  // The session's word for one event: a taken line for each update id it
+  // covers, and it leaves.
+  function close(ev: Kept): void {
+    const key = keyArray(ev.key)
+    for (const id of ev.updateIds) opts.taken(id, key)
+    kept.delete(ev.serial)
+    reported.set(ev.chat, [...(reported.get(ev.chat) ?? []), { position: ev.position, key: ev.key }].slice(-KEEP_CAP))
+  }
+
+  return {
+    // The record as the polling server read it at start, before the replay
+    // hands anything in: whether either file holds a taken line under 24
+    // hours old, and an earlier server's awaiting events, each kept at a
+    // position before every one of this server's own, in the record's order,
+    // and not sent at start.
+    load(record: AwaitingEvent[], recent: boolean): void {
+      recentTaken = recent
+      let n = 0
+      for (const a of record) {
+        const key = keyFromArray(a.key)
+        if (!key) continue
+        keep({
+          id: keyId(key), key, chat: key.chat_id, updateIds: a.lines.map(l => l.update_id), position: ++positions,
+          handed: 0, sent: Math.min(...a.lines.map(l => l.start.sent)), sentAgain: false, record: a.lines,
+        })
+        n++
+      }
+      if (n) opts.log(`kept ${n} ${n === 1 ? 'event' : 'events'} an earlier server handed that the session has not yet reported taken`)
+    },
+
+    // Before deliver writes an item: its place, and for a copy through a
+    // handler the mark it carries.
+    plan(item: Inbound): Plan | undefined {
+      if (item.resend !== undefined) return { kind: 'same', serial: item.resend }
+      const ids = (item.done ?? []).map(s => s.update_id)
+      if (ids.length === 0) return undefined
+      const copies = ids.filter(id => copying.has(id))
+      if (copies.length > 0) {
+        for (const id of copies) copying.delete(id)
+        const ev = [...kept.values()].find(k => k.record && k.updateIds.some(id => copies.includes(id)))
+        return { kind: 'handler', ids: copies, ...(ev?.mark ? { mark: ev.mark } : {}), position: ++positions }
+      }
+      return { kind: 'new', position: ++positions }
+    },
+
+    // Once the pipe took the item: what is kept, and the key each of its done
+    // lines carries, or none.
+    handed(item: Inbound, plan: Plan | undefined): (seed: DoneSeed) => KeyArray | undefined {
+      const none = () => undefined
+      if (!plan) return none
+      const key = keyOf(item.meta)
+      if (!key) return none
+      const t = now()
+      if (plan.kind === 'same') {
+        const ev = kept.get(plan.serial)
+        return ev && writesKey() ? () => keyArray(ev.key) : none
+      }
+      if (plan.kind === 'handler') {
+        const ev = [...kept.values()].find(k => k.record && k.updateIds.some(id => plan.ids.includes(id)))
+        // The session reported the event while its copy was on its way.
+        if (!ev) return none
+        ev.updateIds = ev.updateIds.filter(id => !plan.ids.includes(id))
+        ev.record = ev.record?.filter(l => !plan.ids.includes(l.update_id))
+        if (ev.updateIds.length === 0) kept.delete(ev.serial)
+        const id = keyId(key)
+        keep({
+          id, key, chat: key.chat_id, updateIds: plan.ids,
+          // The place of the first notification that carried its key.
+          position: id === ev.id ? ev.position : plan.position,
+          handed: t, sent: ev.sent, sentAgain: true, item,
+        })
+        return () => keyArray(key)
+      }
+      // This server's own, kept while the module has shown a sign of life,
+      // in the announcement window, or where the record shows it reports.
+      if (!(alive() || recentTaken || t - startedAt < ANNOUNCE_MS)) return none
+      const ts = Date.parse(key.ts)
+      keep({
+        id: keyId(key), key, chat: key.chat_id, updateIds: (item.done ?? []).map(s => s.update_id),
+        position: plan.position, handed: t, sent: Number.isFinite(ts) ? ts : t, sentAgain: false, item,
+      })
+      return writesKey() ? () => keyArray(key) : none
+    },
+
+    // The module's call: its keys, in row order, and its turn state. Answers
+    // how many reported tags closed an event.
+    call(keys: Key[], state: Turn): number {
+      const t = now()
+      if (firstCall === undefined) {
+        firstCall = t
+        opts.log(`the hooks module's first sign of life: ${keys.length} ${keys.length === 1 ? 'key' : 'keys'} reported, turn ${state}`)
+      }
+      if (turn === 'running' && state === 'idle') idleSince = t
+      turn = state
+      let n = 0
+      let highest = -Infinity
+      for (const key of keys) {
+        const id = keyId(key)
+        const ev = [...kept.values()].filter(k => k.id === id).sort((a, b) => a.position - b.position)[0]
+        if (ev) {
+          highest = Math.max(highest, ev.position)
+          close(ev)
+          n++
+          continue
+        }
+        // Not kept: the oldest awaiting event of the record with its key.
+        const rec = opts.awaiting().find(a => a.keyId === id)
+        if (rec) {
+          for (const l of rec.lines) opts.taken(l.update_id, rec.key)
+          n++
+        }
+      }
+      if (keys.length > 0 && !reportedHere) reportedHere = true
+      if (keys.length > 0) {
+        guardSince = undefined
+        if (guardStopped) {
+          guardStopped = false
+          opts.log('the idle rule is on again: the hooks module reported an event taken')
+        }
+      }
+      // Each kept event before the highest position reported, not yet sent
+      // again, was never queued.
+      if (highest > -Infinity) {
+        for (const ev of [...kept.values()].filter(k => k.position < highest && !k.sentAgain).sort((a, b) => a.position - b.position)) sendAgain(ev, 'in order')
+      }
+      return n
+    },
+
+    // Once a second: the idle rule, the guard and what leaves.
+    tick(): void {
+      const t = now()
+      for (const ev of [...kept.values()]) if (t - ev.sent >= KEEP_MS) kept.delete(ev.serial)
+      if (!alive() && !recentTaken && t - startedAt >= ANNOUNCE_MS) for (const ev of [...kept.values()]) if (own(ev)) kept.delete(ev.serial)
+      if (!alive() || turn !== 'idle') return
+      if (!reportedHere && guardSince !== undefined && !guardStopped && t - guardSince >= IDLE_MS) {
+        guardStopped = true
+        opts.log(`the idle rule stops: no event was reported taken since the start, ${Math.round(IDLE_MS / 1000)} s after a copy`)
+      }
+      if (guardStopped) return
+      for (const ev of [...kept.values()].sort((a, b) => a.position - b.position)) {
+        if (ev.sentAgain) continue
+        if (t - Math.max(ev.handed, firstCall!, idleSince) >= IDLE_MS) sendAgain(ev, 'idle')
+      }
+    },
+
+    // What the server keeps, for its tests.
+    kept: () => [...kept.values()].sort((a, b) => a.position - b.position).map(ev => ({
+      key: ev.key, updateIds: [...ev.updateIds], position: ev.position, sentAgain: ev.sentAgain, own: own(ev),
+    })),
+    alive,
+  }
+}
+export type Taken = ReturnType<typeof createTaken>

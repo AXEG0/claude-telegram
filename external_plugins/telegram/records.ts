@@ -243,10 +243,31 @@ function readWhole(io: RecordsIo, path: string): { text?: string; id?: FileId; a
 
 const same = (a: FileId, b: FileId) => a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs
 
-// A line a compaction never carries over: a replayed line, a late line, or a
-// done line without retrying_until.
-const neverCarried = (l: ArrivalLine) =>
-  l.line === 'replayed' || (l.line as string) === 'late' || (l.line === 'done' && l.rec.retrying_until === undefined)
+// A line a compaction never carries over, read against the copy's own lines:
+// a replayed line; a done line with neither retrying_until nor key, or a late
+// line without key, of an update none of whose done or late lines in the copy
+// carries key; or a taken line of an update none of whose done lines in the
+// copy carries retrying_until. Compaction keeps an entry that awaits the
+// session whole, so a line with key, or a keyless line beside one in its
+// update, may be carried; it carries a taken line only in an entry still owed
+// a late event, whose done line carries retrying_until.
+export function neverCarriedIn(lines: ArrivalLine[]): (l: ArrivalLine) => boolean {
+  const owed = new Set<number>()
+  const keyed = new Set<number>()
+  for (const l of lines) {
+    const kind = l.line as string
+    if (kind === 'done' && l.rec.retrying_until !== undefined) owed.add(l.update_id)
+    if ((kind === 'done' || kind === 'late') && l.rec.key !== undefined) keyed.add(l.update_id)
+  }
+  return l => {
+    const kind = l.line as string
+    if (kind === 'replayed') return true
+    if (kind === 'done') return l.rec.retrying_until === undefined && l.rec.key === undefined && !keyed.has(l.update_id)
+    if (kind === 'late') return l.rec.key === undefined && !keyed.has(l.update_id)
+    if (kind === 'taken') return !owed.has(l.update_id)
+    return false
+  }
+}
 
 // The record of arrivals: arrivals.jsonl, then its copy, each whole, through
 // the server's own rule, each line it cannot parse counted for its file.
@@ -281,7 +302,7 @@ export function readArrivals(dir: string, o: { io?: Partial<RecordsIo> } = {}): 
   const at = (l: ArrivalLine | undefined) => (typeof l?.rec.at === 'number' ? l.rec.at : undefined)
   const wholeFrom = copy.file.absent || !copy.lines.length
     ? at(live.lines[0])
-    : at(copy.lines.find(neverCarried) ?? copy.lines.at(-1))
+    : at(copy.lines.find(neverCarriedIn(copy.lines)) ?? copy.lines.at(-1))
   return { files: [copy.file, live.file], lines, entries: arrivalEntries(lines), wholeFrom }
 }
 

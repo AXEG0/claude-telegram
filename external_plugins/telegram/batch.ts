@@ -36,8 +36,11 @@ export const MAX_CHARS = 50_000
 // owner-words.ts), never a placeholder; it never reaches Claude either. words
 // is set when the content holds words someone wrote or spoke, never the
 // server's placeholder alone, so its tag also names the file of its content
-// (see inbound-text.ts); it never reaches Claude either.
-export type Inbound = { content: string; meta: Record<string, string>; done?: DoneSeed[]; join?: string; ownWords?: string; words?: boolean }
+// (see inbound-text.ts); it never reaches Claude either. resend names the
+// event the server keeps that this item sends again as the same
+// notification, having seen no sign the session got it (see taken.ts); it
+// never reaches Claude either.
+export type Inbound = { content: string; meta: Record<string, string>; done?: DoneSeed[]; join?: string; ownWords?: string; words?: boolean; resend?: number }
 
 const REPLY_KEYS = ['reply_to_message_id', 'reply_to_user', 'reply_to_text', 'reply_to_kind', 'reply_quote']
 const ATTACHMENT_KEYS = ['attachment_kind', 'attachment_file_id', 'attachment_size', 'attachment_mime', 'attachment_name']

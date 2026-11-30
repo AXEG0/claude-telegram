@@ -11,7 +11,7 @@
 // modules that carry none, so it runs with no install.
 //
 //   bun timeline.ts [--state <folder>] [--from <UTC time>] [--to <UTC time>] [--hours <n>] [--chat <id or @name>]...
-import type { ArrivalEntry, ArrivalLine } from './arrivals.ts'
+import { awaitingEvents, NOT_HANDED, type ArrivalEntry, type ArrivalLine } from './arrivals.ts'
 import { kindOf } from './calls.ts'
 import { FLOOD_LINE, neverLeft } from './flood.ts'
 import { CONFLICT, OPENED_CHAT, POLL_FAILED, POLLING_ERROR, readOpenedChat, SHUTTING_DOWN } from './log.ts'
@@ -20,6 +20,7 @@ import { isAnswer, isWrite, readStallLine, STALL_CLOSED, STALL_NOT_HANDED, STALL
 import { stateDir } from './typing.ts'
 
 const HOUR_MS = 3600_000
+const DAY_MS = 24 * HOUR_MS
 // A server whose call record and log both end this long before the run has
 // stopped: a live server with an open stall writes a probe's call line at
 // least every 90 s or so.
@@ -182,17 +183,33 @@ export function timeline(dir: string, o: Options): string {
   calls.sort((a, b) => leftAt(a) - leftAt(b))
   logs.sort((a, b) => a.t - b.t)
 
-  // The arrivals: each entry's update read once, the ties its bot senders
-  // give, and the ids its new messages hold.
-  type Arrival = { e: ArrivalEntry; u: Update; first?: ArrivalLine; starts: ArrivalLine[]; close?: ArrivalLine; at: number; sent?: number }
-  const all: Arrival[] = arrivals.entries.map(e => {
+  // The arrivals: each update's entries whose start lines' sent lie under 24
+  // hours apart read as one, so an event sent again through its handler,
+  // which opens an entry of its own, counts once (Telegram gives a new update
+  // an old id only after a week with none); each arrival's update read once,
+  // the ties its bot senders give, and the ids its new messages hold.
+  type Arrival = { e: ArrivalEntry; es: ArrivalEntry[]; lines: ArrivalLine[]; u: Update; first?: ArrivalLine; starts: ArrivalLine[]; close?: ArrivalLine; at: number; sent?: number }
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
+  const sentOf = (e: ArrivalEntry) => num(e.lines.find(l => l.line === 'start')?.start?.sent)
+  const groups: ArrivalEntry[][] = []
+  const lastOf = new Map<number, ArrivalEntry[]>()
+  for (const e of arrivals.entries) {
+    const g = lastOf.get(e.update_id)
+    const a = g ? sentOf(g[0]!) : undefined, b = sentOf(e)
+    if (g && a !== undefined && b !== undefined && Math.abs(b - a) < DAY_MS) { g.push(e); continue }
+    const fresh = [e]
+    groups.push(fresh)
+    lastOf.set(e.update_id, fresh)
+  }
+  const all: Arrival[] = groups.map(es => {
+    const e = es[0]!
+    const lines = es.flatMap(x => x.lines)
     const starts = e.lines.filter(l => l.line === 'start')
     const first = starts[0]
     const u = readUpdate(first?.start?.update)
-    const close = [...e.lines].reverse().find(l => l.line === 'done' || l.line === 'replayed')
-    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
+    const close = [...lines].reverse().find(l => l.line === 'done' || l.line === 'replayed')
     const at = num(first?.start?.arrived) ?? num(e.lines[0]!.rec.at) ?? 0
-    return { e, u, first, starts, close, at, sent: num(first?.start?.sent) }
+    return { e, es, lines, u, first, starts, close, at, sent: num(first?.start?.sent) }
   })
   for (const a of all) {
     if (a.u.bot) ties.push({ name: a.u.bot.name, id: a.u.bot.id, how: `by its own message, update ${a.e.update_id}` })
@@ -233,7 +250,7 @@ export function timeline(dir: string, o: Options): string {
 
   // Arrivals in the window: any of their own times in it, or got before its
   // end and closed at or after its start, or not closed yet.
-  const timesOf = (a: Arrival) => [a.sent, ...a.e.lines.map(l => (l.line === 'start' ? l.start?.arrived : l.rec.at))].filter((t): t is number => typeof t === 'number' && Number.isFinite(t))
+  const timesOf = (a: Arrival) => [a.sent, ...a.lines.map(l => (l.line === 'start' ? l.start?.arrived : l.rec.at))].filter((t): t is number => typeof t === 'number' && Number.isFinite(t))
   const closeAt = (a: Arrival) => (typeof a.close?.rec.at === 'number' ? a.close.rec.at : undefined)
   const arrivalsIn = all.filter(a => {
     if (timesOf(a).some(t => t >= from && t < to)) return true
@@ -373,17 +390,34 @@ export function timeline(dir: string, o: Options): string {
   const taken = new Map<string, number>()
   const notTaken: string[] = []
   const what = (a: Arrival) => `update ${a.e.update_id} chat ${a.u.chat !== undefined ? chatText(a.u.chat) : '-'} message ${a.u.message ?? '-'} ${kindName(a)}`
+  // Taken by the session, where the hooks module reports: an arrival with a
+  // taken line, or one of whose events still awaits the session by the
+  // record's reading. An arrival with no key on any line counts in neither.
+  const keyed = (a: Arrival) => a.lines.some(l => l.line === 'taken' || (l.line === 'done' && l.rec.key !== undefined))
+  const sessionTook = (a: Arrival) => a.lines.some(l => l.line === 'taken')
+  const awaits = (a: Arrival) => awaitingEvents(a.es.at(-1)!).length > 0
+  const reports = shownArrivals.some(keyed)
+  let sessionN = 0
   for (const a of shownArrivals) {
-    if (handed(a)) { const k = String(a.close!.rec.outcome); taken.set(k, (taken.get(k) ?? 0) + 1); continue }
+    if (handed(a)) {
+      const k = String(a.close!.rec.outcome); taken.set(k, (taken.get(k) ?? 0) + 1)
+      if (keyed(a) && sessionTook(a) && !awaits(a)) sessionN++
+      else if (keyed(a)) notTaken.push(`  ${what(a)}: not taken by the session`)
+      continue
+    }
     const how = !a.close ? 'no closing line' : a.close.line === 'replayed' ? 'replayed, not handed' : String(a.close.rec.outcome)
     notTaken.push(`  ${what(a)}: ${how}`)
   }
   const tookN = [...taken.values()].reduce((n, v) => n + v, 0)
-  out.push(`arrivals: ${shownArrivals.length}, ${tookN} taken by the pipe to Claude Code${taken.size ? ` (${[...taken].sort().map(([k, n]) => `${k} ${n}`).join(', ')})` : ''}, ${notTaken.length} not`)
+  out.push(`arrivals: ${shownArrivals.length}, ${tookN} taken by the pipe to Claude Code${taken.size ? ` (${[...taken].sort().map(([k, n]) => `${k} ${n}`).join(', ')})` : ''}${reports ? `, ${sessionN} taken by the session` : ''}, ${notTaken.length} not`)
   out.push(...notTaken)
   const cameIn = shownArrivals.filter(a => a.sent !== undefined && a.sent >= from && a.sent < to).length
   const replays = shownArrivals.filter(a => a.starts.length > 1 || a.close?.line === 'replayed').length
-  out.push(`  came in, sent in the window: ${cameIn}; replayed: ${replays}`)
+  // Sent again: an arrival of more than one entry, or one entry with two hand-on
+  // lines of one kind, done or late, outside the outcomes that hand nothing on.
+  const handOns = (e: ArrivalEntry, kind: string) => e.lines.filter(l => (l.line as string) === kind && !NOT_HANDED.includes(String(l.rec.outcome))).length
+  const again = shownArrivals.filter(a => a.es.length > 1 || a.es.some(e => handOns(e, 'done') > 1 || handOns(e, 'late') > 1)).length
+  out.push(`  came in, sent in the window: ${cameIn}; replayed: ${replays}${reports ? `; sent again: ${again}` : ''}`)
   const delays = shownArrivals.filter(a => a.u.own && a.sent !== undefined && a.first).map(a => ({ a, d: a.at - a.sent! }))
   const longest = delays.reduce<typeof delays[number] | undefined>((m, x) => (!m || x.d > m.d ? x : m), undefined)
   out.push(`  longest delay: ${longest ? `${secs(longest.d)} s, update ${longest.a.e.update_id}` : 'none'}`)
@@ -444,6 +478,11 @@ export function timeline(dir: string, o: Options): string {
     else if (a.sent !== undefined) parts.push(`sent ${tgIso(a.sent)}, delay ${secs(a.at - a.sent)} s`)
     for (const s of a.starts.slice(1)) parts.push(`replayed ${iso(Number(s.start?.arrived))}`)
     for (const r of a.e.lines.filter(l => l.line === 'result')) parts.push(`result ${String(r.rec.outcome)}`)
+    for (const x of a.es.slice(1)) {
+      const s = x.lines.find(l => l.line === 'start')
+      parts.push(`sent again ${s ? iso(Number(s.start?.arrived)) : '?'}`)
+    }
+    for (const t of a.lines.filter(l => l.line === 'taken')) parts.push(`taken by the session ${typeof t.rec.at === 'number' ? iso(t.rec.at) : '?'}`)
     const c = a.close
     const ct = closeAt(a)
     const closing = !c ? 'no closing line'

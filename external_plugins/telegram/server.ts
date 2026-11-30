@@ -49,6 +49,8 @@ import { allowlisted, asText, BOT_CAPTION_MAX, botReply, captionLength, CHAT_ID,
 import { cleanFiles, createFailureWatch, failureFiles, HOLD_MS, readClean } from './failures.ts'
 import { askOwner, NO_ASKS, ownerAnswers } from './asks.ts'
 import { createOwnerWords, disarm, DUE_TOOL, originMeta, OWNER_WORDS_INSTRUCTIONS, ownMessage, turnRecords } from './owner-words.ts'
+import { createTaken, TAKEN_TOOL, type Turn } from './taken.ts'
+import { keyOf, type Key } from './tags.ts'
 import { createPermitReader, permitDetail, permitFile, permitText, type PermitEvent } from './permit.ts'
 import {
   chosen, CLOSED, createButtonStore, drop, judge, join as joinMessage, keyboardOf, keyboardRefused, messageGone,
@@ -175,7 +177,7 @@ const arrivals = createArrivals(ARRIVALS_FILE)
 // the set is filled.
 let recorded = new Set<number>()
 bot.use(async (ctx, next) => {
-  if (recorded.has(ctx.update.update_id)) return
+  if (recorded.has(ctx.update.update_id) && !replaying.has(ctx.update)) return
   await next()
 })
 // A deadline on each poll and start-up call and on setMyCommands, and a log
@@ -202,6 +204,10 @@ const arrived = new WeakMap<object, number>()
 // message takes its held result. See arrivals.ts. An update the replay hands
 // in gets no own-words copy (see owner-words.ts).
 const replaying = new WeakMap<object, ReplayEntry>()
+// An earlier server's event this server sends again through its handler,
+// having seen no sign the session got it: it is marked in replaying too, and
+// goes alone, after every batch waiting in its chat. See taken.ts.
+const resending = new WeakSet<object>()
 bot.api.config.use(async (prev, method, payload, signal) => {
   const res = await prev(method, payload, signal)
   if (method === 'getUpdates' && !res.ok && res.error_code === 409) conflicted = true
@@ -353,6 +359,27 @@ const ownerWords = POLLING ? createOwnerWords({
   records: () => turnRecords(failureFiles(STATE_DIR, ancestors), cleanFiles(STATE_DIR, process.env.CLAUDE_CODE_SESSION_ID, ancestors)),
   layout: reason => failures?.note(reason),
 }) : undefined
+// The events this server handed that the session has not yet reported taken,
+// by the word of the plugin's hooks module, and the two rules that send one
+// again. Only on the server that polls: any other hands nothing on. See
+// taken.ts.
+const taken = POLLING ? createTaken({
+  log: line => process.stderr.write(`telegram channel: ${line}\n`),
+  taken: (update_id, key) => arrivals.taken(update_id, key),
+  awaiting: () => arrivals.awaiting(),
+  // A copy goes alone, after every batch waiting in its chat.
+  resend: item => { batcher.handOn(`resend:${item.meta.chat_id}`, item.meta.chat_id ?? '', item, undefined, true) },
+  // An earlier server's event goes through its handler, as the start-up
+  // replay hands one.
+  replay: line => {
+    const entry: ReplayEntry = { ...line.start, ...(line.result ? { result: line.result } : {}) }
+    if (entry.update && typeof entry.update === 'object') resending.add(entry.update)
+    void arrivals.replay([entry], handleStored).catch(err => {
+      process.stderr.write(`telegram channel: an event sent again through its handler failed: ${err}\n`)
+    })
+  },
+}) : undefined
+if (taken) setInterval(() => taken.tick(), 1000).unref()
 // Since when the recovery has waited on an unfinished failure record.
 let heldSince = 0
 setInterval(() => {
@@ -1002,6 +1029,22 @@ const toolList = (state: string) => ({
       },
     },
     {
+      name: TAKEN_TOOL,
+      description: "For the Telegram plugin's own hooks module, which calls it as the session keeps each Telegram event and at each turn's start and end; not for you to call. Tells the server which events the session received, by their keys, and whether a turn is running.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          keys: {
+            type: 'array',
+            description: 'The key of each Telegram event the session kept, in the order its rows came: chat_id, message_id and ts, and edited, late, reaction or button where the tag carries them.',
+            items: { type: 'object', additionalProperties: { type: 'string' } },
+          },
+          turn: { type: 'string', enum: ['running', 'idle'], description: 'Whether a main-session turn is running.' },
+        },
+        required: ['keys', 'turn'],
+      },
+    },
+    {
       name: DUE_TOOL,
       description: "Read only, for the Telegram plugin's own hooks module, which calls it when a turn ends; not for you to call. Says which of the owner's messages the turn that ran from start to end took in mid-turn, and the keys alone of every message of his handed in that turn. It changes nothing and tells only what the session already read.",
       inputSchema: {
@@ -1309,6 +1352,18 @@ function notedEdit(copy: Copy | undefined, message_id: number, limit: <T>(run: (
 
 mcp.setRequestHandler(CallToolRequestSchema, async req => {
   const args = (req.params.arguments ?? {}) as Record<string, unknown>
+  // The hooks module's report of what the session kept is no sign of Claude
+  // running either: it lifts no pause and marks no activity. See taken.ts.
+  if (req.params.name === TAKEN_TOOL) {
+    const keys = (Array.isArray(args.keys) ? args.keys : []).map(k => {
+      if (!k || typeof k !== 'object') return undefined
+      const fields = Object.entries(k as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === 'string')
+      return keyOf(Object.fromEntries(fields))
+    }).filter((k): k is Key => k !== undefined)
+    const turn: Turn = args.turn === 'running' ? 'running' : 'idle'
+    const n = taken ? taken.call(keys, turn) : 0
+    return { content: [{ type: 'text', text: JSON.stringify({ taken: n }) }] }
+  }
   // The hooks module's call at a turn's end is no sign of Claude running: it
   // lifts no pause and marks no activity. See owner-words.ts.
   if (req.params.name === DUE_TOOL) {
@@ -1850,15 +1905,25 @@ function editInTurn(chat_id: number | undefined, message_id: number | undefined,
 // An item holding words also gets that content as a file, written before the
 // notification and named on its tag alone as text_path; the item's own meta
 // stays as it was. See inbound-text.ts.
+// The polling server keeps each event it hands until the session's word
+// comes, and writes its key on the done line once the hooks module's reports
+// are shown to work; a copy through a handler gains its sent_again here. See
+// taken.ts.
 const batcher = createBatcher({
   deliver: item => {
+    const plan = taken?.plan(item)
     const content = disarm(item.content)
-    const meta = item.words ? { ...item.meta, ...messageTexts.keep(content) } : item.meta
+    const marked = plan?.kind === 'handler' && plan.mark ? { ...item.meta, sent_again: plan.mark } : item.meta
+    const meta = item.words ? { ...marked, ...messageTexts.keep(content) } : marked
     return mcp.notification({
       method: 'notifications/claude/channel',
       params: { content, meta },
     }).then(() => {
-      for (const seed of item.done ?? []) arrivals.done(seed)
+      const keyFor = taken?.handed(item, plan)
+      for (const seed of item.done ?? []) {
+        const key = keyFor?.(seed)
+        arrivals.done(key ? { ...seed, key } : seed)
+      }
       ownerWords?.handed(item)
     }, err => {
       process.stderr.write(`telegram channel: failed to deliver inbound to Claude: ${err}\n`)
@@ -2693,10 +2758,13 @@ async function handleInbound(
     // message and a notice go alone. A forward or an inline bot's message goes
     // alone too, save a forwarded album's photos and documents, which join by
     // their join key alone.
+    // A message sent again, as the session never got it, goes alone, after
+    // every batch waiting in its chat. See taken.ts.
     const file = photo || attachment?.kind === 'document'
-    const alone = (marks.forwarded_from !== undefined && join === undefined) || marks.via_bot !== undefined
+    const again = resending.has(ctx.update)
+    const alone = (marks.forwarded_from !== undefined && join === undefined) || marks.via_bot !== undefined || again
     const gap = alone ? undefined : batchGap({ text, file, other: reading !== undefined || (!file && attachment != null), bot: from.is_bot })
-    batcher.handOn(batchKey, chat_id, item, gap)
+    batcher.handOn(batchKey, chat_id, item, gap, again)
   }
 }
 
@@ -2714,25 +2782,32 @@ bot.catch(err => {
 // open and skips the judgement (see `press`); a permission answer is closed,
 // never sent again. Once per process: onStart runs again on every poll retry.
 // Nothing in it throws out of onStart. See arrivals.ts.
+// A stored update through its handler, marked in `replaying` with its
+// entry: the start-up replay's, and a copy of an earlier server's event the
+// session never got (see taken.ts).
+async function handleStored(update: unknown, entry: ReplayEntry): Promise<void> {
+  if (update && typeof update === 'object') {
+    arrived.set(update, Date.now())
+    replaying.set(update, entry)
+  }
+  try {
+    await bot.handleUpdate(update as Parameters<typeof bot.handleUpdate>[0])
+  } catch (err) {
+    process.stderr.write(`telegram channel: handler error (polling continues): ${err instanceof BotError ? err.error : err}\n`)
+    throw err
+  }
+}
 let replayed = false
 async function replayArrivals(): Promise<void> {
   if (replayed) return
   replayed = true
   try {
-    const { replay, skip, inbound } = arrivals.open()
+    const { replay, skip, inbound, awaiting, recentTaken } = arrivals.open()
     cameIn = inbound
-    await arrivals.replay(replay, async (update: unknown, entry: ReplayEntry) => {
-      if (update && typeof update === 'object') {
-        arrived.set(update, Date.now())
-        replaying.set(update, entry)
-      }
-      try {
-        await bot.handleUpdate(update as Parameters<typeof bot.handleUpdate>[0])
-      } catch (err) {
-        process.stderr.write(`telegram channel: handler error (polling continues): ${err instanceof BotError ? err.error : err}\n`)
-        throw err
-      }
-    })
+    // The events an earlier server handed that the session never reported
+    // taken are kept, not sent: see taken.ts.
+    taken?.load(awaiting, recentTaken)
+    await arrivals.replay(replay, handleStored)
     recorded = skip
   } catch (err) {
     process.stderr.write(`telegram channel: replay of arrivals.jsonl failed: ${err}\n`)

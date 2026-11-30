@@ -21,8 +21,18 @@
 // throws, are given up, since sending it again would meet the same answer at
 // every turn end.
 //
+// The module also reports to the server each Telegram event the session
+// really got, as its row enters the conversation, gives the server its word
+// on whether a main-session turn runs, and replaces the words of an event the
+// server sent again that the conversation already holds. See hooks/taken.ts.
+//
 // A hooks module has no Node APIs and no timers of its own: it reaches the
-// session through the mods API alone, so it imports nothing.
+// session through the mods API alone. It imports only the plugin's own two
+// plain files, tags.ts and hooks/taken.ts, which hold functions and no state
+// and take no mods API, and every hook and every mods API call sits here.
+
+import { describeKey, keyId, MARKS, type Key } from '../tags.ts'
+import { apiTexts, createMet, createReports, createTurns, heldTags, scanRow, SIGN_OF_LIFE_EVERY_MS, SIGN_OF_LIFE_TRIES, tagsIn, TAKEN_TOOL } from './taken.ts'
 
 export const DUE_TOOL = 'owner_words_due'
 export const COPY_TAG = 'telegram_owner_message'
@@ -31,22 +41,16 @@ export const CLOSING_LINE = "The Telegram plugin resends the owner's messages ab
 // ran that a later turn end may submit again.
 export const RETRIED = ['the session was stopped and nobody has sent input since', 'was removed from the queue before it ran', 'an earlier prompt in the batch failed']
 
-const MARKS = ['edited', 'late', 'reaction', 'button'] as const
-export type Key = { chat_id: string; message_id: string; ts: string } & Partial<Record<(typeof MARKS)[number], string>>
+export type { Key }
 export type Due = { key: Key; words: string; transcribed_by?: string; message_ids?: string }
 export type Answer = { user_id: string; due: Due[]; keys: Key[] }
 
-export const keyId = (k: Key) => JSON.stringify([k.chat_id, k.message_id, k.ts, ...MARKS.map(m => k[m] ?? null)])
+export { keyId }
 
 // An attribute value as Claude Code escapes one.
 const attr = (v: string) => v.replace(/[&"<>]/g, c => ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' })[c]!)
 // The copy's tag name and the channel tag's become lookalikes in the words.
 const disarm = (text: string) => text.replace(/<(?=\s*\/?\s*(?:telegram_owner_message|channel))/gi, '‹')
-
-function describeKey(k: Key): string {
-  const mark = k.edited ? ', an edit' : k.late ? ', a late transcript' : k.reaction ? `, reaction ${k.reaction}` : k.button ? `, press "${k.button}"` : ''
-  return `message_id ${k.message_id} at ${k.ts}${mark}`
-}
 
 // One prompt: each due message in arrival order, the line naming newer ones,
 // then the closing line.
@@ -168,10 +172,104 @@ function queueTurn($: any, durationMs: number, aborted: boolean, end: number): v
   chain = chain.then(() => askAndSubmit($, start, end, aborted)).catch(() => {})
 }
 
+// ---- What the session got ----
+
+// The keys met, the main session's open turns and the keys still owed to the
+// server. See hooks/taken.ts.
+const met = createMet()
+const turns = createTurns()
+const reports = createReports()
+// The reports' own chain: every call of arrivals_taken, one at a time in the
+// order queued, never behind the owner's-words chain above, whose submit
+// resolves only when the turn it starts begins.
+let reporting: Promise<void> = Promise.resolve()
+// Whether a call of arrivals_taken has succeeded since the module loaded.
+let heard = false
+
+// One call of arrivals_taken with every key owed, and the turn state as the
+// call goes out; a failed call gives its keys back for the next.
+async function report($: any): Promise<void> {
+  const keys = reports.take()
+  try {
+    const result = await $.mcp.call(serverName($), TAKEN_TOOL, { keys, turn: turns.state() })
+    if (result?.isError) throw new Error('refused')
+    heard = true
+  } catch {
+    reports.giveBack(keys)
+  }
+}
+
+// Queues one call behind the last, and returns at once.
+function queueReport($: any): void {
+  reporting = reporting.then(() => report($)).catch(() => {})
+}
+
+// The keys the conversation holds now, in its API form: the messages its next
+// request is built from, folds and tool results included. Undefined when the
+// read throws or is refused.
+async function heldNow($: any): Promise<Set<string> | undefined> {
+  try {
+    const messages = await $.session.messages({ as: 'api' })
+    return Array.isArray(messages) ? heldTags(apiTexts(messages)) : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function register(on: any): void {
-  on('turn.complete', async ($: any, e: any, next: any) => {
-    // A subagent's turn is no turn of the session's.
-    if (e.agentId === undefined) queueTurn($, e.durationMs, e.isAborted === true, await $.clock.now())
+  // A main-session turn begins: the server hears that a turn runs.
+  on('turn.start', async ($: any, e: any, next: any) => {
+    if (turns.start(e)) queueReport($)
     return next(e)
+  })
+  on('turn.complete', async ($: any, e: any, next: any) => {
+    turns.complete(e)
+    // A subagent's turn is no turn of the session's.
+    if (e.agentId === undefined) {
+      queueTurn($, e.durationMs, e.isAborted === true, await $.clock.now())
+      queueReport($)
+    }
+    return next(e)
+  })
+  // The sign of life, once now and then once a second until a call succeeds,
+  // for at most two minutes, since the server may connect after the module
+  // loads; and the seed of met keys from the conversation as it stands, as
+  // after a release reload.
+  on('session.start', async ($: any, e: any, next: any) => {
+    queueReport($)
+    let tries = 0
+    const timer = $.clock.every(SIGN_OF_LIFE_EVERY_MS, () => {
+      if (heard || ++tries > SIGN_OF_LIFE_TRIES) {
+        try { timer?.cancel?.() } catch {}
+        return
+      }
+      queueReport($)
+    })
+    try {
+      const messages = await $.session.messages({ as: 'api' })
+      if (Array.isArray(messages)) for (const text of apiTexts(messages)) for (const t of tagsIn(text)) met.add(t.key)
+    } catch {}
+    return next(e)
+  })
+  // Each row the conversation keeps: a turn-starting row or a fold reports its
+  // tags' keys, and a repeat the conversation already holds has its words
+  // replaced. A hook that throws passes the row on unchanged.
+  on('session.append', async ($: any, e: any, next: any) => {
+    let row = e
+    try {
+      const scan = scanRow(e, met)
+      if (scan) {
+        if (scan.keys.length > 0) {
+          reports.queue(scan.keys)
+          queueReport($)
+        }
+        const content = scan.rewrite(scan.needsRead ? await heldNow($) : undefined)
+        for (const k of scan.keys) met.add(k)
+        if (content !== undefined) row = { ...e, message: { ...e.message, content } }
+      }
+    } catch {
+      row = e
+    }
+    return next(row)
   })
 }
