@@ -4,9 +4,9 @@
 // here.
 import { afterEach, describe, expect, test } from 'bun:test'
 import { createServer, type Server, type Socket } from 'node:net'
-import { Api, GrammyError } from 'grammy'
+import { Api, GrammyError, HttpError } from 'grammy'
 import { GaveUp, withinLimit } from './buttons.ts'
-import { inStall, outcomeOf, outcomeText, photoRefused, SendOutcome, stopped, UNKNOWN_EDIT, UNKNOWN_SEND } from './outcome.ts'
+import { inStall, outcomeOf, outcomeText, photoRefused, SendOutcome, stallVerdict, stopped, UNKNOWN_EDIT, UNKNOWN_SEND } from './outcome.ts'
 
 const servers: Server[] = []
 afterEach(() => { for (const s of servers.splice(0)) s.close() })
@@ -44,6 +44,24 @@ describe('not sent', () => {
       const o = outcomeOf(await sendError(await serve(json({ ok: false, error_code: code, description }))))
       expect(o).toEqual({ sent: 'no', cause: `Telegram answered ${code}: ${description}` })
       expect(outcomeText(o!)).toBe('not sent')
+    }
+  })
+
+  test('a 4xx that names the id Telegram moved a group to keeps that id, and no other outcome gains it', async () => {
+    const upgraded = 'Bad Request: group chat was upgraded to a supergroup chat'
+    const o = outcomeOf(await sendError(await serve(json({ ok: false, error_code: 400, description: upgraded, parameters: { migrate_to_chat_id: -1009 } }))))
+    expect(o).toEqual({ sent: 'no', cause: `Telegram answered 400: ${upgraded}`, moved: '-1009' })
+    expect(outcomeText(o!)).toBe('not sent')
+    const today = [
+      [json({ ok: false, error_code: 400, description: upgraded }), { sent: 'no', cause: `Telegram answered 400: ${upgraded}` }],
+      [json({ ok: false, error_code: 403, description: 'Forbidden: bot was kicked from the group chat' }), { sent: 'no', cause: 'Telegram answered 403: Forbidden: bot was kicked from the group chat' }],
+      [json({ ok: false, error_code: 429, description: 'Too Many Requests: retry after 7', parameters: { retry_after: 7 } }), { sent: 'no', wait: 7, cause: 'Telegram answered 429: Too Many Requests: retry after 7' }],
+      [answer('502 Bad Gateway', 'application/json', JSON.stringify({ ok: false, error_code: 502, description: 'Bad Gateway', parameters: { migrate_to_chat_id: -1009 } })), { sent: 'unknown', cause: 'Telegram answered 502: Bad Gateway' }],
+    ] as const
+    for (const [reply, outcome] of today) {
+      const got = outcomeOf(await sendError(await serve(reply)))
+      expect(got).toEqual(outcome)
+      expect('moved' in got!).toBe(false)
     }
   })
 
@@ -161,5 +179,39 @@ describe('a file Telegram refused with a 400', () => {
     const e = stopped({ outcome: unknown, part: 3, total: 3, sent: [100, 101], kept: true, others: [{ id: 101, name: 'demo.gif', route: 'photo', refusals: [ANIMATION] }] })
     expect(e.message).toBe(`part 3 of 3: ${UNKNOWN_SEND} (Telegram answered 504: Gateway Timeout); sent so far: 2 message(s) (ids: 100, 101); never tried: none; its buttons are kept, so a press on them counts if it arrives; went in another form: 101 demo.gif as a photo (as an animation, Telegram answered 400: ${ANIMATION.description})`)
     expect(stopped({ outcome: unknown, part: 2, total: 3, sent: [100], others: [] }).message).toBe(`part 2 of 3: ${UNKNOWN_SEND} (Telegram answered 504: Gateway Timeout); sent so far: 1 message(s) (ids: 100); never tried: part 3`)
+  })
+})
+
+describe('a photo Telegram refused', () => {
+  test('reads as Telegram\'s words for a 400 alone: never for a 403, a 429, a 5xx or an error with no answer', async () => {
+    const answered = async (code: number, description: string) =>
+      sendError(await serve(json({ ok: false, error_code: code, description, ...(code === 429 ? { parameters: { retry_after: 7 } } : {}) })))
+    expect(photoRefused(await answered(400, 'Bad Request: PHOTO_INVALID_DIMENSIONS'))).toBe('Bad Request: PHOTO_INVALID_DIMENSIONS')
+    for (const [code, description] of [[403, 'Forbidden: bot was blocked by the user'], [429, 'Too Many Requests: retry after 7'], [502, 'Bad Gateway']] as const) {
+      const err = await answered(code, description)
+      expect(err).toBeInstanceOf(GrammyError)
+      expect(photoRefused(err)).toBeUndefined()
+    }
+    const dropped = await sendError(await serve(socket => socket.destroy()))
+    expect(dropped).toBeInstanceOf(HttpError)
+    expect(photoRefused(dropped)).toBeUndefined()
+    expect(photoRefused(new Error('Bad Request: PHOTO_INVALID_DIMENSIONS'))).toBeUndefined()
+  })
+
+  test('a stop\'s note of the images that went as documents ends its text, after the kept buttons\' words', () => {
+    const others = [{ id: 101, name: 'thin.png', route: 'image-document' as const, refusals: [{ route: 'photo' as const, description: 'Bad Request: PHOTO_INVALID_DIMENSIONS' }] }]
+    const note = '; went in another form: 101 thin.png as a document (as a photo, Telegram answered 400: Bad Request: PHOTO_INVALID_DIMENSIONS)'
+    const unknown = { sent: 'unknown' as const, cause: 'Telegram answered 504: Gateway Timeout' }
+    expect(stopped({ outcome: unknown, part: 3, total: 3, sent: [100, 101], kept: true, others }).message).toBe(
+      `part 3 of 3: ${UNKNOWN_SEND} (Telegram answered 504: Gateway Timeout); sent so far: 2 message(s) (ids: 100, 101); never tried: none; its buttons are kept, so a press on them counts if it arrives${note}`)
+    expect(stopped({ outcome: { sent: 'no', cause: 'c' }, part: 3, total: 3, sent: [100, 101], others }).message).toBe(
+      `part 3 of 3: not sent (c); sent so far: 2 message(s) (ids: 100, 101); never tried: none${note}`)
+  })
+
+  test('the stall replaces the verdict of a stop whose cause names the photo\'s refusal and then the document\'s 504', () => {
+    const cause = 'as a photo, Telegram answered 400: Bad Request: PHOTO_INVALID_DIMENSIONS; as a document, Telegram answered 504: Gateway Timeout'
+    const e = stopped({ outcome: { sent: 'unknown', cause }, part: 2, total: 3, sent: [100] })
+    const since = '2026-11-29T12:00:00.000Z'
+    expect(inStall(e.message, since)).toBe(`part 2 of 3: ${stallVerdict(since)} (${cause}); sent so far: 1 message(s) (ids: 100); never tried: part 3`)
   })
 })

@@ -1,9 +1,9 @@
 // The call record on a running server, on the fake Telegram. Every
 // integration test already checks each call's line against what the fake
 // answered (fixtures/call-log.ts, run at cleanup); these cases cover what that
-// check cannot see: that no text reaches a line, that a record that cannot be
-// written changes nothing else, and a start-up call answered after its
-// deadline.
+// check cannot see: that no text reaches a call line, nor a words line for a
+// reply Telegram refused, that a record that cannot be written changes nothing
+// else, and a start-up call answered after its deadline.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'

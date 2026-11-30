@@ -1,30 +1,47 @@
 // How each file of a reply to a person or a group goes (photo.ts): its route
-// by its extension, the words that name its message, and its route once more
-// after Telegram refuses it with a 400.
+// by its extension and its size, the words that name its message, and its
+// route once more after Telegram refuses it with a 400.
 import { describe, expect, test } from 'bun:test'
-import { asPhoto, fallbackOf, fileWords, routeOf } from './photo.ts'
+import { asPhoto, fallbackOf, fileWords, PHOTO_EXTS, PHOTO_MAX_BYTES, routeOf } from './photo.ts'
 
 describe('a file\'s route', () => {
   test('a .gif in either case goes as an animation', () => {
-    for (const f of ['/w/demo.gif', '/w/DEMO.GIF', '/w/Demo.Gif']) expect({ f, route: routeOf(f) }).toEqual({ f, route: 'animation' })
+    for (const f of ['/w/demo.gif', '/w/DEMO.GIF', '/w/Demo.Gif']) expect({ f, route: routeOf(f, 1000) }).toEqual({ f, route: 'animation' })
   })
 
   test('a .jpg, .jpeg, .png or .webp in either case goes as a photo', () => {
     for (const ext of ['.jpg', '.jpeg', '.png', '.webp']) {
-      for (const f of [`/w/chart${ext}`, `/w/chart${ext.toUpperCase()}`]) expect({ f, route: routeOf(f) }).toEqual({ f, route: 'photo' })
+      for (const f of [`/w/chart${ext}`, `/w/chart${ext.toUpperCase()}`]) expect({ f, route: routeOf(f, 1000) }).toEqual({ f, route: 'photo' })
     }
   })
 
   test('anything else goes as a document: an .mp4, a .pdf, a name with no extension, a .gif.txt, and a file named .gif alone, which has no extension', () => {
-    for (const f of ['/w/demo.mp4', '/w/report.pdf', '/w/README', '/w/demo.gif.txt', '/w/.gif']) expect({ f, route: routeOf(f) }).toEqual({ f, route: 'document' })
+    for (const f of ['/w/demo.mp4', '/w/report.pdf', '/w/README', '/w/demo.gif.txt', '/w/.gif']) expect({ f, route: routeOf(f, 1000) }).toEqual({ f, route: 'document' })
   })
 
   test('the photo test takes a .png in either case, and not a .pdf, a name with no extension or a .gif', () => {
-    expect(asPhoto('/tmp/chart.png')).toBe(true)
-    expect(asPhoto('/tmp/CHART.PNG')).toBe(true)
-    expect(asPhoto('/tmp/report.pdf')).toBe(false)
-    expect(asPhoto('/tmp/README')).toBe(false)
-    expect(asPhoto('/tmp/demo.gif')).toBe(false)
+    expect(asPhoto('/tmp/chart.png', 1000)).toBe(true)
+    expect(asPhoto('/tmp/CHART.PNG', 1000)).toBe(true)
+    expect(asPhoto('/tmp/report.pdf', 1000)).toBe(false)
+    expect(asPhoto('/tmp/README', 1000)).toBe(false)
+    expect(asPhoto('/tmp/demo.gif', 1000)).toBe(false)
+  })
+
+  test('each listed extension, in either case, goes as a photo, and a name with no extension or another one does not', () => {
+    expect([...PHOTO_EXTS]).toEqual(['.jpg', '.jpeg', '.png', '.webp'])
+    for (const ext of PHOTO_EXTS) {
+      expect(asPhoto(`/w/shot${ext}`, 1000)).toBe(true)
+      expect(asPhoto(`/w/shot${ext.toUpperCase()}`, 1000)).toBe(true)
+    }
+    expect(asPhoto('/w/Shot.Png', 1000)).toBe(true)
+    for (const name of ['/w/shot', '/w/png', '/w/shot.png.txt', '/w/shot.pdf', '/w/.png']) expect(asPhoto(name, 1000)).toBe(false)
+  })
+
+  test('an image at the size Telegram takes as a photo goes as a photo, and one a byte over it does not', () => {
+    expect(PHOTO_MAX_BYTES).toBe(10_485_760)
+    expect(asPhoto('/w/shot.png', PHOTO_MAX_BYTES)).toBe(true)
+    expect(asPhoto('/w/shot.png', PHOTO_MAX_BYTES + 1)).toBe(false)
+    expect(asPhoto('/w/notes.txt', PHOTO_MAX_BYTES)).toBe(false)
   })
 })
 
@@ -38,8 +55,12 @@ test('the words that name a file\'s message are its route and its name', () => {
   expect(fileWords('/w/demo.gif', 'photo')).toBe('(photo: demo.gif)')
 })
 
-test('an animation Telegram refuses with a 400 goes once more as a photo, and a photo or a document goes no further', () => {
-  expect(fallbackOf('animation')).toBe('photo')
-  expect(fallbackOf('photo')).toBeUndefined()
-  expect(fallbackOf('document')).toBeUndefined()
+test('after a 400 an animation goes once more as a photo, or over the size Telegram takes as a photo as a document in its place, a photo goes as a document, and a document goes no further', () => {
+  expect(fallbackOf('animation', 1000)).toBe('photo')
+  expect(fallbackOf('animation', PHOTO_MAX_BYTES)).toBe('photo')
+  expect(fallbackOf('animation', PHOTO_MAX_BYTES + 1)).toBe('image-document')
+  expect(fallbackOf('photo', 1000)).toBe('image-document')
+  expect(fallbackOf('photo', PHOTO_MAX_BYTES + 1)).toBe('image-document')
+  expect(fallbackOf('document', 1000)).toBeUndefined()
+  expect(fallbackOf('image-document', 1000)).toBeUndefined()
 })

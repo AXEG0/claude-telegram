@@ -11,21 +11,20 @@
 //   button lock that gave up waiting.
 //
 // Any other error did not come from the call to Telegram, and is left as it
-// is. Nothing here sends again.
+// is. Nothing here sends again: a file Telegram refused with a 400
+// (photoRefused) goes once more by its next route (fallbackOf in photo.ts)
+// through a new call the reply makes, never one made here.
 
 import { GrammyError, HttpError } from 'grammy'
 import { GaveUp } from './buttons.ts'
-import type { Route } from './photo.ts'
+import { neverLeft } from './flood.ts'
+import { PHOTO_MAX_BYTES, type Route } from './photo.ts'
 
+// moved: the new id Telegram gives a group it moved, as when a group becomes
+// a supergroup, from its migrate_to_chat_id on a refusal.
 export type Outcome =
-  | { sent: 'no'; wait?: number; cause: string }
+  | { sent: 'no'; wait?: number; moved?: string; cause: string }
   | { sent: 'unknown'; cause: string }
-
-// The codes of a request that never left: Bun names a refused connection
-// ConnectionRefused up to 1.3 (a name not found too) and ECONNREFUSED from
-// 1.4, where a name not found is ENOTFOUND, or EAI_AGAIN while the lookup
-// itself fails.
-const NEVER_LEFT = new Set(['ConnectionRefused', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'])
 
 export const UNKNOWN_SEND = 'delivery unknown: Telegram may still deliver it, even minutes later; do not resend unless the recipient says it did not arrive'
 export const UNKNOWN_EDIT = 'edit outcome unknown; repeating the same edit is safe'
@@ -54,7 +53,10 @@ export function outcomeOf(err: unknown): Outcome | undefined {
       const wait = err.parameters?.retry_after
       return { sent: 'no', ...(typeof wait === 'number' ? { wait } : {}), cause }
     }
-    if (err.error_code >= 400 && err.error_code < 500) return { sent: 'no', cause }
+    if (err.error_code >= 400 && err.error_code < 500) {
+      const moved = err.parameters?.migrate_to_chat_id
+      return { sent: 'no', ...(Number.isInteger(moved) ? { moved: String(moved) } : {}), cause }
+    }
     return { sent: 'unknown', cause }
   }
   if (err instanceof HttpError) {
@@ -62,17 +64,20 @@ export function outcomeOf(err: unknown): Outcome | undefined {
     const text = typeof inner?.message === 'string' ? inner.message : err.message
     const code = typeof inner?.code === 'string' ? inner.code : undefined
     const cause = code && !text.includes(code) ? `${code}: ${text}` : text
-    return NEVER_LEFT.has(code ?? '') ? { sent: 'no', cause } : { sent: 'unknown', cause }
+    return neverLeft(code) ? { sent: 'no', cause } : { sent: 'unknown', cause }
   }
   if (err instanceof GaveUp) return { sent: 'unknown', cause: `Telegram did not answer within ${err.ms / 1000} s` }
   return undefined
 }
 
-// Telegram's description of a send it refused with a 400, whatever the
-// method, else undefined: the one refusal after which a file goes once more
-// by its next route (fallbackOf in photo.ts). A 429 asks the bot to wait, a
-// 403 is about the chat, and a send of unknown fate may still land, so none of
-// them sends a file again.
+// Telegram's description of a send of a file it refused with a 400, whatever
+// the method, else undefined: the one refusal after which a file goes once
+// more by its next route (fallbackOf in photo.ts). Every photo refusal
+// Telegram names comes as a 400 (its size, its width and height, a format or a
+// rule it never publishes, a group's ban on photos), and the Bot API
+// documents no error text, so the status alone decides. Undefined for any other error: a 429 asks the bot to wait, any
+// other 4xx concerns the chat, which the next route would meet too, and a send
+// of unknown fate may still arrive, so a second send would be a second copy.
 export function photoRefused(err: unknown): string | undefined {
   return err instanceof GrammyError && err.error_code === 400 ? err.description : undefined
 }
@@ -82,7 +87,7 @@ export function photoRefused(err: unknown): string | undefined {
 export type Refusal = { route: Route; description: string }
 
 // A route as the words of a reply name it: a photo, an animation or a
-// document.
+// document, both document routes alike.
 export const asKind = (route: Route): string => route === 'photo' ? 'a photo' : route === 'animation' ? 'an animation' : 'a document'
 
 // Each refusal of a file's sends, in order, led by the route it refused:
@@ -90,16 +95,21 @@ export const asKind = (route: Route): string => route === 'photo' ? 'a photo' : 
 export const refusalWords = (refusals: Refusal[]): string =>
   refusals.map(r => `as ${asKind(r.route)}, Telegram answered 400: ${r.description}`).join('; ')
 
-// A file that went in another form than its first route, after Telegram
-// refused that form: its message, its name, the route it went by and each
-// refusal before it.
-export type OtherForm = { id: number; name: string; route: Route; refusals: Refusal[] }
+// A file that went in another form than its first route: its message, its
+// name, the route it went by, and why, each refusal before it or, for an image
+// that went as a document from the start, its size over PHOTO_MAX_BYTES.
+export type OtherForm = { id: number; name: string; route: Route; refusals: Refusal[]; size?: number }
+
+// Why a file went in another form: its refusals, else its size.
+const whyOther = (o: OtherForm): string => o.refusals.length > 0
+  ? refusalWords(o.refusals)
+  : `${o.size} bytes, over the ${PHOTO_MAX_BYTES} Telegram takes as a photo`
 
 // The note naming each file that went in another form, as its message id, its
 // name, the kind it went as and why: `; went in another form: 107 demo.gif as
 // a photo (as an animation, Telegram answered 400: ...)`; empty when none did.
 export const otherFormNote = (others: OtherForm[]): string => others.length === 0 ? ''
-  : `; went in another form: ${others.map(o => `${o.id} ${o.name} as ${asKind(o.route)} (${refusalWords(o.refusals)})`).join(', ')}`
+  : `; went in another form: ${others.map(o => `${o.id} ${o.name} as ${asKind(o.route)} (${whyOther(o)})`).join(', ')}`
 
 // The verdict alone: not sent (and the wait asked for), or unknown.
 export function outcomeText(o: Outcome, edit = false): string {
@@ -130,7 +140,8 @@ export class SendOutcome extends Error {
 // then the last call's own cause, `as an animation, Telegram answered 400:
 // ...; as a photo, <its cause>`, after the verdict, and the outcome keeps
 // every other key it had.
-// others: the files already sent in another form, named at the end.
+// others: the files already sent in another form, named at the end of the
+// text.
 export function stopped(p: {
   outcome: Outcome
   part: number

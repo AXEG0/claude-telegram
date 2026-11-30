@@ -20,6 +20,7 @@
 
 import { HttpError } from 'grammy'
 import nodeFetch from 'node-fetch'
+import { POLL_FAILED } from './log.ts'
 
 export const POLL_MARGIN_MS = 15_000
 export const START_CALL_MS = 30_000
@@ -101,11 +102,11 @@ export function deadlineTransformer(opts: Limits & { log?: (line: string) => voi
     try {
       const res = await Promise.race([prev(method, payload, controller.signal), late])
       if (poll && !res.ok && res.error_code !== 401 && res.error_code !== 409) {
-        log(`poll failed after ${took()}: ${res.error_code}: ${res.description}`)
+        log(`${POLL_FAILED}${took()}: ${res.error_code}: ${res.description}`)
       }
       return res
     } catch (err) {
-      if (poll && !signal?.aborted) log(`poll failed after ${took()}: ${pollError(err)}`)
+      if (poll && !signal?.aborted) log(`${POLL_FAILED}${took()}: ${pollError(err)}`)
       throw err
     } finally {
       clearTimeout(timer)

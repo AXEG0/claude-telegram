@@ -123,12 +123,66 @@ const realIo: ArrivalsIo = {
   size: file => statSync(file).size,
 }
 
-type Line = { line: 'start' | 'result' | 'done' | 'replayed'; update_id: number; sent?: number; text: string; start?: StartLine; result?: ResultLine }
-// The newest message under one update id, its lines read together: its newest
-// start and result lines, and whether a done or replayed line finished it.
-type Entry = { start?: Line; result?: Line; finished: boolean }
+// One line of the file as read: its kind, its update, its text as written and
+// its parsed object, a start or result line's also under its own kind.
+export type ArrivalLine = {
+  line: 'start' | 'result' | 'done' | 'replayed'; update_id: number; sent?: number; text: string
+  rec: Record<string, unknown>; start?: StartLine; result?: ResultLine
+}
+type Line = ArrivalLine
+// One message under one update id, its lines read together: every line, in
+// order, its newest start and result lines, and whether a done or replayed
+// line finished it.
+export type ArrivalEntry = { update_id: number; lines: ArrivalLine[]; start?: ArrivalLine; result?: ArrivalLine; finished: boolean }
+type Entry = ArrivalEntry
 
 const missing = (err: unknown) => (err as NodeJS.ErrnoException)?.code === 'ENOENT'
+
+// The file's lines, by the one rule the server and every reader read it by.
+// A line that is no JSON object with a numeric update_id, of a known kind, a
+// start line with a numeric sent, goes to log, numbered as in the text, and
+// is skipped.
+export function parseArrivals(text: string, name: string, log: (line: string) => void): ArrivalLine[] {
+  const out: ArrivalLine[] = []
+  text.split('\n').forEach((raw, i) => {
+    if (!raw.trim()) return
+    let rec: Record<string, unknown> | undefined
+    try { rec = JSON.parse(raw) } catch {}
+    const kind = rec?.line
+    const ok = rec && typeof rec === 'object' && typeof rec.update_id === 'number'
+      && (kind === 'done' || kind === 'replayed' || kind === 'result' || (kind === 'start' && typeof rec.sent === 'number'))
+    if (!ok) {
+      log(`${name} line ${i + 1} does not parse; skipped`)
+      return
+    }
+    out.push({
+      line: kind as ArrivalLine['line'], update_id: rec!.update_id as number, sent: rec!.sent as number | undefined, text: raw, rec: rec!,
+      start: kind === 'start' ? rec as StartLine : undefined,
+      result: kind === 'result' ? rec as ResultLine : undefined,
+    })
+  })
+  return out
+}
+
+// Every entry, in the order each first line comes, with all its lines. A
+// start line after a done or replayed line of its id opens a new entry, which
+// holds no line from before it: Telegram can give a new update an old id.
+export function arrivalEntries(lines: ArrivalLine[]): ArrivalEntry[] {
+  const all: ArrivalEntry[] = []
+  const current = new Map<number, ArrivalEntry>()
+  for (const l of lines) {
+    let e = current.get(l.update_id)
+    if (!e || (l.line === 'start' && e.finished)) {
+      current.set(l.update_id, e = { update_id: l.update_id, lines: [], finished: false })
+      all.push(e)
+    }
+    e.lines.push(l)
+    if (l.line === 'start') e.start = l
+    else if (l.line === 'result') e.result = l
+    else e.finished = true
+  }
+  return all
+}
 
 export function createArrivals(file: string, opts: {
   now?: () => number
@@ -153,40 +207,12 @@ export function createArrivals(file: string, opts: {
   // included, counted in memory: a compaction can replace the file meanwhile.
   const counting = new Map<number, number>()
 
-  function parse(text: string, name: string): Line[] {
-    const out: Line[] = []
-    text.split('\n').forEach((raw, i) => {
-      if (!raw.trim()) return
-      let rec: Record<string, unknown> | undefined
-      try { rec = JSON.parse(raw) } catch {}
-      const kind = rec?.line
-      const ok = rec && typeof rec === 'object' && typeof rec.update_id === 'number'
-        && (kind === 'done' || kind === 'replayed' || kind === 'result' || (kind === 'start' && typeof rec.sent === 'number'))
-      if (!ok) {
-        log(`${name} line ${i + 1} does not parse; skipped`)
-        return
-      }
-      out.push({
-        line: kind as Line['line'], update_id: rec!.update_id as number, sent: rec!.sent as number | undefined, text: raw,
-        start: kind === 'start' ? rec as StartLine : undefined,
-        result: kind === 'result' ? rec as ResultLine : undefined,
-      })
-    })
-    return out
-  }
+  const parse = (text: string, name: string): Line[] => parseArrivals(text, name, log)
 
-  // Each update id's newest entry, in the order the ids first appear. A start
-  // line after a done or replayed line of its id opens a new entry, which holds
-  // no line from before it: Telegram can give a new update an old id.
+  // Each update id's newest entry, in the order the ids first appear.
   function byUpdate(lines: Line[]): Map<number, Entry> {
     const out = new Map<number, Entry>()
-    for (const l of lines) {
-      let e = out.get(l.update_id)
-      if (!e || (l.line === 'start' && e.finished)) out.set(l.update_id, e = { finished: false })
-      if (l.line === 'start') e.start = l
-      else if (l.line === 'result') e.result = l
-      else e.finished = true
-    }
+    for (const e of arrivalEntries(lines)) out.set(e.update_id, e)
     return out
   }
   // An entry the replay hands in: no done or replayed line, and a start line.
@@ -244,7 +270,11 @@ export function createArrivals(file: string, opts: {
     // entry there has a start line and no done or replayed line, each with its
     // newest result line when it has one. The ids to skip, from the file and
     // from arrivals.jsonl.1 alike: every update whose message is under 24 h old.
-    open(): { replay: ReplayEntry[]; skip: Set<number> } {
+    // The messages that came in, from both files alike, for the reaction rule:
+    // the chat id and message id, as "<chat>:<id>", of every start line whose
+    // update holds a message or an edited_message, finished or not; nothing
+    // else is read from those lines for it.
+    open(): { replay: ReplayEntry[]; skip: Set<number>; inbound: Set<string> } {
       let lines: Line[] = []
       try {
         const text = io.read(file)
@@ -267,7 +297,13 @@ export function createArrivals(file: string, opts: {
         .sort((a, b) => a.update_id - b.update_id)
       const skip = new Set<number>()
       for (const l of [...older, ...lines]) if (l.line === 'start' && t - l.sent! < KEPT_MS) skip.add(l.update_id)
-      return { replay, skip }
+      const inbound = new Set<string>()
+      for (const l of [...older, ...lines]) {
+        const u = l.start?.update as { message?: unknown; edited_message?: unknown } | null | undefined
+        const m = (u && typeof u === 'object' ? u.message ?? u.edited_message : undefined) as { message_id?: unknown; chat?: { id?: unknown } } | null | undefined
+        if (m && typeof m === 'object' && typeof m.message_id === 'number' && m.chat && typeof m.chat === 'object' && m.chat.id != null) inbound.add(`${String(m.chat.id)}:${m.message_id}`)
+      }
+      return { replay, skip, inbound }
     },
 
     start(update: { update_id: number }, sent: number, arrived: number): void {

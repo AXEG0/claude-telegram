@@ -9,24 +9,56 @@
 // document (raw file, no compression). To another bot every file goes as a
 // document.
 //
-// Node's imports alone, as typing.ts and textfiles.ts keep.
+// Telegram takes a photo only within its limits: "The photo must be at most
+// 10 MB in size. The photo's width and height must not exceed 10000 in total.
+// Width and height ratio must be at most 20." (Bot API, sendPhoto), and
+// refuses some for reasons it never publishes. The size is the one limit read
+// before a send, so the route takes it: an image over PHOTO_MAX_BYTES goes as
+// a document from the start, since Telegram would refuse it as a photo only
+// once its whole upload arrived. Every other refusal comes from Telegram
+// itself, with a 400, and the reply then sends the same file once more by
+// fallbackOf's route, the file's route and name turned to that route's before
+// that send (server.ts).
+//
+// The server, the tests' stand-in for Telegram (fixtures/telegram-preload.ts)
+// and the live check (live-check.ts) all read the rule here, so the stand-in
+// cannot keep a bound the plugin has dropped. Node's imports alone, as
+// typing.ts and textfiles.ts keep.
 import { basename, extname } from 'node:path'
 
 export const PHOTO_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp'])
 export const ANIMATION_EXTS = new Set(['.gif'])
 
-export type Route = 'photo' | 'animation' | 'document'
+// 'image-document' is an image that goes as a document in a photo's or an
+// animation's place, sent with Telegram's content type detection off;
+// 'document' is every other document, sent as it always went.
+export type Route = 'photo' | 'animation' | 'document' | 'image-document'
 
 const extOf = (path: string) => extname(path).toLowerCase()
 
-// The photo test, which the plugin calls only through routeOf.
-export const asPhoto = (path: string): boolean => PHOTO_EXTS.has(extOf(path))
+// The largest file Telegram takes as a photo, in bytes. TDLib's own constant
+// for a photo (MAX_PHOTO_SIZE, td/telegram/files/FileLoaderUtils.cpp), 10 times
+// 2 to the 20th, until the live check's edge search (bun live-check.ts --chat
+// <chat id> --photo-edge) pins the size Telegram takes whose next byte it
+// refuses.
+export const PHOTO_MAX_BYTES = 10_485_760
 
-// A file's route, by its extension alone, Node's rule for it included: a file
-// named `.gif` has no extension, so it goes as a document.
-export function routeOf(path: string): Route {
+// Whether a file of this size goes to a person as a photo: an image by its
+// extension, in any case, no larger than PHOTO_MAX_BYTES. The photo test,
+// which the plugin calls only through routeOf.
+export const asPhoto = (path: string, size: number): boolean =>
+  PHOTO_EXTS.has(extOf(path)) && size <= PHOTO_MAX_BYTES
+
+// A file's route, by its extension, Node's rule for it included, and its
+// size: a .gif goes as an animation whatever its size, since the plugin's own
+// 50 MB check is the limit sendAnimation publishes; an image within
+// PHOTO_MAX_BYTES as a photo; an image over it as a document from the start,
+// 'image-document'; anything else as a document, a file named `.gif`
+// included, which has no extension.
+export function routeOf(path: string, size: number): Route {
   if (ANIMATION_EXTS.has(extOf(path))) return 'animation'
-  return asPhoto(path) ? 'photo' : 'document'
+  if (asPhoto(path, size)) return 'photo'
+  return PHOTO_EXTS.has(extOf(path)) ? 'image-document' : 'document'
 }
 
 // The words that name the message a file went as, for a reaction and the
@@ -40,8 +72,12 @@ export const fileWords = (path: string, route: Route): string =>
 // 400, or none. An animation goes once more as a photo, the route a .gif took
 // before it went as an animation, so a chat that keeps out animations and
 // takes photos, such as a group whose settings keep out GIFs, gets what it got
-// then. Each route is left at most once, so no form Telegram refused is sent
+// then, and one over PHOTO_MAX_BYTES as a document, as any image over that
+// bound goes from the start; a photo goes once more as a document. Each route
+// is left at most once and only toward a document, so a .gif makes at most
+// three calls, any other image two, and no form Telegram refused is sent
 // again.
-export function fallbackOf(route: Route): Route | undefined {
-  return route === 'animation' ? 'photo' : undefined
+export function fallbackOf(route: Route, size: number): Route | undefined {
+  if (route === 'animation') return size > PHOTO_MAX_BYTES ? 'image-document' : 'photo'
+  return route === 'photo' ? 'image-document' : undefined
 }

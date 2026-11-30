@@ -4,12 +4,13 @@
 // log's lines, the probe, the subagents message's wait, buttons, and a server
 // that does not poll the bot. Only Telegram's HTTP is fake.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import fixture from './fixtures/channel-argv.json'
 import { calls, cleanup, deliver, driveClock, start, state, until, wait, type Call, type Server } from './fixtures/harness.ts'
 import { AGENT_TICK_MS, agentEventFile, appendAgentEvent, CHAT_GAP_MS } from './agents.ts'
+import { PHOTO_MAX_BYTES } from './photo.ts'
 import { PROBE_MS, STALL_EVENT } from './stall.ts'
 
 beforeEach(driveClock)
@@ -357,6 +358,62 @@ describe.skipIf(process.platform !== 'linux')('after Telegram leaves the session
     expect(open.by).toMatchObject({ tool: 'reply', chat: '1', began: since, words: '(photo: demo.gif)', line: `chat 1, began ${since}, "(photo: demo.gif)"` })
     await srv.close()
   }, 30000)
+
+  // A photo Telegram refuses with a 400 goes once more as a document, and an
+  // image over PHOTO_MAX_BYTES goes as a document from the start (photo.ts),
+  // so a reply of files alone whose document Telegram leaves unanswered is
+  // named by that document, as its message would be.
+  test('a reply of one image alone refused as a photo, whose document is answered 502, is named as a document under To people, in the event and the open line', async () => {
+    const dir = state()
+    mkdirSync(join(dir, 'inbox'))
+    const thin = join(dir, 'inbox', 'thin.png')
+    writeFileSync(thin, 'thin.png')
+    const srv = await server(dir, { rules: [
+      { method: 'sendPhoto', has: 'thin.png', error: { error_code: 400, description: 'Bad Request: PHOTO_INVALID_DIMENSIONS' } },
+      { method: 'sendDocument', error: BAD_GATEWAY },
+    ] })
+    const alone = text(await tool(srv, 'reply', { chat_id: '1', files: [thin] }))
+    const since = sinceOf(alone)
+    expect(alone).toBe(`${STALLED(since)} (as a photo, Telegram answered 400: Bad Request: PHOTO_INVALID_DIMENSIONS; as a document, Telegram answered 502: Bad Gateway)`)
+    expect(calls(dir).filter(c => c.method.startsWith('send')).map(c => [c.method, c.payload.photo ?? c.payload.document, c.payload.disable_content_type_detection])).toEqual([
+      ['sendPhoto', 'file:thin.png', undefined], ['sendDocument', 'file:thin.png', 'true'],
+    ])
+    ok(await tool(srv, 'reply', { chat_id: '1', text: 'closes it' }))
+    await until(() => events(srv).length === 1)
+    const content = events(srv)[0].content
+    expect(heads(content)).toEqual(['To people, delivery unknown'])
+    expect(lineOf(content, 'To people')).toStartWith(`To people, delivery unknown: chat 1, began ${since}, "(document: thin.png)". Send again`)
+    // The server log's open line carries the same words.
+    const [open] = stallLines(dir, srv, 'opened')
+    expect(open.by).toMatchObject({ tool: 'reply', chat: '1', began: since, words: '(document: thin.png)', line: `chat 1, began ${since}, "(document: thin.png)"` })
+    await srv.close()
+  }, 30000)
+
+  test('a reply of one image alone over the size Telegram takes as a photo, whose document is answered 502, sends no photo and is named as a document under To people', async () => {
+    const dir = state()
+    mkdirSync(join(dir, 'inbox'))
+    const big = join(dir, 'inbox', 'big.png')
+    writeFileSync(big, 'big.png')
+    truncateSync(big, PHOTO_MAX_BYTES + 1)
+    const srv = await server(dir, { rules: [{ method: 'sendDocument', error: BAD_GATEWAY }] })
+    const alone = text(await tool(srv, 'reply', { chat_id: '1', files: [big] }, 30_000))
+    // The choice made before any send: no sendPhoto, which the fallback
+    // would have sent first, the stand-in refusing it for its size.
+    expect(calls(dir).filter(c => c.method === 'sendPhoto')).toEqual([])
+    expect(calls(dir).filter(c => c.method.startsWith('send')).map(c => [c.method, c.payload.document, c.payload.disable_content_type_detection])).toEqual([
+      ['sendDocument', 'file:big.png', 'true'],
+    ])
+    const since = sinceOf(alone)
+    expect(alone).toBe(`${STALLED(since)} ${ANSWERED_502}`)
+    ok(await tool(srv, 'reply', { chat_id: '1', text: 'closes it' }))
+    await until(() => events(srv).length === 1)
+    const content = events(srv)[0].content
+    expect(heads(content)).toEqual(['To people, delivery unknown'])
+    expect(lineOf(content, 'To people')).toStartWith(`To people, delivery unknown: chat 1, began ${since}, "(document: big.png)". Send again`)
+    const [open] = stallLines(dir, srv, 'opened')
+    expect(open.by).toMatchObject({ tool: 'reply', chat: '1', began: since, words: '(document: big.png)' })
+    await srv.close()
+  }, 40000)
 
   test('the subagents message\'s first send answered 502 is not tried again on the answer to a typing call begun before it, only once a write begun after it is answered, the probe\'s when the session writes nothing, and no event names it', async () => {
     const dir = state()

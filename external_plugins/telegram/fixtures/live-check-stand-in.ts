@@ -37,6 +37,7 @@ try {
       const messages = names.slice(read).map(f => JSON.parse(readFileSync(join(bridgeDir, f), 'utf8')).message)
       read = names.length
       if (!c.method.startsWith('send') || 'refused' in seen) return
+      if (c.method === 'sendPhoto') { bridged.set(c.name, { photo: Array.isArray(messages[0]?.photo) }); return }
       bridged.set(c.name, c.method === 'sendMessage' ? { text: messages[0]?.text ?? null }
         : c.method === 'sendMediaGroup' ? { captions: messages.map(m => m.caption ?? null) }
         : c.method === 'sendAnimation' ? animationSeen(messages[0])

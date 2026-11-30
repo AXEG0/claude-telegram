@@ -381,6 +381,29 @@ describe('the record of arrivals', () => {
     expect(handed(path)).toEqual([{ id: 1, result: undefined }])
   })
 
+  test('open() names every message and edit that came in, by chat and message id, from both files, finished or not, and nothing a reaction, a press or a permission tap brought', () => {
+    const path = file()
+    const chat = { id: 1, type: 'private' }
+    const from = { id: 1, is_bot: false, first_name: 'Owner' }
+    const startOf = (id: number, update: object) => ({ line: 'start', update_id: id, sent: T, arrived: T, at: T, update: { update_id: id, ...update } })
+    const msg = (message_id: number, c: object = chat) => ({ message_id, date: T / 1000, chat: c, from, text: `m${message_id}` })
+    build(`${path}.1`, [
+      startOf(1, { message: msg(10) }), doneRec(1),
+      startOf(2, { edited_message: msg(11) }), doneRec(2),
+    ])
+    build(path, [
+      startOf(3, { message: msg(12) }),
+      startOf(4, { message: msg(13) }), { line: 'done', update_id: 4, at: T, outcome: 'not replayed', reason: TOO_OLD },
+      startOf(5, { message: msg(14, { id: -100, type: 'supergroup', title: 'g' }) }),
+      startOf(6, { message_reaction: { chat, message_id: 20, user: from, date: T / 1000, old_reaction: [], new_reaction: [{ type: 'emoji', emoji: '👍' }] } }),
+      startOf(7, { callback_query: { id: 'cb7', chat_instance: 'c', data: 'tgb:1:0', from, message: msg(21) } }),
+      startOf(8, { callback_query: { id: 'cb8', chat_instance: 'c', data: 'perm:allow:abcde', from, message: msg(22) } }),
+      '{"line":"start","update_id":9,"sent":1800000000000,"update":{"update_id":9,"message":{"message_id":23,"chat":{"id":1',
+    ])
+    const { inbound } = createArrivals(path, { now: () => T, log: () => {} }).open()
+    expect([...inbound].sort()).toEqual(['-100:14', '1:10', '1:11', '1:12', '1:13'])
+  })
+
   test('an entry over 24 h old gets a done line and is not handed in, and only younger ids are skipped', async () => {
     const path = file()
     const rec = createArrivals(path, { now: () => T, log: () => {} })
