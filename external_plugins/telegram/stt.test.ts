@@ -431,7 +431,7 @@ describe('the file work, its retries and its two marks', () => {
     const first = await work
     expect(markAt.at - t0).toBe(FILE_LIMIT_MS)
     expect(first.reason).toBe('Call to \'getFile\' failed! (504: Gateway Timeout)')
-    expect(first.until).toBe(t0 + FILE_WINDOW_MS)
+    expect(first.until).toBe(t0 + 60 * 60 * 1000)
     expect(first.text).toBeUndefined()
     expect(first.tries).toEqual({ getFile: 3 })
     const lateAt = when(first.late!)
@@ -458,7 +458,7 @@ describe('the file work, its retries and its two marks', () => {
     const f = await w
     const endAt = when(f.late!)
     expect(await settle(f.late!, FILE_WINDOW_MS)).toBe(true)
-    expect(endAt.at - t1).toBe(FILE_WINDOW_MS)
+    expect(endAt.at - t1).toBe(60 * 60 * 1000)
     const end = await f.late!
     const gaps = failing.at.slice(1).map((t, i) => t - failing.at[i]!)
     expect(Math.max(...gaps)).toBe(PAUSE_MAX_MS)

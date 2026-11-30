@@ -382,25 +382,27 @@ describe('the record of arrivals', () => {
       startRec(4), resultRec(4, words(4)), lateRec(4),
       startRec(5), doneRec(5),
       startRec(6), owedDone(6), lateRec(6), startRec(6), owedDone(6),
+      // 8: owed, its only result line an older entry's, before its start line.
+      resultRec(8, words(8)), startRec(8), owedDone(8),
     ])
     const { replay, owed } = createArrivals(path, { now: () => T, log: () => {} }).open()
     expect(replay).toEqual([])
-    expect(owed.map(e => [e.start.update_id, e.done.retrying_until, e.result?.text])).toEqual([[1, until, 'the words of 11'], [2, until, undefined], [6, until, undefined]])
+    expect(owed.map(e => [e.start.update_id, e.done.retrying_until, e.result?.text])).toEqual([[1, until, 'the words of 11'], [2, until, undefined], [6, until, undefined], [8, until, undefined]])
     // A late line parses, and the shared reading names owed and closed.
     const read = parseArrivals(readFileSync(path, 'utf8'), 'arrivals.jsonl', () => { throw new Error('a line did not parse') })
     const entries = arrivalEntries(read)
     expect(entries.map(e => [e.update_id, e.owed, e.late !== undefined])).toEqual([
-      [1, true, false], [2, true, false], [3, false, true], [4, false, true], [5, false, false], [6, false, true], [6, true, false],
+      [1, true, false], [2, true, false], [3, false, true], [4, false, true], [5, false, false], [6, false, true], [6, true, false], [8, true, false],
     ])
     // Compaction: crossing the bound keeps the owed entries' lines whole and
     // moves the closed ones to the copy.
     const rec = createArrivals(path, { now: () => T, log: () => {}, bound: readFileSync(path, 'utf8').length + 10 })
     start(rec, 7, 100)
-    expect(kinds(path)).toEqual(['start:1', 'done:1', 'result:1', 'start:2', 'done:2', 'start:6', 'done:6', 'start:7'])
+    expect(kinds(path)).toEqual(['start:1', 'done:1', 'result:1', 'start:2', 'done:2', 'start:6', 'done:6', 'start:8', 'done:8', 'start:7'])
     expect(lines(path).find(l => l.line === 'result')?.text).toBe('the words of 11')
     expect(kinds(`${path}.1`)).toContain('late:3')
     const again = createArrivals(path, { now: () => T, log: () => {} }).open()
-    expect(again.owed.map(e => e.start.update_id)).toEqual([1, 2, 6])
+    expect(again.owed.map(e => e.start.update_id)).toEqual([1, 2, 6, 8])
     expect(again.replay.map(e => e.update_id)).toEqual([7])
   })
 
