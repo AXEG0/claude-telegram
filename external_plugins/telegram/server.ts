@@ -17,20 +17,21 @@ import {
 } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 import { Bot, BotError, GrammyError, InlineKeyboard, InputFile, InputMediaBuilder, type Context } from 'grammy'
-import type { ReactionTypeEmoji } from 'grammy/types'
+import type { Message, ReactionTypeEmoji } from 'grammy/types'
 import { randomBytes } from 'crypto'
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, renameSync, realpathSync, chmodSync } from 'fs'
 import { homedir } from 'os'
 import { execFileSync } from 'child_process'
 import { basename, join, resolve } from 'path'
-import { ancestorPids, answerFiles, busyFiles, createTyping, markerFiles, readBusyAt, readTurnEnd, REFRESH_MS, subagentFiles } from './typing.ts'
+import { ancestorPids, answerFiles, busyFiles, createTyping, markerFiles, placeKey, placeOf, readBusyAt, readTurnEnd, REFRESH_MS, subagentFiles, type Place } from './typing.ts'
 import { fetchPhoto, inboxId, STT_KINDS, sttConfig, transcribeTelegramFile, type FileWork } from './stt.ts'
 import { createArrivals, PERMISSION_NOT_REPLAYED, type DoneSeed, type ReplayEntry, type ResultLine, type ResultSeed } from './arrivals.ts'
 import { AGENT_TICK_MS, agentEventFile, CHAT_GAP_MS, CLOSING_EDIT_MS, createAgentStream, createEventReader } from './agents.ts'
 import { createPanelStore } from './panels.ts'
 import { CONFLICT, createCopy, logCall, logWords, POLLING_ERROR, readWords, setupLog, SHUTTING_DOWN, type Copy, type CopyLine } from './log.ts'
 import { editRichParsed, formatOf, formatSchema, paragraphsText, plainFallback, RICH_INSTRUCTIONS, RICH_PART_BYTES, richEditParse, richEnabled, sendRich, type RawApi } from './rich.ts'
-import { metaText, replyMeta } from './reply.ts'
+import { metaText, replyMeta, topicMeta, topicOf } from './reply.ts'
+import { createTopics, TOPIC_ARGUMENT, TOPIC_INSTRUCTIONS, topicList, type Change } from './topics.ts'
 import { messageKind, readRich, richFileMeta, richOf, safeName } from './received.ts'
 import { heartbeatTransformer } from './heartbeat.ts'
 import { deadlineTransformer, pollFetch } from './deadline.ts'
@@ -104,6 +105,17 @@ const ARRIVALS_FILE = join(STATE_DIR, 'arrivals.jsonl')
 // state folder. See buttons.ts.
 const BUTTONS_FILE = join(STATE_DIR, 'buttons.json')
 const BUTTONS_LOCK = join(STATE_DIR, 'buttons.lock')
+// The record of topics a chat with topics has, its names learned from what
+// the polling server sees, and its lock. See topics.ts.
+const topics = createTopics({
+  file: join(STATE_DIR, 'topics.json'),
+  lockFile: join(STATE_DIR, 'topics.lock'),
+  log: line => process.stderr.write(`telegram channel: ${line}\n`),
+})
+// A topic's name as the record holds it now.
+const topicName = (chat: string, topic: string | undefined): string | undefined => topic === undefined ? undefined : topics.of(chat)[topic]?.name
+// The send options that put a message in a topic, or none for General.
+const inTopic = (topic: string | undefined) => topic === undefined ? {} : { message_thread_id: Number(topic) }
 const mode = channelMode()
 const POLLING = mode.poll
 if (mode.warning) process.stderr.write(mode.warning)
@@ -259,8 +271,9 @@ const subagentMarkers = subagentFiles(STATE_DIR, ancestors)
 const answerMarkers = answerFiles(STATE_DIR, ancestors)
 const cleanRecords = cleanFiles(STATE_DIR, process.env.CLAUDE_CODE_SESSION_ID, ancestors)
 const answeredAt = () => Math.max(readTurnEnd(answerMarkers), readClean(cleanRecords)?.t ?? 0)
-// The private chat that last wrote: typing for turns it did not start, and subagents.
-let lastChat: string | undefined
+// The private chat that last wrote, and the topic its last event came from:
+// typing for turns it did not start, and, by its chat alone, subagents.
+let lastChat: Place | undefined
 // The stuck notice, the idle backstop and their recovery. See alerts.ts.
 const ALERTS = alertConfig()
 for (const warning of ALERTS.warnings) process.stderr.write(warning)
@@ -293,15 +306,23 @@ const peers = createPeers(createBotLookup({
 // A notice of the plugin's own goes to the chat, or to the owner chat when
 // the chat is another bot's.
 const notice = (chat_id: string | undefined) => noticeChat(chat_id, peers, OWNER)
-function alert(chat_id: string, text: string): void {
-  void bot.api.sendMessage(chat_id, text).catch(err => {
-    process.stderr.write(`telegram channel: alert to ${chat_id} not sent: ${err}\n`)
+// key is a chat, or a chat and a topic (placeKey in typing.ts).
+function alert(key: string, text: string): void {
+  const { chat, topic } = placeOf(key)
+  void bot.api.sendMessage(chat, text, topic === undefined ? undefined : inTopic(topic)).catch(err => {
+    process.stderr.write(`telegram channel: alert to ${chat}${topic === undefined ? '' : ` topic ${topic}`} not sent: ${err}\n`)
   })
 }
 // Chats to tell Claude may be stuck, and that it is back, once each, after
-// this tick's checks: two chats can share the owner chat.
+// this tick's checks: two chats can share the owner chat. Each by its key of
+// chat and topic (placeKey in typing.ts): a notice goes to the topic its turn
+// came from, and one redirected to the owner chat carries no topic.
 const stuck = new Set<string>()
 const recovered = new Set<string>()
+const noticeKey = (chat_id: string, topic?: string): string | undefined => {
+  const to = notice(chat_id)
+  return to === undefined ? undefined : placeKey(to, to === chat_id ? topic : undefined)
+}
 // A chat Telegram asked to wait gets no typing until the wait ends. A bot's
 // chat is also held under its @username, the name a reply to it goes by.
 const typingHeld = (chat_id: string): boolean => {
@@ -309,10 +330,12 @@ const typingHeld = (chat_id: string): boolean => {
   const name = peers.botUsername(chat_id)
   return name !== undefined && holds.held(`@${name}`)
 }
+// Typing goes to the topic its turn came from; a chat held by a 429 holds
+// typing in all its topics.
 const typing = createTyping({
-  send: chat_id => {
+  send: (chat_id, topic) => {
     if (typingHeld(chat_id)) return
-    void bot.api.sendChatAction(chat_id, 'typing').catch(() => {})
+    void bot.api.sendChatAction(chat_id, 'typing', topic === undefined ? undefined : inTopic(topic)).catch(() => {})
   },
   turnEndedAt: () => readTurnEnd(turnEndFiles),
   busyAt: () => readBusyAt(busyMarkers),
@@ -320,8 +343,8 @@ const typing = createTyping({
   subagentAt: () => readBusyAt(subagentMarkers),
   answeredAt,
   capMs: ALERTS.capMs,
-  onCap: chat_id => { const to = notice(chat_id); if (to) stuck.add(to) },
-  onRecover: chat_id => { const to = notice(chat_id); if (to) recovered.add(to) },
+  onCap: (chat_id, topic) => { const to = noticeKey(chat_id, topic); if (to) stuck.add(to) },
+  onRecover: (chat_id, topic) => { const to = noticeKey(chat_id, topic); if (to) recovered.add(to) },
 })
 // Only the server that polls watches for a session gone idle: any other
 // instance belongs to a probe or a session that is not the channel.
@@ -342,7 +365,7 @@ const failures = POLLING ? createFailureWatch({
   cleans: cleanFiles(STATE_DIR, process.env.CLAUDE_CODE_SESSION_ID, ancestors),
   botChat: (chat_id, signal) => peers.botChat(chat_id, signal),
   owner: OWNER,
-  send: (chat_id, text, signal) => bot.api.sendMessage(chat_id, text, undefined, signal),
+  send: (chat_id, text, signal, topic) => bot.api.sendMessage(chat_id, text, topic === undefined ? undefined : inTopic(topic), signal),
   log: line => process.stderr.write(`telegram channel: ${line}\n`),
 }) : undefined
 // The owner's own words handed to Claude Code, and which of them a turn took
@@ -427,7 +450,7 @@ function judged(err: unknown): unknown {
 }
 const agentStream = createAgentStream({
   readEvents: createEventReader(ancestors.map(pid => agentEventFile(STATE_DIR, pid)), false),
-  chat: () => notice(lastChat),
+  chat: () => notice(lastChat?.chat),
   send: async (chat_id, text, form) => {
     try {
       if (form !== 'rich') return (await bot.api.sendMessage(chat_id, text, { disable_notification: true })).message_id
@@ -732,8 +755,11 @@ function isMentioned(ctx: Context, extraPatterns?: string[]): boolean {
     if (m.type === 'text_mention' && m.user?.is_bot && m.user.username === botUsername) return true
   }
 
-  // Reply to one of our messages counts as an implicit mention.
-  if (ctx.msg?.reply_to_message?.from?.username === botUsername) return true
+  // Reply to one of our messages counts as an implicit mention. In a topic,
+  // every message replies to the topic's first message, which is no reply,
+  // as in the reply context (replyMeta in reply.ts), even when the bot sent it.
+  const replied = ctx.msg?.reply_to_message
+  if (replied?.from?.username === botUsername && !replied.forum_topic_created) return true
 
   for (const pat of extraPatterns ?? []) {
     try {
@@ -772,6 +798,16 @@ function checkApprovals(): void {
 }
 
 if (!STATIC) setInterval(checkApprovals, 5000).unref()
+
+// reply's message_thread_id: a string of a positive whole number, or none.
+// Anything else is refused before anything is looked up, read, copied,
+// reserved or sent, naming the value: Telegram reads a negative number as no
+// topic, so a send naming "-3" would go to General unrefused.
+function threadOf(value: unknown, undone: string): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value === 'string' && /^[1-9]\d*$/.test(value)) return value
+  throw new Error(`message_thread_id ${JSON.stringify(value)} is not a topic's number, a string of a positive whole number, so ${undone}. ${TOPIC_ARGUMENT}`)
+}
 
 // Telegram caps messages at 4096 chars: a long reply to a person or a group
 // is split by chunk, in bots.ts, and one to another bot by botReply there.
@@ -843,6 +879,8 @@ const mcp = new Server(
       'A message already written to a Markdown file goes by the text_files argument of reply and edit_message, never typed again. With text_path, that file holds the content exactly, so it needs no Read: copy it or pass it in text_files, never type it again.',
       '',
       'Messages from Telegram arrive as <channel source="plugin:telegram:telegram" chat_id="..." message_id="..." user="..." ts="...">. If the tag has an image_path attribute, Read that file — it is a photo the sender attached; a burst arrives as one message, all photos in image_paths, all ids in message_ids. If the tag has attachment_file_id, call download_attachment with that file_id, then Read the returned path. With edited="true", the sender edited message message_id: the content is its new text or caption, replacing the old. With reaction="…", the sender reacted with that emoji to message message_id: a reaction, not typed text. With button="…", the sender pressed that button under message message_id: a press, not typed text. Reply with the reply tool — pass chat_id back. Pass reply_to (a message_id) only to answer an earlier message; omit it for the latest.',
+      '',
+      TOPIC_INSTRUCTIONS,
       '',
       'With rich="true", the content is a rich message read as Markdown; file N is the Nth of attachment_file_ids, or attachment_file_id alone. With unsupported="…", the message is of that kind, which this server cannot show: the content is its caption, if any, and that notice.',
       '',
@@ -931,7 +969,7 @@ const toolList = (state: string) => ({
     {
       name: 'reply',
       description:
-        `Reply on Telegram. ${TEXT_RULE} ` + 'A message already in a file goes by text_files instead of text, never typed again: a copy already in one file is a list of that one file; for copies that differ and are not files yet, write each section once as its own file and list, for each chat, the sections it gets. Pass chat_id from the inbound message, or the numeric id of an allowlisted chat that has written to this bot, or of a bot the owner added with its username; chat ids are numeric, and only the owner adds another bot, in the terminal, with /telegram:access bot <id> @username. A message to a bot goes to its @username as plain text, whatever the format, and the reply stops at a message Telegram says went to another chat. Optionally pass reply_to (message_id) for threading, files (absolute paths) to attach images or documents, and buttons for fixed answers the user taps. With files, the answer also says what each message holds: text, a file, or a file with a text caption.',
+        `Reply on Telegram. ${TEXT_RULE} ` + 'A message already in a file goes by text_files instead of text, never typed again: a copy already in one file is a list of that one file; for copies that differ and are not files yet, write each section once as its own file and list, for each chat, the sections it gets. Pass chat_id from the inbound message, or the numeric id of an allowlisted chat that has written to this bot, or of a bot the owner added with its username; chat ids are numeric, and only the owner adds another bot, in the terminal, with /telegram:access bot <id> @username. A message to a bot goes to its @username as plain text, whatever the format, and the reply stops at a message Telegram says went to another chat. Optionally pass reply_to (message_id) for threading, files (absolute paths) to attach images or documents, and buttons for fixed answers the user taps. In a chat with topics, pass message_thread_id to send the whole reply in that topic; the answer names the topic Telegram put it in. With files, the answer also says what each message holds: text, a file, or a file with a text caption.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -941,6 +979,10 @@ const toolList = (state: string) => ({
           reply_to: {
             type: 'string',
             description: 'Message ID to thread under. Use message_id from the inbound <channel> block.',
+          },
+          message_thread_id: {
+            type: 'string',
+            description: TOPIC_ARGUMENT,
           },
           files: {
             type: 'array',
@@ -1002,6 +1044,17 @@ const toolList = (state: string) => ({
       },
     },
     {
+      name: 'list_topics',
+      description: "Read only. Lists the topics this bot has seen in a chat with topics, newest first: each topic's message_thread_id, its name when known, when it was last seen and whether it is closed. Telegram offers no list of a chat's topics, so it holds only the topics seen since the record began. Use it to pick a topic before writing first; pass that message_thread_id to reply.",
+      inputSchema: {
+        type: 'object',
+        properties: {
+          chat_id: { type: 'string' },
+        },
+        required: ['chat_id'],
+      },
+    },
+    {
       name: DUE_TOOL,
       description: "Read only, for the Telegram plugin's own hooks module, which calls it when a turn ends; not for you to call. Says which of the owner's messages the turn that ran from start to end took in mid-turn, and the keys alone of every message of his handed in that turn. It changes nothing and tells only what the session already read.",
       inputSchema: {
@@ -1036,6 +1089,10 @@ function assertPressesReachHere(): void {
   if (conflicted) throw new Error('buttons are refused here: a poll of this server ended in a conflict (409) with no poll completed since, so a press would reach whichever process polls')
 }
 const BOT_BUTTONS = "buttons are refused in a bot's chat: a bot cannot press one"
+// A sender's lane and burst key: the chat, in a chat with topics the topic,
+// and the sender. A chat without topics keeps the key it had.
+const laneKey = (chat: string, topic: string | undefined, user: number | string) =>
+  topic === undefined ? `${chat}:${user}` : `${chat}:${topic}:${user}`
 // The tools whose refusal for a group Telegram moved names its new id.
 const MOVED_TOOLS = new Set(['reply', 'react', 'edit_message'])
 
@@ -1338,6 +1395,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // A format outside the list is refused before anything is looked
         // up, reserved or sent. See rich.ts.
         const format = formatOf(args.format, RICH, 'nothing was sent')
+        // The topic, refused likewise when it is no topic's number.
+        const thread = threadOf(args.message_thread_id, 'nothing was sent')
         // The files in their shape, then at most one of text and text_files,
         // each in its shape, and neither only with files, which then go
         // alone; each refused as a format outside the list is. See
@@ -1395,9 +1454,29 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         // its entry in the list names it when the record takes the reply.
         // See stall.ts.
         const filesAlone = telegramTrim(text) === '' && files.length > 0
+        // The topic every send of the call carries: the one named, or, once
+        // Telegram's answer puts the call's first message in a topic, that
+        // one, so a reply naming only reply_to keeps all its parts where
+        // Telegram placed the first; a send to General carries none. A topic
+        // is read from an answer only when Telegram marks the message a topic
+        // message, so a reply thread in a supergroup without topics is never
+        // followed. shown is the topic Telegram's answers name, for the answer.
+        let topic = thread
+        let placed = thread !== undefined
+        let shown: string | undefined
+        const here = () => inTopic(topic)
+        const took = (answer: unknown) => {
+          const at = topicOf((Array.isArray(answer) ? answer[0] : answer) as { message_thread_id?: number; is_topic_message?: boolean } | undefined)
+          shown ??= at
+          if (placed) return
+          placed = true
+          topic = at
+        }
+        const inShown = () => shown === undefined ? '' : `; in topic ${shown}`
         sending = {
           tool: 'reply',
           chat: chat_id,
+          get topic() { return topic },
           get words() { return opening(filesAlone ? fileEntries.map(e => e.words).join(', ') : text) },
           get bot() { return toBot ? lastAt : undefined },
         }
@@ -1485,8 +1564,9 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
             const words = caption !== undefined ? copy : undefined
             const at = await target()
             const sent = group.length === 1
-              ? [await send(undefined, () => noted(words, 'sendDocument', { caption }, () => bot.api.sendDocument(at, new InputFile(group[0]!), { ...replyTo, ...captioned(0) }), m => m.message_id))]
-              : await send(`an album of ${group.length} documents`, () => noted(words, 'sendMediaGroup', { caption }, () => bot.api.sendMediaGroup(at, group.map((f, i) => InputMediaBuilder.document(new InputFile(f), captioned(i))), replyTo), ms => ms[0]!.message_id))
+              ? [await send(undefined, () => noted(words, 'sendDocument', { caption }, () => bot.api.sendDocument(at, new InputFile(group[0]!), { ...replyTo, ...captioned(0), ...here() }), m => m.message_id))]
+              : await send(`an album of ${group.length} documents`, () => noted(words, 'sendMediaGroup', { caption }, () => bot.api.sendMediaGroup(at, group.map((f, i) => InputMediaBuilder.document(new InputFile(f), captioned(i))), { ...replyTo, ...here() }), ms => ms[0]!.message_id))
+            took(sent)
             // One call sent every message of an album, so all of them count
             // as sent before any is checked.
             for (const m of sent) sentIds.push(m.message_id)
@@ -1495,10 +1575,11 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           for (const [i, piece] of toBotPlan.pieces.entries()) {
             const threaded = reply_to != null && replyMode !== 'off' && (replyMode === 'all' || i === 0)
             const at = await target()
-            const sent = await send(undefined, () => noted(copy, 'sendMessage', { text: piece }, () => bot.api.sendMessage(at, piece, threaded ? { reply_parameters: { message_id: reply_to } } : {}), m => m.message_id))
+            const sent = await send(undefined, () => noted(copy, 'sendMessage', { text: piece }, () => bot.api.sendMessage(at, piece, { ...(threaded ? { reply_parameters: { message_id: reply_to } } : {}), ...here() }), m => m.message_id))
+            took(sent)
             sentTo(sent, piece, 'text')
           }
-          return { content: [{ type: 'text', text: sentText() + holdsText() + copyNote() }] }
+          return { content: [{ type: 'text', text: sentText() + inShown() + holdsText() + copyNote() }] }
         }
 
         // The keyboard goes on the last message sent, a text part or a file,
@@ -1552,6 +1633,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
                   progress: rich,
                   sent: (id, words) => remember(chat_id, id, words, 'text'),
                   markup: textMarkup,
+                  place: here,
+                  answered: took,
                 })
               } catch (err) {
                 throw stop(err, rich.done + 1, rich.carrying === true, () => textFailed(err))
@@ -1571,10 +1654,12 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
                   ...(shouldReplyTo ? { reply_parameters: { message_id: reply_to } } : {}),
                   ...(parseMode ? { parse_mode: parseMode } : {}),
                   ...(withKeyboard ? { reply_markup: textMarkup as never } : {}),
+                  ...here(),
                 }), m => m.message_id)
               } catch (err) {
                 throw stop(err, i + 1, !!withKeyboard, () => textFailed(err))
               }
+              took(sent)
               sentTo(sent, chunks[i], 'text')
               if (withKeyboard) carrier = sent.message_id
             }
@@ -1603,12 +1688,13 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
             const f = files[k]!
             const entry = fileEntries[k]!
             const withKeyboard = markup && k === files.length - 1
-            const opts = reply_to != null && replyMode !== 'off' || withKeyboard
-              ? {
-                  ...(reply_to != null && replyMode !== 'off' ? { reply_parameters: { message_id: reply_to } } : {}),
-                  ...(withKeyboard ? { reply_markup: markup as never } : {}),
-                }
-              : undefined
+            // Every try of the file goes with the same options, its topic included.
+            const options = {
+              ...(reply_to != null && replyMode !== 'off' ? { reply_parameters: { message_id: reply_to } } : {}),
+              ...(withKeyboard ? { reply_markup: markup as never } : {}),
+              ...here(),
+            }
+            const opts = Object.keys(options).length ? options : undefined
             const refusals: Refusal[] = []
             const fileFailed = (err: unknown) => new Error(`reply failed after ${sentIds.length} of ${sentIds.length + files.length - k} message(s) sent${ids()}: ${reason(err)}`)
             let sent: { message_id: number; chat: { id: number }; caption?: string }
@@ -1644,6 +1730,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
             // A file that went in another form: after a refusal, or as an
             // image over PHOTO_MAX_BYTES from the start.
             if (refusals.length || entry.route === 'image-document' && sizes[k]! > PHOTO_MAX_BYTES) others.push({ id: sent.message_id, name: basename(f), route: entry.route, refusals, size: sizes[k]! })
+            took(sent)
             sentTo(sent, entry.words, fileHolds(sent))
             if (withKeyboard) carrier = sent.message_id
           }
@@ -1658,8 +1745,13 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           await joinKeyboard(chat_id, keyboard, carrier, sentIds, files.length === 0 && sentIds.length === 1 ? text : undefined)
         }
 
-        const result = sentText() + (carrier !== undefined ? `; buttons on message ${carrier}` : '') + holdsText() + otherFormNote(others) + copyNote()
+        const result = sentText() + inShown() + (carrier !== undefined ? `; buttons on message ${carrier}` : '') + holdsText() + otherFormNote(others) + copyNote()
         return { content: [{ type: 'text', text: result }] }
+      }
+      case 'list_topics': {
+        assertAllowedChat(args.chat_id)
+        const chat_id = args.chat_id as string
+        return { content: [{ type: 'text', text: topicList(topics.of(chat_id), name => metaText(name, 128)) }] }
       }
       case 'react': {
         assertAllowedChat(args.chat_id as string)
@@ -1944,6 +2036,44 @@ setInterval(() => {
 // groups, (3) spam channels the operator never approved. Silent drop matches
 // the gate's behavior for unrecognized groups.
 
+// One change to the record of topics, beside polling: never awaited by an
+// update's hand-on, which reads the record as it stands, and waited for by
+// shutdown within its time limit. A write that fails leaves a log line and
+// holds back no message. See topics.ts.
+function learnTopic(chat: string, change: Change): void {
+  void tracked(topics.learn(chat, change).catch(err => {
+    process.stderr.write(`telegram channel: topics.json not written: ${reason(err)}\n`)
+  }))
+}
+
+// The record of topics learns from a topic's creation, rename, close and
+// reopen notices, which every bot gets whatever its privacy mode, in every
+// allowlisted chat: a group in groups, or a private chat whose user is on
+// allowFrom. It runs before every message handler, after the step that drops
+// an update the record of arrivals already holds, and hands every update on
+// unchanged: it never goes through gate(), so it pairs nobody, writes no
+// access.json and needs no mention, sends nothing to the session and writes
+// no line in arrivals.jsonl, and each notice then takes the path it takes
+// today. A notice of General, which carries no message_thread_id, changes
+// nothing.
+bot.use(async (ctx, next) => {
+  const msg = ctx.message
+  const id = msg?.message_thread_id
+  if (msg && typeof id === 'number' && id > 0 && (msg.forum_topic_created || msg.forum_topic_edited || msg.forum_topic_closed || msg.forum_topic_reopened)) {
+    const chat = String(msg.chat.id)
+    if (allowlisted(loadAccess(), chat)) {
+      const topic = String(id)
+      const date = msg.date
+      if (msg.forum_topic_created) learnTopic(chat, { kind: 'created', topic, name: msg.forum_topic_created.name, date })
+      else if (msg.forum_topic_edited) {
+        if (typeof msg.forum_topic_edited.name === 'string') learnTopic(chat, { kind: 'edited', topic, name: msg.forum_topic_edited.name, date })
+      }
+      else learnTopic(chat, { kind: msg.forum_topic_closed ? 'closed' : 'reopened', topic, date })
+    }
+  }
+  await next()
+})
+
 // Each reply runs beside polling.
 bot.command('start', async ctx => {
   if (!dmCommandGate(ctx)) return
@@ -2034,6 +2164,8 @@ async function press(ctx: Context): Promise<void> {
   const chat_id = String(msg.chat.id)
   const message_id = msg.message_id
   const update_id = ctx.update.update_id
+  // The topic of the message pressed, for the event, its lane and typing.
+  const topic = topicOf(msg)
   // The message's opening words: from the message Telegram returned, else,
   // once and before any lock is taken, from the call record or this server's
   // memory.
@@ -2057,6 +2189,7 @@ async function press(ctx: Context): Promise<void> {
       // A replayed press keeps the time the server first got it.
       at: stored?.sent ?? at,
     })
+    Object.assign(item.meta, topicMeta(msg as Message, topicName(chat_id, topic)))
     // The owner's own press counts by its label alone, never the quoted
     // opening words, and a replayed one not at all. See owner-words.ts.
     if (ASKER !== undefined && String(ctx.from.id) === ASKER && !replaying.has(ctx.update)) item.ownWords = item.meta.button
@@ -2065,11 +2198,11 @@ async function press(ctx: Context): Promise<void> {
       arrived: at, queued: Date.now() - startedAt, handed: Date.now(), outcome: 'delivered',
     }
     // Like a reaction, it goes alone, after every batch waiting in the chat.
-    const handed = batcher.handOn(`${chat_id}:${ctx.from.id}`, chat_id, { ...item, done: [done] }, undefined, true)
+    const handed = batcher.handOn(laneKey(chat_id, topic, ctx.from.id), chat_id, { ...item, done: [done] }, undefined, true)
     answer()
     if (handed) {
-      typing.start(chat_id)
-      if (msg.chat.type === 'private') lastChat = chat_id
+      typing.start(chat_id, topic)
+      if (msg.chat.type === 'private') lastChat = { chat: chat_id, ...(topic !== undefined ? { topic } : {}) }
     }
     swapping = true
   }
@@ -2365,16 +2498,18 @@ bot.on('edited_message', async ctx => {
   arrivals.start(ctx.update, (msg.edit_date ?? msg.date) * 1000, arrivedAt)
   const startedAt = Date.now()
   peers.learn(msg.from!)
-  typing.start(chat_id)
-  if (msg.chat.type === 'private') lastChat = chat_id
+  // The edited message's own topic, for the event, its lane and typing.
+  const topic = topicOf(msg)
+  typing.start(chat_id, topic)
+  if (msg.chat.type === 'private') lastChat = { chat: chat_id, ...(topic !== undefined ? { topic } : {}) }
   // Through the sender's lane, so an edit never overtakes the message it
   // edits. Every batch waiting in the chat goes first, so the chat keeps its
   // order; an edit never joins a batch.
-  const key = `${chat_id}:${msg.from!.id}`
+  const key = laneKey(chat_id, topic, msg.from!.id)
   // An edit of an inline bot's message keeps its mark, and only the owner's
   // own edit, polled by this server, is his own words. See owner-words.ts.
   const own = ownMessage(ASKER, msg) && !replaying.has(ctx.update) ? edit.text : undefined
-  const item = { ...edit.item, meta: { ...edit.item.meta, ...originMeta(msg) }, ...(own ? { ownWords: own } : {}) }
+  const item = { ...edit.item, meta: { ...edit.item.meta, ...topicMeta(msg, topicName(chat_id, topic)), ...originMeta(msg) }, ...(own ? { ownWords: own } : {}) }
   batcher.inOrder(key, () => {
     const done: DoneSeed = {
       update_id: ctx.update.update_id, chat_id, message_id: String(msg.message_id), kind: 'edit',
@@ -2415,9 +2550,11 @@ bot.on('message_reaction', async ctx => {
   }
   // Like an edit, it goes alone, after every batch waiting in the chat. Once
   // shutdown has begun nothing goes, and the next server replays it.
-  if (!batcher.handOn(`${chat_id}:${r.user!.id}`, chat_id, { ...item, done: [done] }, undefined, true)) return
+  // Telegram's reaction update names no topic: it types, and sets the last
+  // chat, in the chat alone.
+  if (!batcher.handOn(laneKey(chat_id, undefined, r.user!.id), chat_id, { ...item, done: [done] }, undefined, true)) return
   typing.start(chat_id)
-  lastChat = chat_id
+  lastChat = { chat: chat_id }
 })
 
 type AttachmentMeta = {
@@ -2495,7 +2632,11 @@ async function handleInbound(
   peers.learn(from)
   const chat_id = String(ctx.chat!.id)
   const msgId = ctx.message?.message_id
-  const batchKey = `${chat_id}:${from.id}`
+  // The message's topic: its lane is the chat, the topic and the sender, so a
+  // burst never joins two topics and a slow file in one topic holds no text
+  // in another. See topics.ts.
+  const topic = topicOf(ctx.message)
+  const batchKey = laneKey(chat_id, topic, from.id)
   if (msgId != null) texts.remember(chat_id, msgId, reading?.remember ?? ctx.message?.text ?? ctx.message?.caption ?? '')
 
   // Permission-reply intercept: if this looks like "yes xxxxx" for a
@@ -2541,9 +2682,14 @@ async function handleInbound(
   arrivals.start(ctx.update, (ctx.message?.date ?? 0) * 1000, arrivedAt)
   const startedAt = Date.now()
 
-  // Typing indicator — signals "processing" until Claude's turn ends.
-  typing.start(chat_id)
-  if (ctx.chat?.type === 'private') lastChat = chat_id
+  // Typing indicator — signals "processing" until Claude's turn ends, in the
+  // message's topic.
+  typing.start(chat_id, topic)
+  if (ctx.chat?.type === 'private') lastChat = { chat: chat_id, ...(topic !== undefined ? { topic } : {}) }
+  // A delivered message in a topic: its last-seen time, and the topic's first
+  // name from the topic's creation message it replies to while the record
+  // holds none. Read after gate(), so a dropped message teaches nothing.
+  if (topic !== undefined) learnTopic(chat_id, { kind: 'message', topic, name: ctx.message?.reply_to_message?.forum_topic_created?.name })
 
   // Ack reaction — lets the user know we're processing. Fire-and-forget.
   // Telegram only accepts a fixed emoji whitelist — if the user configures
@@ -2652,6 +2798,8 @@ async function handleInbound(
         user: from.username ?? String(from.id),
         user_id: String(from.id),
         ts: new Date((ctx.message?.date ?? 0) * 1000).toISOString(),
+        // Its topic and the topic's name, read from the record as it stands.
+        ...topicMeta(ctx.message, topicName(chat_id, topic)),
         ...marks,
         ...replyMeta(ctx.message, botUsername),
         ...(imagePath ? { image_path: imagePath } : {}),

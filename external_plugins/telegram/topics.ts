@@ -27,6 +27,13 @@ import { lock } from './buttons.ts'
 
 export const TOPICS_PER_CHAT = 1000
 
+// The topic sentence of the server's instructions, and reply's topic
+// argument, which says it whole, since a running session may see the argument
+// before the sentence: a changed instructions text reaches it only after a
+// compaction.
+export const TOPIC_INSTRUCTIONS = 'In a chat with topics, the tag carries message_thread_id and, when known, topic_name: pass message_thread_id back with chat_id to answer in that topic, or omit it for General unless reply_to names a message in a topic; list_topics names a chat\'s known topics.'
+export const TOPIC_ARGUMENT = 'The topic to send in: message_thread_id from the inbound <channel> tag, or a number list_topics gives. Omitted, the reply goes where Telegram puts its first message: General, unless reply_to names a message in a topic.'
+
 // Where a topic's name came from: its creation notice, a rename notice, or a
 // message replying to its creation message, whose name may be outdated.
 export type NameSource = 'created' | 'edited' | 'message'

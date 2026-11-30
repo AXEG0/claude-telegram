@@ -8,6 +8,7 @@ import { editRich, paragraphsText, plainFallback, RICH_INSTRUCTIONS, richEditPar
 import { BREAK_SHAPES, TIME } from './rich-breaks.ts'
 import { STALL_EVENT } from './stall.ts'
 import { OWNER_WORDS_INSTRUCTIONS } from './owner-words.ts'
+import { TOPIC_INSTRUCTIONS } from './topics.ts'
 import { telegramTrim } from './bots.ts'
 
 describe('richEnabled', () => {
@@ -28,7 +29,7 @@ describe('richEnabled', () => {
 describe('server instructions', () => {
   const src = readFileSync(join(import.meta.dir, 'server.ts'), 'utf8')
   const body = /instructions: \[([\s\S]*?)\]\.join\('\\n'\)/.exec(src)![1]!
-  const parts = (RICH: boolean) => Function('RICH', 'RICH_INSTRUCTIONS', 'OWNER_WORDS_INSTRUCTIONS', `return [${body}]`)(RICH, RICH_INSTRUCTIONS, OWNER_WORDS_INSTRUCTIONS) as string[]
+  const parts = (RICH: boolean) => Function('RICH', 'RICH_INSTRUCTIONS', 'OWNER_WORDS_INSTRUCTIONS', 'TOPIC_INSTRUCTIONS', `return [${body}]`)(RICH, RICH_INSTRUCTIONS, OWNER_WORDS_INSTRUCTIONS, TOPIC_INSTRUCTIONS) as string[]
   const build = (RICH: boolean) => parts(RICH).join('\n')
 
   // On a failure the case names each part's length, so the part that outgrew
@@ -68,6 +69,17 @@ describe('server instructions', () => {
 
   // A received rich message and a message the server cannot show arrive
   // whatever the rich setting, so their line is in both.
+  // A message in a topic carries it, and reply takes it back; the sentence
+  // stands as a paragraph of its own, whatever the rich setting.
+  test('hold the topic sentence whole as a paragraph of its own, with rich on and off, inside the cut', () => {
+    expect(TOPIC_INSTRUCTIONS).toBe('In a chat with topics, the tag carries message_thread_id and, when known, topic_name: pass message_thread_id back with chat_id to answer in that topic, or omit it for General unless reply_to names a message in a topic; list_topics names a chat\'s known topics.')
+    for (const rich of [true, false]) {
+      const text = build(rich)
+      expect(text.length).toBeLessThanOrEqual(4096)
+      expect(text).toContain(`\n\n${TOPIC_INSTRUCTIONS}\n\n`)
+    }
+  })
+
   test('hold the line on rich and unsupported messages whole, with rich on and off, after the press line', () => {
     const line = 'With rich="true", the content is a rich message read as Markdown; file N is the Nth of attachment_file_ids, or attachment_file_id alone. With unsupported="…", the message is of that kind, which this server cannot show: the content is its caption, if any, and that notice.'
     for (const rich of [true, false]) {

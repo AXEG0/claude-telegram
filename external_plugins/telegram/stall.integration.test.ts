@@ -498,6 +498,24 @@ describe.skipIf(process.platform !== 'linux')('after Telegram leaves the session
     await srv.close()
   }, 20000)
 
+  test('a reply naming reply_to and no topic, whose first message Telegram put in a topic before a later part\'s outcome went unknown, is named with that topic in the event and the open line', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], textChunkLimit: 3 })
+    // Telegram puts a reply in the replied message's topic.
+    const srv = await server(dir, { rules: [
+      { method: 'sendMessage', has: 'bbb', error: BAD_GATEWAY },
+      { method: 'sendMessage', has: 'reply_parameters', topic: 7 },
+    ] })
+    const stopped = text(await tool(srv, 'reply', { chat_id: '1', reply_to: '5', text: 'aaabbbccc' }))
+    const since = sinceOf(stopped)
+    expect(calls(dir).filter(c => c.method === 'sendMessage').map(c => [c.payload.text, c.payload.message_thread_id])).toEqual([['aaa', undefined], ['bbb', 7]])
+    ok(await tool(srv, 'reply', { chat_id: '1', text: 'ok' }))
+    await until(() => events(srv).length === 1)
+    expect(lineOf(events(srv)[0].content, 'To people')).toStartWith(`To people, delivery unknown: chat 1, topic 7, began ${since}, "aaabbbccc", part 2 of 3`)
+    const [open] = stallLines(dir, srv, 'opened')
+    expect(open.by).toMatchObject({ tool: 'reply', chat: '1', topic: '7', began: since })
+    await srv.close()
+  }, 20000)
+
   test('a reply that began before the send that opened the record and then joins it moves since to its own start, in its result, the event and the close line', async () => {
     const dir = state()
     const srv = await server(dir, { rules: [

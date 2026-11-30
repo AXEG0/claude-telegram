@@ -158,6 +158,11 @@ type Rule = {
   richless?: boolean
   richCut?: number
   richEntities?: boolean
+  // Answers a send that names no topic as Telegram answers one it put in a
+  // topic (topic: message_thread_id and is_topic_message), or in a reply
+  // thread of a supergroup without topics (thread: message_thread_id alone).
+  topic?: number
+  thread?: number
 }
 const rules = (JSON.parse(process.env.TELEGRAM_TEST_RULES || '[]') as Rule[]).map(rule => ({ rule, seen: 0, used: 0 }))
 function ruleFor(method: string, payload: Record<string, unknown>): Rule | undefined {
@@ -434,6 +439,14 @@ const longCaption = (method: string, payload: Record<string, unknown>) => {
 // The rich_message Telegram answers a send or edit of paragraph blocks with,
 // shaped by the call's rule (see TELEGRAM_TEST_RULES); none for a rich message
 // written in Markdown or HTML, whose answer carries none here.
+// Where Telegram puts a send: in the topic it names, as a topic message, or
+// where a rule puts a send that names none.
+function placeOf(payload: Record<string, unknown>, rule: Rule | undefined): Record<string, unknown> {
+  if (payload.message_thread_id !== undefined) return { message_thread_id: Number(payload.message_thread_id), is_topic_message: true }
+  if (rule?.topic !== undefined) return { message_thread_id: rule.topic, is_topic_message: true }
+  if (rule?.thread !== undefined) return { message_thread_id: rule.thread }
+  return {}
+}
 function richAnswer(payload: Record<string, unknown>, rule: Rule | undefined): Record<string, unknown> {
   const blocks = (payload.rich_message as { blocks?: unknown } | undefined)?.blocks
   if (!Array.isArray(blocks) || rule?.richless) return {}
@@ -638,7 +651,7 @@ const answerCall = (async (url: string | URL | Request, options: RequestInit | u
       const content = contentOf(method, items[i]!, rule?.uncaptioned === true, rule)
       const kind = method === 'sendMessage' || method === 'sendRichMessage' ? 'text' : 'file'
       sentContent.set(`${to.id}:${message_id}`, { kind, chat: where, content })
-      return { message_id, date: 0, chat: where, ...content }
+      return { message_id, date: 0, chat: where, ...content, ...placeOf(payload, rule) }
     })
     result = album ? sent : sent[0]
   }

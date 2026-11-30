@@ -59,6 +59,8 @@ Supergroup IDs are negative numbers with a `-100` prefix, e.g. `-1001654782309`.
 
 With the default `requireMention: true`, the bot responds only when @mentioned or replied to. Pass `--no-mention` to process every message, or `--allow id1,id2` to restrict which members can trigger it.
 
+A group's settings cover all its topics. In a group with topics, the server records each topic's number and name from the notices of a topic's creation, rename, close and reopen, in every allowlisted group, one that needs a mention included, while a group that needs a mention drops the notices themselves, as it drops a pin (see the README's [Topics](./README.md#topics)).
+
 When Telegram moves a group to a new ID, as it does when a group becomes a supergroup, a send, edit or reaction to the old ID fails naming the new one and the command that allowlists it with the old group's settings, such as `group add <new id> --no-mention --allow <ids>`; an entry in a shape the command cannot write is named for copying in `access.json` by hand. Until then the group's new messages are dropped, since the new ID has no entry. Keep the old ID on the allowlist: while it stays and the new ID is allowlisted, a send to the old ID fails saying a new message to that group goes to the new ID, with no command; once the old ID is removed, such a send is refused as any group not on the list is, naming `group add` for the old ID.
 
 A press on [answer buttons](./README.md#button-presses) Claude put under a message in the group counts from any member the group admits, with no mention needed. The first press answers for everyone.
@@ -88,7 +90,7 @@ The ID must be positive, and the username 5 to 32 letters, digits and underscore
 In groups with `requireMention: true`, any of the following triggers the bot:
 
 - A structured `@botusername` mention, in a rich message too
-- A reply to one of the bot's messages
+- A reply to one of the bot's messages. In a topic, every message replies to the topic's first message; that counts as no reply, even when the bot sent it.
 - A match against any regex in `mentionPatterns`, over a rich message's text too
 
 ```
@@ -108,7 +110,7 @@ Configure outbound behavior with `/telegram:access set <key> <value>`.
 /telegram:access set ackReaction ""
 ```
 
-**`replyToMode`** controls threading on chunked replies. When a long response is split, `first` (default) threads only the first chunk under the inbound message; `all` threads every chunk; `off` sends all chunks standalone.
+**`replyToMode`** controls threading on chunked replies. When a long response is split, `first` (default) threads only the first chunk under the inbound message; `all` threads every chunk; `off` sends all chunks standalone. In a topic, every chunk goes to the first chunk's topic, threaded or not.
 
 **`textChunkLimit`** sets the split threshold. Telegram rejects messages over 4096 characters.
 

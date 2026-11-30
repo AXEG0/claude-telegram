@@ -2,7 +2,7 @@
 // running server's owner_words_due from its memory and the session transcript
 // its turn-end hooks name, with the offline Telegram fake. See owner-words.ts.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { existsSync, writeFileSync } from 'fs'
+import { existsSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { calls, cleanup, deliver, driveClock, start, state, until, wait } from './fixtures/harness.ts'
 import fixture from './fixtures/channel-argv.json'
@@ -44,7 +44,7 @@ async function session(env: Record<string, string> = {}): Promise<Failing> {
 // The hooks module's call for the turn from start to now.
 async function due(s: Failing, start: number, aborted = false) {
   const r = await s.channel.request('tools/call', { name: 'owner_words_due', arguments: { start, end: Date.now(), aborted } }, 40_000)
-  return JSON.parse(r.result.content[0].text) as { user_id: string; due: { key: Record<string, string>; words: string; message_ids?: string }[]; keys: Record<string, string>[] }
+  return JSON.parse(r.result.content[0].text) as { user_id: string; due: { key: Record<string, string>; words: string; message_ids?: string; message_thread_id?: string }[]; keys: Record<string, string>[] }
 }
 
 describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in mid-turn', () => {
@@ -387,6 +387,32 @@ describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in
     s.fail()
     const r = await s.channel.request('tools/call', { name: 'owner_words_due', arguments: { start, end, aborted: true } }, 40_000)
     expect(JSON.parse(r.result.content[0].text).due.map((d: { words: string }) => d.words)).toEqual(['merge it'])
+    await s.channel.close()
+  }, 60000)
+
+  test('his message in a topic folded mid-turn comes back with the topic\'s number and never its name, which the record holds; his message in General with neither', async () => {
+    const s = await session()
+    const start = Date.now() - 2000
+    const chat = { id: 1, type: 'private' }
+    const topic = { message_thread_id: 7, is_topic_message: true }
+    deliver(s.dir, [{ update_id: 1, message: { message_id: 7, date: now(), from: OWNER, chat, ...topic, forum_topic_created: { name: 'Health', icon_color: 7322096 } } }])
+    await until(() => s.channel.inbound().length === 1, 6000)
+    await until(() => existsSync(join(s.dir, 'topics.json')) && JSON.parse(readFileSync(join(s.dir, 'topics.json'), 'utf8'))['1']?.['7']?.name === 'Health', 6000)
+    s.write(prompt('p0', Date.now(), '5', 1))
+    deliver(s.dir, [{ update_id: 2, ...dm(OWNER, 10, 'merge it', topic) }])
+    await until(() => s.channel.inbound().length === 2, 6000)
+    deliver(s.dir, [{ update_id: 3, ...dm(OWNER, 11, 'and tell me') }])
+    await until(() => s.channel.inbound().length === 3, 6000)
+    await wait(500)
+    const [, inTopic, inGeneral] = s.channel.inbound()
+    expect(inTopic!.meta).toMatchObject({ message_thread_id: '7', topic_name: 'Health' })
+    for (const n of [inTopic!, inGeneral!]) s.write(...fold(n, Date.now()))
+    expect(s.stop('done')).toEqual([0])
+    const a = await due(s, start)
+    expect(a.due.map(d => [d.key.message_id, d.words, d.message_thread_id, 'topic_name' in d])).toEqual([
+      ['10', 'merge it', '7', false],
+      ['11', 'and tell me', undefined, false],
+    ])
     await s.channel.close()
   }, 60000)
 })

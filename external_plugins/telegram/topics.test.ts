@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { createTopics, topicList, type Topic } from './topics.ts'
+import { apply, createTopics, TOPICS_PER_CHAT, topicList, type Topic, type TopicRecord } from './topics.ts'
 import { topicOf } from './reply.ts'
 
 const made: string[] = []
@@ -65,10 +65,14 @@ test('the 1001st topic drops the least recently seen', async () => {
   r.advance(10)
   await r.topics.learn(CHAT, { kind: 'message', topic: '4' })
   expect(Object.keys(r.topics.of(CHAT)).sort()).toEqual(['1', '3', '4'])
-  const full = record()
-  for (let i = 1; i <= 1001; i++) await full.topics.learn(CHAT, { kind: 'message', topic: String(i) })
-  const kept = Object.keys(full.topics.of(CHAT))
-  expect(kept.length).toBe(1000)
+  // At the real bound, each change applied as a write applies it: the
+  // 1001st topic drops the first one seen.
+  const full: TopicRecord = {}
+  for (let i = 1; i <= 1001; i++) apply(full, CHAT, { kind: 'message', topic: String(i) }, i)
+  expect(TOPICS_PER_CHAT).toBe(1000)
+  expect(Object.keys(full[CHAT]!).length).toBe(1000)
+  expect(full[CHAT]!['1']).toBeUndefined()
+  expect(full[CHAT]!['1001']).toEqual({ seen: 1001 })
 })
 
 test('a second reader sees what the writer wrote, and two writers at once leave a file that parses and holds both', async () => {

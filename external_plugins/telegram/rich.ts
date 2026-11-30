@@ -943,6 +943,11 @@ export async function sendRich(opts: {
   // Called for each message sent, with the text Claude wrote for it.
   sent?: (messageId: number, text: string) => void
   markup?: object
+  // Where each message goes, read before each send, such as the topic a
+  // reply sends in (message_thread_id), and Telegram's answer for each
+  // message sent, which can name where it put it.
+  place?: () => Record<string, unknown>
+  answered?: (answer: unknown) => void
 }): Promise<void> {
   const { raw, chatId, progress } = opts
   const parts = (await richPartsAsync(opts.text)).filter(part => telegramTrim(part.plain) !== '')
@@ -957,7 +962,8 @@ export async function sendRich(opts: {
     if (part.rich !== undefined) {
       try {
         if (opts.markup) progress.carrying = 'reply_markup' in markup
-        const sent = await raw.sendRichMessage({ chat_id: chatId, rich_message: { markdown: part.rich }, ...replyParams(), ...markup })
+        const sent = await raw.sendRichMessage({ chat_id: chatId, rich_message: { markdown: part.rich }, ...replyParams(), ...markup, ...opts.place?.() })
+        opts.answered?.(sent)
         progress.ids.push(sent.message_id)
         opts.sent?.(sent.message_id, part.plain)
         progress.done++
@@ -972,7 +978,8 @@ export async function sendRich(opts: {
     for (let i = 0; i < chunks.length; i++) {
       const text = chunks[i]!
       if (opts.markup) progress.carrying = i === chunks.length - 1 && 'reply_markup' in markup
-      const sent = await raw.sendMessage({ chat_id: chatId, text, ...replyParams(), ...(i === chunks.length - 1 ? markup : {}) })
+      const sent = await raw.sendMessage({ chat_id: chatId, text, ...replyParams(), ...(i === chunks.length - 1 ? markup : {}), ...opts.place?.() })
+      opts.answered?.(sent)
       progress.ids.push(sent.message_id)
       opts.sent?.(sent.message_id, text)
     }

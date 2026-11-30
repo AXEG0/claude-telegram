@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { CREDITS, failing, notice, NOTHING_MS, QUIET_MS, RESTORED_TEXT } from './fixtures/failing.ts'
 import { cleanup, driveClock, wait } from './fixtures/harness.ts'
-import { apiError, prompt, recorded, reply, upTo } from './fixtures/turns.ts'
+import { apiError, inTopic, prompt, recorded, reply, upTo } from './fixtures/turns.ts'
 
 beforeEach(driveClock)
 afterEach(cleanup)
@@ -85,4 +85,16 @@ describe.skipIf(process.platform !== 'linux')('the chats a failed turn tells', (
     expect(s.texts('2')).toEqual([notice(), RESTORED_TEXT])
     await s.channel.close()
   }, 60000)
+
+  test('a failed turn an own-words copy of a message in a topic started is told in that topic', async () => {
+    const s = await failing()
+    // copy-after-fold's lines 26 to 30: the copy of chat 2's message, here
+    // in topic 7, starts a turn that fails on line 29.
+    s.recorded(recorded('copy-after-fold').slice(25).map((l, i) => i === 2 ? inTopic(l, '7') : l), 4)
+    expect(s.fail()).toEqual([0, 0])
+    expect(await s.settled('2', 1)).toEqual([notice()])
+    expect(s.sent().filter(c => c.payload.chat_id === '2').map(c => String(c.payload.message_thread_id))).toEqual(['7'])
+    expect(s.texts('1')).toEqual([])
+    await s.channel.close()
+  }, 40000)
 })

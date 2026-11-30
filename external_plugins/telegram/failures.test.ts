@@ -4,7 +4,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import failureHooks from './fixtures/failure-hooks.json'
 import turnHooks from './fixtures/turn-hooks.json'
-import { apiError, CREDITS, jsonl, prompt, recorded, reply, text, upTo, type Line } from './fixtures/turns.ts'
+import { apiError, CREDITS, inTopic, jsonl, prompt, recorded, reply, text, upTo, type Line } from './fixtures/turns.ts'
 import {
   answerAt, appendFailure, attribute, CAP_BYTES, CHUNK_BYTES, cleanFiles, cleanRecord, createFailureWatch, createRecordReader,
   failureFiles, failureRecord, failureText, FIRST_TIMEOUT_MS, LAYOUT_CHANGED, MAX_WAIT_MS, PENDING_MS, readClean,
@@ -1138,15 +1138,6 @@ describe('the notice', () => {
       expect(notice.isWellFormed()).toBe(true)
     }
   })
-})
-
-// A message in a topic: its channel tag, or an own-words copy's tag, carries
-// the topic's message_thread_id beside its chat_id.
-const inTopic = (line: Line, topic: string): Line => ({
-  ...line,
-  message: { ...line.message, content: typeof line.message.content === 'string'
-    ? line.message.content.replace(/chat_id="(-?\d+)"/, `chat_id="$1" message_thread_id="${topic}"`)
-    : line.message.content.map((b: any) => b?.type === 'text' ? { ...b, text: b.text.replace(/chat_id="(-?\d+)"/, `chat_id="$1" message_thread_id="${topic}"`) } : b) },
 })
 
 describe('the run in a chat with topics', () => {
