@@ -308,6 +308,26 @@ describe('mergeInbound', () => {
     const one = mergeInbound([msg(1, 'look'), msg(2, '(document: a.txt)', { attachment_kind: 'document', attachment_file_id: 'f2', attachment_name: 'a.txt' })])
     expect(one.meta).toEqual({ chat_id: '1', message_id: '2', user: 'owner', ts: 't2', message_ids: '1,2', attachment_kind: 'document', attachment_file_id: 'f2', attachment_name: 'a.txt' })
   })
+
+  test('B1 joins every message\'s retrying_ids, the first\'s included when it is not the last, and keeps the latest retrying_until', () => {
+    const retrying = (id: string, until: string) => ({ attachment_kind: 'photo', retrying_ids: id, retrying_until: until })
+    const merged = mergeInbound([
+      msg(1, '(photo)', retrying('1', '2026-11-30T16:00:00.000Z')),
+      msg(2, '(photo)', { image_path: '/inbox/2.jpg' }),
+      msg(3, '(photo)', retrying('3', '2026-11-30T16:00:05.000Z')),
+      msg(4, 'what are these?'),
+    ])
+    expect(merged.meta.retrying_ids).toBe('1,3')
+    expect(merged.meta.retrying_until).toBe('2026-11-30T16:00:05.000Z')
+    expect(merged.meta.message_ids).toBe('1,2,3,4')
+    // The first alone: its id, though the last message carries none.
+    const first = mergeInbound([msg(1, '(photo)', retrying('1', '2026-11-30T16:00:00.000Z')), msg(2, 'and this')])
+    expect(first.meta).toMatchObject({ retrying_ids: '1', retrying_until: '2026-11-30T16:00:00.000Z' })
+    // None still being tried: neither key, the last message's included.
+    const none = mergeInbound([msg(1, 'a'), msg(2, 'b')])
+    expect(none.meta.retrying_ids).toBeUndefined()
+    expect(none.meta.retrying_until).toBeUndefined()
+  })
 })
 
 // The per-sender lane: a sender's messages reach the batcher in the order they
