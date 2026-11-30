@@ -52,7 +52,7 @@ describe.skipIf(process.platform !== 'linux')('the timeline on a running server'
   test('I2: a poll held past its 45 s deadline prints one line marked as a failed poll, counted once', async () => {
     const dir = state()
     const from = Date.now() - 60_000
-    const srv = await server(dir, [{ method: 'getUpdates', skip: 1, times: 1, hang: true }], { TELEGRAM_TEST_LONG_POLL: '1' })
+    const srv = await server(dir, [{ method: 'getUpdates', skip: 1, times: 1, hang: true }])
     // The first poll is held until the long poll's own end, the second until
     // its deadline.
     await until(() => srv.stderr().includes('poll failed after'), 120_000)

@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync,
 import { tmpdir } from 'os'
 import { join } from 'path'
 import fixture from './fixtures/channel-argv.json'
-import { calls, cleanup, deliver, driveClock, start, state, until, wait, type Call, type Server } from './fixtures/harness.ts'
+import { calls, cleanup, deliver, driveClock, LONG_POLL_MS, start, state, until, wait, type Call, type Server } from './fixtures/harness.ts'
 import { AGENT_TICK_MS, agentEventFile, appendAgentEvent, CHAT_GAP_MS } from './agents.ts'
 import { PHOTO_MAX_BYTES } from './photo.ts'
 import { PROBE_MS, STALL_EVENT } from './stall.ts'
@@ -125,7 +125,8 @@ describe.skipIf(process.platform !== 'linux')('after Telegram leaves the session
       { method: 'sendMessage', has: 'after', error: BAD_GATEWAY },
     ] })
     const polls = () => calls(dir).filter(c => c.method === 'getUpdates')
-    await until(() => polls().some(c => c.refused), 6000)
+    // The first poll is held to its timeout, as Telegram holds an idle one.
+    await until(() => polls().some(c => c.refused), LONG_POLL_MS + 6000)
     const first = text(await tool(srv, 'reply', { chat_id: '1', text: 'during the cut' }))
     const since = sinceOf(first)
     expect(first).toBe(`${STALLED(since)} ${ANSWERED_502}`)
@@ -148,7 +149,6 @@ describe.skipIf(process.platform !== 'linux')('after Telegram leaves the session
   test('with a long poll in flight and typing never answered, the probe goes a minute after the record opened, one never answered fails at 30 s, and the next, a minute later, closes the record', async () => {
     const dir = state()
     const srv = await server(dir, {
-      env: { TELEGRAM_TEST_LONG_POLL: '1' },
       rules: [
         { method: 'sendChatAction', hang: true },
         { method: 'sendMessage', has: 'lost', error: BAD_GATEWAY },

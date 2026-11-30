@@ -333,11 +333,18 @@ describe.skipIf(process.platform !== 'linux')('the polling server\'s sweep', () 
     await until(() => edits(dir, 701).length === 1, WAIT_MS)
     // The sweep holds the lock while Telegram holds its answer.
     const waiter = Bun.spawn([process.execPath, join(import.meta.dir, 'fixtures', 'lock-waiter.ts'), lockFile(dir, W(8))], { stdout: 'pipe' })
-    // The sweep lets go once its held answer comes, on the test's clock.
-    let out: string | undefined
-    void new Response(waiter.stdout).text().then(text => { out = text })
-    await until(() => out !== undefined, 5000).catch(() => {})
-    waiter.kill()
-    expect(JSON.parse(out ?? '"timed out"')).toEqual({ granted: true, exists: false })
+    let out: string
+    try {
+      // The sweep lets go once its held answer comes, on the test's clock,
+      // deleting the lock file in the same step.
+      await until(() => !existsSync(lockFile(dir, W(8))), 5000)
+      // The waiter's output and exit, which no count of the harness covers,
+      // are awaited directly, bounded by the case's own limit.
+      out = await new Response(waiter.stdout).text()
+      await waiter.exited
+    } finally {
+      waiter.kill()
+    }
+    expect(JSON.parse(out)).toEqual({ granted: true, exists: false })
   }, 30000)
 })

@@ -1739,11 +1739,23 @@ conflict backoff takes a fraction of a second. Within one server, each timer
 fires at its own due time and in its order, and the work it starts runs before
 the next timer when that work ends within three turns of the event loop; longer
 work, such as a read through `fs/promises`, can land after a later timer of the
-same move. The test moves every server 100 ms at a time, so it sees what
-happened at most one move late, and it moves the clock only while no process of
-the test is working. Such a test waits through the harness (`until`, `wait`, a
-request), which holds each limit both on that clock and in real time. The
-plugin's own code is the same in tests as in use.
+same move. Each server's clock keeps when each of its timers falls due, and a
+server holding a timer its clock does not know of, or keeping one Bun no longer
+holds, fails the test. While a timer of any server falls due within the next
+100 ms, the test moves every server 100 ms at a time, so it sees what happened
+at most one move late; when none does, it moves them in one move to the moment
+the next one falls due, or to the limit of a wait it runs if that comes first,
+so a stretch with nothing due costs one move however long it is. It moves the
+clock only while no process of the test is working, and once it has read all
+each server wrote to an output it still reads. Such a test waits through the
+harness (`until`, `wait`, a request), which holds each limit on that clock
+alone, and after `until` or a request its next step comes 1 ms after what it
+waited for. No wait a test makes through the harness holds a limit in real time
+of its own: each test's own limit bounds its real time, so a machine short of
+processor time slows a test without failing it before that limit, and a wait a
+test leaves running is named when it ends. The stand-in for Telegram holds each
+long poll as Telegram does, until an update comes for the bot or the poll's 30
+seconds pass. The plugin's own code is the same in tests as in use.
 
 The "Telegram plugin tests" CI job runs the same command and prints the
 runner's processors and the suite's time on every run. A run that takes 3
