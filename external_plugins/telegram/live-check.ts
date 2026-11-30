@@ -36,7 +36,8 @@
 // line or a formula or picture stands as a block there comes back that way;
 // 1 when any differs, or, before any call, when the pass changes a shape it
 // should leave; and 2 when it could not run every shape or delete every
-// message.
+// message. A shape that differs is printed with Telegram's reading of each
+// form, and one Telegram refused with each form's answer.
 //
 // The token comes only from TELEGRAM_LIVE_CHECK_TOKEN and the chat only from
 // --chat, both named by the person running it: without either it refuses
@@ -686,7 +687,13 @@ export async function photoEdge(run: EdgeRun): Promise<number> {
 }
 
 // Each piece of rich text Telegram's reading of a rich message holds, in
-// order, at any depth of its blocks: its plain text, line breaks kept.
+// order, at any depth of its blocks: its plain text, line breaks kept. A
+// block's text sits under text, a details block's summary under summary, and
+// a caption's text and credit under caption and credit (Bot API, Rich
+// messages), so each is read; a caption that holds a text and a credit is
+// walked. A piece with no text of its own, such as an anchor, reads as
+// nothing, so it never hides the text around it.
+const TEXT_FIELDS = new Set(['text', 'summary', 'caption', 'credit'])
 export function readingTexts(blocks: unknown): string[] {
   const out: string[] = []
   const walk = (v: unknown) => {
@@ -696,15 +703,19 @@ export function readingTexts(blocks: unknown): string[] {
     }
     if (!v || typeof v !== 'object') return
     for (const [key, x] of Object.entries(v)) {
-      if (key !== 'text') walk(x)
-      else {
-        const plain = richTextPlain(x)
-        if (plain !== undefined) out.push(plain)
-      }
+      const richText = typeof x === 'string' || Array.isArray(x) || (!!x && typeof x === 'object' && 'type' in x)
+      if (TEXT_FIELDS.has(key) && richText) out.push(plainOf(x))
+      else walk(x)
     }
   }
   walk(blocks)
   return out
+}
+function plainOf(v: unknown): string {
+  if (typeof v === 'string') return v
+  if (Array.isArray(v)) return v.map(plainOf).join('')
+  if (!v || typeof v !== 'object') return ''
+  return 'text' in v ? plainOf((v as { text?: unknown }).text) : richTextPlain(v) ?? ''
 }
 const breaksIn = (texts: string[]) => texts.join('').split('\n').length - 1
 // What a reader sees of the texts, line breaks and spacing aside.
@@ -736,6 +747,17 @@ export function judgeBreaks(shape: BreakShape, added: number, pass: unknown, bef
     line: `${added} line break(s) added by the pass, ${got} read (${breaksIn(texts)} with the pass, ${breaksIn(beforeTexts)} before it)` +
       `${same ? '' : `; the text differs besides: ${quote(seenAs(texts))} against ${quote(seenAs(beforeTexts))}`}`,
   }
+}
+
+// Each form's answer to a shape one of whose forms Telegram refused: the
+// pass's form and the form before it, or the form a shape the pass leaves
+// went in. An edit whose first form was refused sent no edit.
+type Form = { blocks: unknown } | { refused: string }
+const answerOf = (f: Form) => 'refused' in f ? `refused ${f.refused}` : 'taken'
+function refusals(shape: BreakShape, pass: Form, earlier: Form | undefined): string {
+  if (earlier === undefined) return answerOf(pass)
+  if (shape.edit && 'refused' in earlier) return `before the pass ${answerOf(earlier)}, so the pass's edit was not sent`
+  return `with the pass ${answerOf(pass)}; before it ${answerOf(earlier)}`
 }
 
 export type BreakRun = Pick<Run, 'raw' | 'sendTo' | 'editIn' | 'pace'> & {
@@ -803,15 +825,22 @@ export async function richBreaks(run: BreakRun): Promise<number> {
       }
       await remove()
       done++
-      const refusal = 'refused' in pass ? pass.refused : earlier && 'refused' in earlier ? earlier.refused : undefined
-      if (refusal !== undefined) {
+      // A refusal names each form's answer, so a refusal the pass brings is
+      // told from one of the shape as written.
+      if ('refused' in pass || (earlier && 'refused' in earlier)) {
         differ.push(shape.name)
-        run.say(`DIFFERS  ${shape.name}: refused ${refusal}`)
+        run.say(`DIFFERS  ${shape.name}: ${refusals(shape, pass, earlier)}`)
         continue
       }
       const verdict = judgeBreaks(shape, added, (pass as { blocks: unknown }).blocks, earlier && (earlier as { blocks: unknown }).blocks)
       if (verdict.ok === false) differ.push(shape.name)
       run.say(`${verdict.ok === undefined ? 'shown   ' : verdict.ok ? 'ok      ' : 'DIFFERS '} ${shape.name}: ${verdict.line}`)
+      // A shape that differs is printed with Telegram's reading of each form,
+      // so its case is read in the log.
+      if (verdict.ok === false) {
+        run.say(`         with the pass, Telegram read: ${JSON.stringify((pass as { blocks: unknown }).blocks)}`)
+        if (earlier) run.say(`         before it, Telegram read: ${JSON.stringify((earlier as { blocks: unknown }).blocks)}`)
+      }
     }
   } catch (err) {
     await remove()

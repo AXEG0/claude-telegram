@@ -1029,6 +1029,7 @@ describe('line breaks', () => {
     ['void-mid-line', 'intro <input type="checkbox"> more  \nline two  \nline three'],
     ['image-mid-line', 'intro ![](https://telegram.org/example/photo.jpg) more  \nline two  \nline three'],
     ['time-image', `at ![12:37](tg://time?unix=${TIME})  \nnext`],
+    ['time-image-format', `at ![12:37](tg://time?unix=${TIME}&format=t)  \nnext`],
     ['summary-two-lines', '<details><summary>first  \nsecond</summary>\n\nbody\n</details>'],
     ['escaped-backslash', 'x\\\\  \ny'],
     ['crlf', 'a  \r\nb'],

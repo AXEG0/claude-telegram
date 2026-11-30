@@ -10,7 +10,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { crc32 } from 'zlib'
-import { buildGif, CASES, CONTROL_BYTES, GIFS, MOVING_FRAMES, photoEdge, pictureBytes, PLUGIN_CAP, richBreaks, runCases, show, SIDE, sizePair, sizePng, squareFrame, TEXT_MAX, WEBP_BYTES, webpTwin, type EdgeRun, type Seen } from './live-check.ts'
+import { buildGif, CASES, CONTROL_BYTES, GIFS, judgeBreaks, MOVING_FRAMES, photoEdge, pictureBytes, PLUGIN_CAP, readingTexts, richBreaks, runCases, show, SIDE, sizePair, sizePng, squareFrame, TEXT_MAX, WEBP_BYTES, webpTwin, type EdgeRun, type Seen } from './live-check.ts'
 import { richMarkdown } from './rich.ts'
 import { BREAK_SHAPES } from './rich-breaks.ts'
 import { PHOTO_MAX_BYTES } from './photo.ts'
@@ -578,6 +578,50 @@ test.each([
   expect(await richBreaks(b.run)).toBe(1)
   expect(b.said.filter(l => l.startsWith('DIFFERS')).map(l => l.split(':')[0])).toEqual([`DIFFERS  ${name}`])
   expect(b.said.at(-1)).toBe(`${judged - 1} of ${judged} judged shapes hold; 1 differ: ${name}`)
+  expect(b.deleted).toEqual(b.taken)
+})
+
+test('line breaks: the reading holds a details block\'s summary, a caption\'s text and credit, and the text around a piece with no text of its own', () => {
+  expect(readingTexts([
+    { type: 'details', summary: 'first\nsecond', blocks: [{ type: 'paragraph', text: 'body' }] },
+    { type: 'photo', caption: { text: 'under', credit: [{ type: 'italic', text: 'by' }] } },
+    { type: 'table', caption: 'cap', cells: [] },
+    { type: 'paragraph', text: ['a', { type: 'anchor', name: 'n' }, { type: 'reference', name: '1', text: 'first\nsecond' }] },
+  ])).toEqual(['first\nsecond', 'body', 'under', 'by', 'cap', 'afirst\nsecond'])
+  // A summary written across two lines is judged by Telegram's reading of the summary.
+  const summary = BREAK_SHAPES.find(s => s.name === 'summary-two-lines')!
+  const details = (text: string) => [{ type: 'details', summary: text, blocks: [{ type: 'paragraph', text: 'body' }] }]
+  expect(judgeBreaks(summary, 1, details('first\nsecond'), details('first second')).ok).toBe(true)
+  expect(judgeBreaks(summary, 1, details('first second'), details('first second')).ok).toBe(false)
+})
+
+test('line breaks: a shape that differs is printed with Telegram\'s reading of each form', async () => {
+  const joined = [{ type: 'paragraph', text: 'line • a • b closing' }]
+  const b = breaksRun({ read: (md, method) => method === 'sendRichMessage' && md === richMarkdown('line\n• a\n• b\nclosing') ? joined : telegramLike(md) })
+  expect(await richBreaks(b.run)).toBe(1)
+  const at = b.said.findIndex(l => l.startsWith('DIFFERS  reported:'))
+  expect(b.said.slice(at + 1, at + 3)).toEqual([
+    `         with the pass, Telegram read: ${JSON.stringify(joined)}`,
+    `         before it, Telegram read: ${JSON.stringify(joined)}`,
+  ])
+  expect(b.said.filter(l => l.includes('Telegram read:'))).toHaveLength(2)
+})
+
+const timeShape = BREAK_SHAPES.find(s => s.name === 'time-image')!
+const REFUSAL = 'refused 400: Bad Request: RICH_MESSAGE_MARKDOWN_INVALID'
+test.each([
+  ['both forms', (md: string) => md === richMarkdown(timeShape.md) || md === richMarkdown(timeShape.md, false),
+    [`DIFFERS  time-image: with the pass ${REFUSAL}; before it ${REFUSAL}`]],
+  ['the pass\'s form alone', (md: string) => md === richMarkdown(timeShape.md),
+    [`DIFFERS  time-image: with the pass ${REFUSAL}; before it taken`]],
+  ['the form before the pass alone', (md: string) => md === richMarkdown(timeShape.md, false),
+    [`DIFFERS  time-image: with the pass taken; before it ${REFUSAL}`]],
+  ['the form an edit starts from', (md: string) => md === 'line\n• a\n• b\nclosing',
+    [`DIFFERS  reported: with the pass taken; before it ${REFUSAL}`, `DIFFERS  reported-edit: before the pass ${REFUSAL}, so the pass's edit was not sent`]],
+] as [string, (md: string) => boolean, string[]][])('line breaks: a refusal of %s names each form\'s answer', async (_, refuse, lines) => {
+  const b = breaksRun({ refuse })
+  expect(await richBreaks(b.run)).toBe(1)
+  expect(b.said.filter(l => l.startsWith('DIFFERS'))).toEqual(lines)
   expect(b.deleted).toEqual(b.taken)
 })
 

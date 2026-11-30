@@ -40,6 +40,9 @@ export const BREAK_SHAPES: BreakShape[] = [
   { name: 'void-mid-line', md: 'intro <input type="checkbox"> more\nline two\nline three', judge: 'breaks' },
   { name: 'image-mid-line', md: `intro ![](${PHOTO}) more\nline two\nline three`, judge: 'breaks' },
   { name: 'time-image', md: `at ![12:37](tg://time?unix=${TIME})\nnext`, judge: 'breaks' },
+  // The same time as the page's Rich Markdown sample writes one, with its
+  // format, so a refusal of either form tells which form Telegram takes.
+  { name: 'time-image-format', md: `at ![12:37](tg://time?unix=${TIME}&format=t)\nnext`, judge: 'breaks' },
   { name: 'summary-two-lines', md: '<details><summary>first\nsecond</summary>\n\nbody\n</details>', judge: 'breaks' },
   { name: 'escaped-backslash', md: 'x\\\\\ny', judge: 'breaks' },
   { name: 'crlf', md: 'a\r\nb', judge: 'breaks' },

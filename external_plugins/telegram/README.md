@@ -1768,7 +1768,10 @@ writes it, reads how Telegram parsed each, and exits 0 when every line the
 pass breaks comes back on its own line, each such shape as written comes back
 joined, and a shape the pass leaves because a `<br>` already breaks the line
 or a formula or picture stands as a block there comes back that way, 1 when
-any differs, and 2 when it could not run or delete every message. It checks
+any differs, and 2 when it could not run or delete every message. A shape
+that differs is printed with Telegram's reading of each form, and one
+Telegram refused with each form's answer, so a refusal the pass brings is
+told from one of the shape as written. It checks
 first that the pass leaves byte for byte each shape it should leave, and exits
 1 before any call when it does not. Three shapes the pass leaves, a formula
 and an inline `<code>` across two lines and the line above a `<details>`, are
