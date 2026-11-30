@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import fixture from './fixtures/channel-argv.json'
-import { calls, cleanup, deliver, driveClock, EXIT_MS, stamp, start, state, until, wait, type Call, type Server } from './fixtures/harness.ts'
+import { calls, cleanup, CONFLICT, deliver, driveClock, EXIT_MS, stamp, start, state, until, wait, type Call, type Server } from './fixtures/harness.ts'
 import { AGENT_TICK_MS, agentEventFile, appendAgentEvent, CHAT_GAP_MS } from './agents.ts'
 import { REFRESH_MS } from './typing.ts'
 import { LAST_CHAT_FILE, NO_CHAT_YET } from './last-chat.ts'
@@ -46,10 +46,15 @@ const arrivals = (dir: string): any[] => existsSync(join(dir, 'arrivals.jsonl'))
   ? readFileSync(join(dir, 'arrivals.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
   : []
 const done = (dir: string, id: number) => arrivals(dir).some(l => l.line === 'done' && l.update_id === id)
-// A message the record holds unfinished, its start line as the record writes
-// one, with the message's own date as its sent.
+// An event the record holds unfinished, its start line as the record writes
+// one, its sent as the record defines it for each kind: a message's date, an
+// edit's edit date, a reaction's date, a press's arrival.
+const sentOf = (u: Update): number => u.message ? u.message.date * 1000
+  : u.edited_message ? (u.edited_message.edit_date ?? u.edited_message.date) * 1000
+  : u.message_reaction ? u.message_reaction.date * 1000
+  : Date.now()
 const unfinished = (dir: string, update: Update) => appendFileSync(join(dir, 'arrivals.jsonl'), JSON.stringify({
-  line: 'start', update_id: update.update_id, sent: update.message.date * 1000, arrived: Date.now(), at: Date.now(), update,
+  line: 'start', update_id: update.update_id, sent: sentOf(update), arrived: Date.now(), at: Date.now(), update,
 }) + '\n')
 const kept = (dir: string): any => existsSync(join(dir, LAST_CHAT_FILE)) ? JSON.parse(readFileSync(join(dir, LAST_CHAT_FILE), 'utf8')) : undefined
 const SERVING = (chat: string) => `telegram channel: typing and the subagents message go to chat ${chat}, the private chat that last wrote before this server started`
@@ -91,11 +96,12 @@ const panelSends = (dir: string, s: Server): Call[] => calls(dir).filter(c => c.
 const sendsOf = (dir: string, s: Server): Call[] => calls(dir).filter(c => c.pid === s.serverPid() && c.method === 'sendMessage')
 
 // Typing for a turn no message started and the shells message, each to the
-// chats it went to.
+// chats it went to. The wait runs to its limit without failing, so the
+// caller's check names the chats that got each, or none.
 async function served(dir: string, s: Server, chat: string): Promise<{ typed: string[]; panels: string[] }> {
   busy(dir, s)
   shell(dir, s, 'b1', 'Kept job')
-  await until(() => typing(dir, s).includes(chat) && panelSends(dir, s).length > 0, REFRESH_MS + 1000)
+  await until(() => typing(dir, s).includes(chat) && panelSends(dir, s).length > 0, REFRESH_MS + 1000).catch(() => {})
   return { typed: [...new Set(typing(dir, s))], panels: [...new Set(panelSends(dir, s).map(c => String(c.payload.chat_id)))] }
 }
 // Neither typing for a turn no message started nor the shells message goes
@@ -174,16 +180,50 @@ describe.skipIf(process.platform !== 'linux')('the private chat that last wrote,
     await s.close()
   }, 20000)
 
-  test('an older message of another chat, replayed at a restart, reaches the session and leaves the later writer served', async () => {
+  // Chat 2's older event of each kind, which the record of arrivals holds
+  // unfinished. A replayed press goes on whatever the record of buttons holds,
+  // so its keyboard need only be on its message.
+  const PRESSED = buttonData(1, 0)
+  const olderEvent: [string, () => Update][] = [
+    ['message', () => message(10, PERSON, 'cut by the restart')],
+    ['edit', () => edited(10, PERSON, 'cut by the restart, edited')],
+    ['reaction', () => reacted(10, PERSON)],
+    ['answer-button press', () => ({ update_id: 10, callback_query: { id: 'cb10', chat_instance: 'c', data: PRESSED, from: PERSON,
+      message: { message_id: 90, date: seconds(), chat: dmOf(PERSON), text: 'Pick one', reply_markup: { inline_keyboard: [[{ text: 'Yes', callback_data: PRESSED }]] } } } })],
+  ]
+  test.each(olderEvent)('an older %s of another chat, replayed at a restart, reaches the session and leaves the later writer served', async (_, event) => {
     const dir = state(BOTH)
     await first(dir, [message(20, OWNER, 'the later writer')])
-    unfinished(dir, message(10, PERSON, 'cut by the restart'))
+    unfinished(dir, event())
     const s = await polling(dir)
-    await until(() => s.inbound().some(n => n.content === 'cut by the restart'), 6000)
-    // Typed for in its own chat, as any message.
+    await until(() => s.inbound().some(n => n.meta.chat_id === '5'), 6000)
+    // Typed for in its own chat, as any event handed on.
     await until(() => typing(dir, s).includes('5'), 1000)
-    expect(await served(dir, s, '1')).toEqual({ typed: ['5', '1'], panels: ['1'] })
     expect(kept(dir)).toMatchObject({ chat_id: '1', update_id: 20 })
+    expect(await served(dir, s, '1')).toEqual({ typed: ['5', '1'], panels: ['1'] })
+    await s.close()
+  }, 20000)
+
+  // onStart runs again on every poll retry, as after a 409 while the old
+  // server still polls.
+  test('a first poll answered 409 runs the poll start again, and the kept chat is read and served once', async () => {
+    const dir = state(ONE)
+    await first(dir, [message(1, OWNER, 'before')])
+    const s = await polling(dir, { TELEGRAM_TEST_RULES: JSON.stringify([{ method: 'getUpdates', times: 1, error: CONFLICT }]) })
+    await until(() => s.stderr().split('telegram channel: polling as @').length - 1 === 2, 4000)
+    expect(s.stderr().split(`${SERVING('1')}\n`).length - 1).toBe(1)
+    expect(await served(dir, s, '1')).toEqual({ typed: ['1'], panels: ['1'] })
+    expect(s.stderr().split(`${SERVING('1')}\n`).length - 1).toBe(1)
+    await s.close()
+  }, 20000)
+
+  test('a message in a group after the private chat wrote moves no chat: after a restart, typing and the subagents message go to the private chat alone', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: { '-100': { requireMention: false } } })
+    const group = { id: -100, type: 'supergroup', title: 'g' }
+    await first(dir, [message(1, OWNER, 'in private'), { update_id: 2, message: { message_id: 102, date: seconds(), from: OWNER, chat: group, text: 'in the group' } }])
+    expect(kept(dir)).toMatchObject({ chat_id: '1', update_id: 1 })
+    const s = await polling(dir)
+    expect(await served(dir, s, '1')).toEqual({ typed: ['1'], panels: ['1'] })
     await s.close()
   }, 20000)
 
@@ -366,8 +406,10 @@ describe.skipIf(process.platform !== 'linux')('a kept chat Telegram refuses afte
     const s = await polling(dir, rules([{ method: 'sendMessage', has: '🐚 Shells', times: 1, error: { error_code: 400, description: 'Bad Request: message text is empty' } }]))
     busy(dir, s)
     shell(dir, s, 'b1', 'Kept job')
-    await until(() => typing(dir, s).includes('1') && panelSends(dir, s).length === 1, REFRESH_MS + 1000)
-    expect(panelSends(dir, s)[0]!.refused).toBe('Bad Request: message text is empty')
+    // Runs to its limit without failing, so the checks after it name the chat.
+    await until(() => typing(dir, s).includes('1') && panelSends(dir, s).length === 1, REFRESH_MS + 1000).catch(() => {})
+    expect(kept(dir)?.chat_id).toBe('1')
+    expect(panelSends(dir, s).map(c => [String(c.payload.chat_id), c.refused])).toEqual([['1', 'Bad Request: message text is empty']])
     const typed = typing(dir, s).length
     await wait(REFRESH_MS + 500)
     expect(typing(dir, s).slice(typed).length).toBeGreaterThan(0)
