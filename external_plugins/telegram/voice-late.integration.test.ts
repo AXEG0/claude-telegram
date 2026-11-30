@@ -18,13 +18,13 @@ afterEach(cleanup)
 const person = (id: number, name: string) => ({ id, is_bot: false, first_name: name, username: name.toLowerCase() })
 const OWNER = person(1, 'Owner')
 const A = person(2, 'Ann'), B = person(3, 'Ben'), C = person(4, 'Cid'), D = person(5, 'Dan'), E = person(6, 'Eve')
-const G = person(7, 'Gus'), H = person(8, 'Hal'), I = person(9, 'Ida')
+const G = person(7, 'Gus'), H = person(8, 'Hal'), I = person(9, 'Ida'), J = person(10, 'Jon')
 const seconds = () => Math.floor(Date.now() / 1000)
 const dm = (u: { id: number }) => ({ id: u.id, type: 'private' })
 
 // The files Telegram holds, by file id.
 const FILES: Record<string, { path: string; text: string }> = {}
-for (const id of ['va', 've', 'vh', 'vi', 'vo', 'vf']) FILES[id] = { path: `voice/file_${id}.oga`, text: `the note ${id}` }
+for (const id of ['va', 've', 'vh', 'vi', 'vo', 'vf', 'vt']) FILES[id] = { path: `voice/file_${id}.oga`, text: `the note ${id}` }
 for (const id of ['pb', 'pc1', 'pc2', 'pd', 'pg', 'pi']) FILES[id] = { path: `photos/file_${id}.jpg`, text: `jpeg ${id}` }
 FILES.dd = { path: 'documents/file_dd.pdf', text: 'a document' }
 FILES.dl = { path: 'photos/file_dl.jpg', text: 'jpeg dl' }
@@ -55,9 +55,9 @@ const fold = (n: { content: string; meta: Record<string, string> }, t: number): 
 
 describe.skipIf(process.platform !== 'linux')('a file slow to come, past the mark', () => {
   test('I37 to I43 notes, photos and bursts still being tried at the mark go on with retrying_ids, each listed message gets its late event, and download_attachment answers within 90 s', async () => {
-    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1', '2', '3', '4', '5', '6', '7', '8', '9'] })
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'] })
     const rules = [
-      ...['va', 'pb', 'pc1', 'pd', 'vh', 'vi', 'vo', 'vf'].map(slow),
+      ...['va', 'pb', 'pc1', 'pd', 'vh', 'vi', 'vo', 'vf', 'vt'].map(slow),
       // I41: the fourth lookup answers 400 two seconds after it is made.
       { method: 'getFile', has: '"file_id":"vh"', holdMs: 2000, error: { error_code: 400, description: 'Bad Request: wrong file_id or the file is temporarily unavailable' } },
       // I39: every transcription of this note answers 500.
@@ -92,6 +92,9 @@ describe.skipIf(process.platform !== 'linux')('a file slow to come, past the mar
       voice(10, I, 'vi'),
       voice(11, OWNER, 'vo'),
       voice(12, OWNER, 'vf', { forward_origin: { type: 'user', date: 1, sender_user: A } }),
+      // Test 17: a note in topic 9 of a private chat with topics, replying to
+      // the topic's creation message, as every message in a topic does.
+      voice(16, J, 'vt', { message_thread_id: 9, is_topic_message: true, reply_to_message: { message_id: 9, date: seconds(), chat: dm(J), from: J, message_thread_id: 9, forum_topic_created: { name: 'Notes', icon_color: 7322096 } } }),
     ])
     await until(() => calls(dir).filter(c => c.method === 'getFile').length >= 10, 4000)
 
@@ -120,6 +123,8 @@ describe.skipIf(process.platform !== 'linux')('a file slow to come, past the mar
     const lateOf = (id: number) => byId(id).find(n => n.meta.late === 'true')
     await until(() => [1, 2, 3, 5, 7, 9, 10, 11, 12].every(id => firstOf(id) !== undefined), FILE_LIMIT_MS)
     expect(Date.now() - t0).toBeGreaterThanOrEqual(FILE_LIMIT_MS - 1000)
+    // Test 17: topic 9 is renamed after its note's event at the mark.
+    deliver(dir, [msg(17, J, { message_thread_id: 9, is_topic_message: true, forum_topic_edited: { name: 'Voice notes' } })])
     const arrived = (id: number) => record(dir).find(l => l.line === 'start' && l.update_id === id)!.arrived as number
     // I37: the lone note and the lone photo, no file to fetch, still being tried.
     for (const id of [1, 2]) {
@@ -151,7 +156,16 @@ describe.skipIf(process.platform !== 'linux')('a file slow to come, past the mar
     expect(transcribed(dir, 've').length).toBeGreaterThan(1)
 
     // The late events, by about 380 s.
-    await until(() => [1, 2, 3, 5, 9, 10, 11, 12, 8].every(id => lateOf(id) !== undefined) && byId(15).length > 0, 100_000)
+    await until(() => [1, 2, 3, 5, 9, 10, 11, 12, 8, 16].every(id => lateOf(id) !== undefined) && byId(15).length > 0, 100_000)
+    // Test 17: the note in topic 9 carries its topic on its event at the mark
+    // and on its late event, each with the name the record held as it was
+    // sent, and its typing goes to that topic alone.
+    expect(firstOf(16)!.meta).toMatchObject({ chat_id: '10', message_thread_id: '9', topic_name: 'Notes' })
+    expect(lateOf(16)!.meta).toMatchObject({ chat_id: '10', message_thread_id: '9', topic_name: 'Voice notes' })
+    expect(firstOf(16)!.meta.retrying_ids).toBe('116')
+    const typedJ = calls(dir).filter(c => c.method === 'sendChatAction' && String(c.payload.chat_id) === '10')
+    expect(typedJ.length).toBeGreaterThan(0)
+    expect(new Set(typedJ.map(c => String(c.payload.message_thread_id)))).toEqual(new Set(['9']))
     // I37: the note's transcript as a file, the photo's saved file.
     const lateNote = lateOf(1)!
     expect(lateNote.content).toBe('[transcript] heard: the note va')

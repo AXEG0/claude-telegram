@@ -2904,10 +2904,14 @@ async function handleInbound(
 // line, outcome not admitted. Only the server that polled the owner's note
 // passes own, so a resumed late transcript is never his own words. While the
 // server shuts down nothing is written or handed on: the entry stays owed.
+// In a chat with topics it carries the message's topic, read from the message
+// (the stored update on a resume), and the topic's name the record holds as it
+// is sent, and goes through the key of the message's topic, its typing there.
 function handLate(ctx: Context, f: FileOf, arrived: number, end: Made, own: boolean): void {
   if (shuttingDown) return
   const msg = ctx.message!
   const chat_id = String(msg.chat.id)
+  const topic = topicOf(msg)
   const from = msg.from!
   const { attachment, photo } = f
   const speaking = STT_KINDS.has(attachment.kind) && !photo
@@ -2935,6 +2939,7 @@ function handLate(ctx: Context, f: FileOf, arrived: number, end: Made, own: bool
       user: from.username ?? String(from.id),
       user_id: String(from.id),
       ts: new Date(msg.date * 1000).toISOString(),
+      ...topicMeta(msg, topicName(chat_id, topic)),
       ...originMeta(msg),
       ...replyMeta(msg, botUsername),
       late: 'true',
@@ -2958,8 +2963,8 @@ function handLate(ctx: Context, f: FileOf, arrived: number, end: Made, own: bool
     } as Record<string, string>,
     done: [seed],
   }
-  // Typing in the message's chat, as for any event; the remembered chat stays.
-  if (batcher.handOn(`${chat_id}:${from.id}`, chat_id, item, undefined, true)) typing.start(chat_id)
+  // Typing in the message's chat and topic, as for any event; the remembered chat stays.
+  if (batcher.handOn(laneKey(chat_id, topic, from.id), chat_id, item, undefined, true)) typing.start(chat_id, topic)
 }
 
 // Without this, any throw in a message handler stops polling permanently
