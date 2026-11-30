@@ -69,14 +69,17 @@ describe.skipIf(process.platform !== 'linux')('a flood control line for every 42
     await srv.close()
   }, 15000)
 
-  test.each([['a photo', 'sendPhoto', 'chart.png'], ['a document', 'sendDocument', 'notes.txt']])('a reply\'s file upload: %s', async (_name, method, file) => {
+  test.each([['a photo', 'sendPhoto', 'chart.png'], ['an animation', 'sendAnimation', 'demo.gif'], ['a document', 'sendDocument', 'notes.txt']])('a reply\'s file upload: %s', async (_name, method, file) => {
     const dir = state()
     mkdirSync(join(dir, 'inbox'))
     writeFileSync(join(dir, 'inbox', file), file)
     const srv = await server(dir, { rules: [{ method, times: 1, error: tooMany(9) }] })
     const r = await tool(srv, 'reply', { chat_id: '1', text: 'the file', files: [join(dir, 'inbox', file)] })
     expect(r.isError).toBe(true)
+    expect(text(r)).toContain('not sent; Telegram asks to wait 9 s')
     expect(refused(dir, method)).toHaveLength(1)
+    // The file went in that one call: a 429 sends it no other way.
+    expect(calls(dir).filter(c => ['sendPhoto', 'sendAnimation', 'sendDocument'].includes(c.method)).map(c => c.method)).toEqual([method])
     expectOneLine(srv, method, '1', 9)
     await srv.close()
   }, 15000)

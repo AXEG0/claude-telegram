@@ -10,15 +10,15 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { crc32 } from 'zlib'
-import { CASES, CONTROL_BYTES, photoEdge, pictureBytes, PLUGIN_CAP, runCases, show, SIDE, sizePair, sizePng, TEXT_MAX, WEBP_BYTES, webpTwin, type EdgeRun, type Seen } from './live-check.ts'
+import { buildGif, CASES, CONTROL_BYTES, GIFS, MOVING_FRAMES, photoEdge, pictureBytes, PLUGIN_CAP, runCases, show, SIDE, sizePair, sizePng, squareFrame, TEXT_MAX, WEBP_BYTES, webpTwin, type EdgeRun, type Seen } from './live-check.ts'
 import { PHOTO_MAX_BYTES } from './photo.ts'
+import { SENDS } from './fixtures/sends.ts'
 import { withCounts } from './fixtures/uploads.ts'
 
 // A token that reads plainly fake, with a colon as a real one has, so the
 // check's masking of each of its parts shows.
 const TOKEN = '4242:test-bot-token'
 const PARTS = [TOKEN, '4242', 'test-bot-token']
-const SENDS = ['sendMessage', 'sendPhoto', 'sendDocument', 'sendMediaGroup']
 // Each test runs the check, and the check the stand-in's run, two processes
 // of their own each, which a busy machine can make slower than bun's 5 s.
 const BOUND = 60_000
@@ -226,6 +226,103 @@ for (const [name, rule] of [
   }, BOUND)
 }
 
+// The blocks of a GIF as a decoder walks them: its screen, whether it loops
+// (a NETSCAPE2.0 block), its image blocks, how many of them differ in their
+// data, which this writer's fixed coding makes one per picture, the delays of
+// its graphic control blocks added up, in hundredths of a second, and what
+// comes last.
+function gifBlocks(g: Uint8Array) {
+  const u16 = (at: number) => g[at]! | (g[at + 1]! << 8)
+  const head = new TextDecoder().decode(g.subarray(0, 6))
+  const screen = [u16(6), u16(8)]
+  // A global table of 2 ** (1 + the packed byte's low three bits) colours.
+  let at = 13 + (g[10]! & 0x80 ? 3 * 2 ** ((g[10]! & 7) + 1) : 0)
+  const subBlocks = () => { const from = at; while (g[at] !== 0) at += g[at]! + 1; at++; return g.subarray(from, at) }
+  let images = 0, loops = false, hundredths = 0
+  const data = new Set<string>()
+  for (;;) {
+    const kind = g[at]
+    if (kind === 0x3b) return { head, screen, images, pictures: data.size, hundredths, loops, trailerLast: at === g.length - 1 }
+    if (kind === 0x21) {
+      if (g[at + 1] === 0xff && new TextDecoder().decode(g.subarray(at + 3, at + 14)) === 'NETSCAPE2.0') loops = true
+      if (g[at + 1] === 0xf9) hundredths += u16(at + 4)
+      at += 2
+      subBlocks()
+    } else if (kind === 0x2c) {
+      images++
+      at += 10 + 1
+      data.add(Buffer.from(subBlocks()).toString('hex'))
+    } else throw new Error(`no GIF block at byte ${at}`)
+  }
+}
+
+test('the live check\'s GIFs read back as a 64 by 64 GIF89a of twenty looping frames over 2 s, each a different picture, and one of a single frame, byte for byte the same in each build', () => {
+  expect(gifBlocks(GIFS.moving)).toEqual({ head: 'GIF89a', screen: [64, 64], images: 20, pictures: 20, hundredths: 200, loops: true, trailerLast: true })
+  expect(gifBlocks(GIFS.still)).toEqual({ head: 'GIF89a', screen: [64, 64], images: 1, pictures: 1, hundredths: 10, loops: false, trailerLast: true })
+  const sha = (g: Uint8Array) => createHash('sha256').update(g).digest('hex')
+  expect([GIFS.moving.length, sha(GIFS.moving)]).toEqual([46745, '7f7e5c4a3b528eb0686ba6666e8c022c353d1d79546703f7e459aee2776a28b5'])
+  // The still GIF is the moving one's first frame alone, all red, the bytes
+  // Telegram kept as a GIF document in the run of 2026-11-29.
+  expect([GIFS.still.length, sha(GIFS.still)]).toEqual([2361, 'c9e551aaae9f4b271f25d115050de1ba7945f44d5a38f48a56f3a58d48ae1016'])
+  expect(buildGif(Array.from({ length: MOVING_FRAMES }, (_, k) => squareFrame(k)), true)).toEqual(GIFS.moving)
+  expect(buildGif([squareFrame(0)], false)).toEqual(GIFS.still)
+})
+
+test('a line names an answer that holds an animation, one that holds a document alone with its type, and one that holds neither', () => {
+  expect(show({ animation: true })).toBe('animation')
+  expect(show({ document: 'image/gif' })).toBe('document image/gif')
+  expect(show({ document: null })).toBe('document of no type')
+  expect(show({ animation: false })).toBe('no animation or document')
+})
+
+test('the stand-in answers a sendAnimation sent straight to it with a message holding the animation and its document, a GIF of one picture with a GIF document alone, counts each as a send with an id, and refuses a caption over 1024 characters as a document\'s', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'live-check-test-'))
+  dirs.push(dir)
+  const log = join(dir, 'api.jsonl')
+  const code = `
+    const { Bot, InputFile } = await import('grammy')
+    const { GIFS } = await import(${JSON.stringify(join(import.meta.dir, 'live-check.ts'))})
+    const bot = new Bot('test-bot-token')
+    const gif = () => new InputFile(new Uint8Array([71, 73, 70]), 'demo.gif')
+    const sent = await bot.api.sendAnimation(5, gif())
+    const long = await bot.api.sendAnimation(5, gif(), { caption: 'x'.repeat(1025) }).then(() => 'taken', e => e.description)
+    const moving = await bot.api.sendAnimation(5, new InputFile(GIFS.moving, 'moving.gif'))
+    const still = await bot.api.sendAnimation(5, new InputFile(GIFS.still, 'still.gif'))
+    console.log(JSON.stringify({ sent, long, moving, still }))`
+  const p = Bun.spawn([process.execPath, '--preload', join(import.meta.dir, 'fixtures', 'telegram-preload.ts'), '-e', code], {
+    env: { PATH: process.env.PATH!, TMPDIR: tmpdir(), TELEGRAM_TEST_API_LOG: log, TELEGRAM_TEST_CHATS: JSON.stringify({ ids: 1 }) }, stdout: 'pipe', stderr: 'pipe' })
+  const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()])
+  expect({ code: await p.exited, err }).toEqual({ code: 0, err: '' })
+  const { sent, long, moving, still } = JSON.parse(out)
+  const file = (name: string) => ({ file_id: `file-of-${name}`, file_unique_id: `u-${name}`, file_name: name })
+  const animated = (id: number, name: string) => ({ message_id: id, date: 0, chat: { id: 5, type: 'private' }, animation: { ...file(name), width: 1, height: 1, duration: 1 }, document: file(name) })
+  expect(sent).toEqual(animated(1, 'demo.gif'))
+  expect(long).toBe('Bad Request: message caption is too long')
+  expect(moving).toEqual(animated(2, 'moving.gif'))
+  expect(still).toEqual({ message_id: 3, date: 0, chat: { id: 5, type: 'private' }, document: { ...file('still.gif'), mime_type: 'image/gif' } })
+  const calls = readFileSync(log, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) as Call[]
+  expect(calls.map(c => [c.method, c.payload, c.message_id, c.refused])).toEqual([
+    ['sendAnimation', { chat_id: '5', animation: 'file:demo.gif' }, 1, undefined],
+    ['sendAnimation', { chat_id: '5', animation: 'file:demo.gif', caption: 'x'.repeat(1025) }, undefined, 'Bad Request: message caption is too long'],
+    ['sendAnimation', { chat_id: '5', animation: 'file:moving.gif' }, 2, undefined],
+    ['sendAnimation', { chat_id: '5', animation: 'file:still.gif' }, 3, undefined],
+  ])
+}, BOUND)
+
+test('each GIF case uploads as live-check.gif, and where Telegram refuses every animation the check names both GIF cases with both answers, the still one\'s a GIF document, and exits 1', async () => {
+  const r = await check({ token: TOKEN, rules: [{ method: 'sendAnimation', error: { error_code: 400, description: 'Bad Request: test refusal' } }] })
+  expect(r.code).toBe(1)
+  const gifs = CASES.filter(c => c.method === 'sendAnimation').map(c => c.name)
+  expect(gifs).toEqual(['animation-gif', 'animation-gif-still'])
+  expect(r.lines.filter(l => l.startsWith('DIFFERS'))).toEqual([
+    'DIFFERS  animation-gif: Telegram refused: Bad Request: test refusal; the stand-in animation; the update it bridged animation',
+    'DIFFERS  animation-gif-still: Telegram refused: Bad Request: test refusal; the stand-in document image/gif; the update it bridged document image/gif',
+  ])
+  expect(r.lines.filter(l => l.startsWith('same')).length).toBe(CASES.length - 2)
+  expect(r.calls.filter(c => c.method === 'sendAnimation').map(c => [c.payload.animation, c.refused])).toEqual(gifs.map(() => ['file:live-check.gif', 'Bad Request: test refusal']))
+  for (const part of PARTS) expect(r.out + r.err).not.toContain(part)
+}, BOUND)
+
 test('calls to Telegram go a second apart, or --pace milliseconds apart', async () => {
   // Each run stops at its second text, which fails to reach Telegram.
   const rules = [{ method: 'sendMessage', skip: 1, times: 1, network: 'ECONNRESET' }]
@@ -255,9 +352,9 @@ test('a 429 waits out its retry_after and sends the call again', async () => {
 }, BOUND)
 
 // Telegram's answer to each case in the live check's last run against Telegram
-// itself (2026-11-29 at ba2e28c6, every case agreeing with the stand-in, with
-// the photo cases and the empty document added), as the check read it, by
-// case name.
+// itself (2026-11-30 at 2e0bedad, every case of this list agreeing with the
+// stand-in, the photo cases, the empty document and the two GIF cases sent as
+// animations among them), as the check read it, by case name.
 // Replayed offline as the check's Telegram (fixtures/live-check-replay.ts),
 // it holds the stand-in to those answers in every run of the suite, where the
 // check itself needs a token: a stand-in that keeps or refuses any case

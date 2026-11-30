@@ -11,13 +11,14 @@
 //   button lock that gave up waiting.
 //
 // Any other error did not come from the call to Telegram, and is left as it
-// is. Nothing here sends again: a photo Telegram refused with a 400
-// (photoRefused) goes once more as a document through a new call the reply
-// makes, never one made here.
+// is. Nothing here sends again: a file Telegram refused with a 400
+// (photoRefused) goes once more by its next route (fallbackOf in photo.ts)
+// through a new call the reply makes, never one made here.
 
 import { GrammyError, HttpError } from 'grammy'
 import { GaveUp } from './buttons.ts'
 import { neverLeft } from './flood.ts'
+import { PHOTO_MAX_BYTES, type Route } from './photo.ts'
 
 // moved: the new id Telegram gives a group it moved, as when a group becomes
 // a supergroup, from its migrate_to_chat_id on a refusal.
@@ -69,17 +70,46 @@ export function outcomeOf(err: unknown): Outcome | undefined {
   return undefined
 }
 
-// Telegram's words for a photo it refused with a 400, which a document of the
-// same file can still take: every photo refusal Telegram names comes as a 400
-// (its size, its width and height, a format or a rule it never publishes, a
-// group's ban on photos), and the Bot API documents no error text, so the
-// status alone decides. Undefined for any other error: a 429 asks the bot to
-// wait, any other 4xx concerns the chat, which a document would meet too, and
-// a photo of unknown fate may still arrive, so a document would be a second
-// copy.
+// Telegram's description of a send of a file it refused with a 400, whatever
+// the method, else undefined: the one refusal after which a file goes once
+// more by its next route (fallbackOf in photo.ts). Every photo refusal
+// Telegram names comes as a 400 (its size, its width and height, a format or a
+// rule it never publishes, a group's ban on photos), and the Bot API
+// documents no error text, so the status alone decides. Undefined for any other error: a 429 asks the bot to wait, any
+// other 4xx concerns the chat, which the next route would meet too, and a send
+// of unknown fate may still arrive, so a second send would be a second copy.
 export function photoRefused(err: unknown): string | undefined {
   return err instanceof GrammyError && err.error_code === 400 ? err.description : undefined
 }
+
+// A send of a file that Telegram refused with a 400, and the route it went
+// by, which the file's next send left.
+export type Refusal = { route: Route; description: string }
+
+// A route as the words of a reply name it: a photo, an animation or a
+// document, both document routes alike.
+export const asKind = (route: Route): string => route === 'photo' ? 'a photo' : route === 'animation' ? 'an animation' : 'a document'
+
+// Each refusal of a file's sends, in order, led by the route it refused:
+// `as an animation, Telegram answered 400: <description>`, joined by `; `.
+export const refusalWords = (refusals: Refusal[]): string =>
+  refusals.map(r => `as ${asKind(r.route)}, Telegram answered 400: ${r.description}`).join('; ')
+
+// A file that went in another form than its first route: its message, its
+// name, the route it went by, and why, each refusal before it or, for an image
+// that went as a document from the start, its size over PHOTO_MAX_BYTES.
+export type OtherForm = { id: number; name: string; route: Route; refusals: Refusal[]; size?: number }
+
+// Why a file went in another form: its refusals, else its size.
+const whyOther = (o: OtherForm): string => o.refusals.length > 0
+  ? refusalWords(o.refusals)
+  : `${o.size} bytes, over the ${PHOTO_MAX_BYTES} Telegram takes as a photo`
+
+// The note naming each file that went in another form, as its message id, its
+// name, the kind it went as and why: `; went in another form: 107 demo.gif as
+// a photo (as an animation, Telegram answered 400: ...)`; empty when none did.
+export const otherFormNote = (others: OtherForm[]): string => others.length === 0 ? ''
+  : `; went in another form: ${others.map(o => `${o.id} ${o.name} as ${asKind(o.route)} (${whyOther(o)})`).join(', ')}`
 
 // The verdict alone: not sent (and the wait asked for), or unknown.
 export function outcomeText(o: Outcome, edit = false): string {
@@ -104,9 +134,14 @@ export class SendOutcome extends Error {
 // or to another bot an album): the part, how it ended, the messages already
 // sent and the parts never tried. A reply of one part says only how it ended.
 // kept: the part carried the reply's buttons, whose record is kept, since the
-// message may still arrive with them. note: the reply's own words on the
-// messages already sent, such as the images that went as documents, at the
-// end of the text.
+// message may still arrive with them.
+// refusals: each send of the part's file Telegram refused with a 400 before
+// its last, which went by route; the cause then names each refusal in order,
+// then the last call's own cause, `as an animation, Telegram answered 400:
+// ...; as a photo, <its cause>`, after the verdict, and the outcome keeps
+// every other key it had.
+// others: the files already sent in another form, named at the end of the
+// text.
 export function stopped(p: {
   outcome: Outcome
   part: number
@@ -114,14 +149,19 @@ export function stopped(p: {
   sent: number[]
   what?: string
   kept?: boolean
-  note?: string
+  refusals?: Refusal[]
+  route?: Route
+  others?: OtherForm[]
 }): SendOutcome {
-  const { outcome, part, total, sent } = p
+  const { part, total, sent } = p
+  const outcome = p.refusals?.length && p.route
+    ? { ...p.outcome, cause: `${refusalWords(p.refusals)}; as ${asKind(p.route)}, ${p.outcome.cause}` }
+    : p.outcome
   const head = total > 1 ? `part ${part} of ${total}${p.what ? ` (${p.what})` : ''}: ` : ''
   const so = sent.length ? `${sent.length} message(s) (ids: ${sent.join(', ')})` : 'none'
   const left = part >= total ? 'none' : part + 1 === total ? `${total}` : `${part + 1} to ${total}`
   const never = left === 'none' ? left : `${part + 1 === total ? 'part' : 'parts'} ${left}`
   const tail = total > 1 ? `; sent so far: ${so}; never tried: ${never}` : ''
   const buttons = p.kept ? '; its buttons are kept, so a press on them counts if it arrives' : ''
-  return new SendOutcome(`${head}${outcomeText(outcome)} (${outcome.cause})${tail}${buttons}${p.note ?? ''}`, outcome, { part, total, never: left, kept: p.kept === true })
+  return new SendOutcome(`${head}${outcomeText(outcome)} (${outcome.cause})${tail}${buttons}${otherFormNote(p.others ?? [])}`, outcome, { part, total, never: left, kept: p.kept === true })
 }

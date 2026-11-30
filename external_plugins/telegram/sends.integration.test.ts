@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import fixture from './fixtures/channel-argv.json'
+import { SENDS } from './fixtures/sends.ts'
 import { calls, cleanup, deliver, driveClock, start, state, until, wait, type Call, type Server } from './fixtures/harness.ts'
 import { CLOSED, lock } from './buttons.ts'
 import { PHOTO_MAX_BYTES } from './photo.ts'
@@ -18,7 +19,6 @@ const STRANGER = { id: 3, is_bot: false, first_name: 'Stranger' }
 const PEER = { id: 7080, is_bot: true, first_name: 'Peer', username: 'peer_eighty_bot' }
 const DM = { id: 1, type: 'private' }
 const now = () => Math.floor(Date.now() / 1000)
-const SENDS = ['sendMessage', 'sendPhoto', 'sendDocument', 'sendRichMessage', 'sendMediaGroup']
 const EDITS = ['editMessageText', 'editMessageCaption', 'editMessageReplyMarkup']
 const UNKNOWN = 'delivery unknown: Telegram may still deliver it, even minutes later; do not resend unless the recipient says it did not arrive'
 // On a server that polls the bot, a send or edit whose outcome is unknown
@@ -100,10 +100,12 @@ describe.skipIf(process.platform !== 'linux')('what a refused or unanswered send
       `part 2 of 2: ${STALLED} ${ANSWERED_504}; sent so far: 1 message(s) (ids: 100); never tried: none`],
     ['a photo', 'sendPhoto', {}, { text: 'the chart', files: ['chart.png'] },
       `part 2 of 2: ${STALLED} ${ANSWERED_504}; sent so far: 1 message(s) (ids: 100); never tried: none`],
+    ['an animation', 'sendAnimation', {}, { text: 'the demo', files: ['demo.gif'] },
+      `part 2 of 2: ${STALLED} ${ANSWERED_504}; sent so far: 1 message(s) (ids: 100); never tried: none`],
   ])('%s whose send Telegram answers with a 5xx says delivery unknown, and nothing is sent again', async (_name, method, env, args, expected) => {
     const dir = state()
     mkdirSync(join(dir, 'inbox'))
-    for (const f of ['notes.txt', 'chart.png']) writeFileSync(join(dir, 'inbox', f), f)
+    for (const f of ['notes.txt', 'chart.png', 'demo.gif']) writeFileSync(join(dir, 'inbox', f), f)
     const srv = await server(dir, { env, rules: [{ method, error: GATEWAY }] })
     const files = (args as { files?: string[] }).files?.map(f => join(dir, 'inbox', f))
     expect(sinceless(ok(await tool(srv, 'reply', { chat_id: '1', ...args, ...(files ? { files } : {}) })))).toBe(expected)
@@ -168,6 +170,137 @@ describe.skipIf(process.platform !== 'linux')('what a refused or unanswered send
     await wait(500)
     expect(pressed(srv)).toEqual(['Yes'])
     expect(answerOf(dir, p.id)?.payload.text).toBeUndefined()
+    await srv.close()
+  }, 15000)
+})
+
+describe.skipIf(process.platform !== 'linux')('each file goes by its kind: a photo, an animation or a document', () => {
+  const NO_ANIMATIONS = 'Bad Request: not enough rights to send animations to the chat'
+  const NO_PHOTOS = 'Bad Request: not enough rights to send photos to the chat'
+  const NO_DOCUMENTS = 'Bad Request: not enough rights to send documents to the chat'
+  const refuse = (method: string, description: string, code = 400) => ({ method, error: { error_code: code, description } })
+  const inbox = (dir: string) => {
+    mkdirSync(join(dir, 'inbox'), { recursive: true })
+    for (const f of ['demo.gif', 'chart.png', 'notes.txt']) writeFileSync(join(dir, 'inbox', f), f)
+    return (f: string) => join(dir, 'inbox', f)
+  }
+  const threadOf = (c: Call) => typeof c.payload.reply_parameters === 'string' ? JSON.parse(c.payload.reply_parameters) : c.payload.reply_parameters
+  const fileOf = (c: Call) => c.payload.photo ?? c.payload.animation ?? c.payload.document
+
+  test('a .gif goes as an animation with the reply target, between a text, a photo and a document, and the buttons ride the last file', async () => {
+    const dir = state()
+    const file = inbox(dir)
+    const srv = await server(dir)
+    const answer = ok(await tool(srv, 'reply', { chat_id: '1', text: 'the files', reply_to: '9', files: [file('demo.gif'), file('chart.png'), file('notes.txt')], buttons: [['Yes', 'No']] }))
+    expect(answer).toBe('sent 4 parts (ids: 100, 101, 102, 103); buttons on message 103; what each holds: 100 text, 101 file, 102 file, 103 file')
+    const sent = sends(dir)
+    expect(sent.map(c => [c.method, fileOf(c), threadOf(c)])).toEqual([
+      ['sendMessage', undefined, { message_id: 9 }],
+      ['sendAnimation', 'file:demo.gif', { message_id: 9 }],
+      ['sendPhoto', 'file:chart.png', { message_id: 9 }],
+      ['sendDocument', 'file:notes.txt', { message_id: 9 }],
+    ])
+    expect(sent.slice(0, 3).map(c => c.payload.reply_markup)).toEqual([undefined, undefined, undefined])
+    expect(markupOf(sent[3]!).inline_keyboard.flat().map((b: any) => b.text)).toEqual(['Yes', 'No'])
+    expect(calls(dir).filter(c => c.method === 'sendPhoto' && c.payload.photo === 'file:demo.gif')).toEqual([])
+    await srv.close()
+  }, 15000)
+
+  test('with the .gif last, the buttons ride the animation, the answer names its message, and the record keeps it as theirs', async () => {
+    const dir = state()
+    const file = inbox(dir)
+    const srv = await server(dir)
+    const answer = ok(await tool(srv, 'reply', { chat_id: '1', text: 'the demo', files: [file('chart.png'), file('demo.gif')], buttons: [['Yes', 'No']] }))
+    expect(answer).toBe('sent 3 parts (ids: 100, 101, 102); buttons on message 102; what each holds: 100 text, 101 file, 102 file')
+    const animation = sends(dir).at(-1)!
+    expect([animation.method, animation.message_id]).toEqual(['sendAnimation', 102])
+    expect(markupOf(animation).inline_keyboard.flat().map((b: any) => b.text)).toEqual(['Yes', 'No'])
+    expect(record(dir).entries).toEqual([expect.objectContaining({ chat: '1', message: 102, rows: [['Yes', 'No']] })])
+    await srv.close()
+  }, 15000)
+
+  test('a .gif Telegram refuses as an animation with a 400 goes once more as a photo, with the reply target and the buttons, and the answer names it with the refusal', async () => {
+    const dir = state()
+    const file = inbox(dir)
+    const srv = await server(dir, { rules: [refuse('sendAnimation', NO_ANIMATIONS)] })
+    const answer = ok(await tool(srv, 'reply', { chat_id: '1', text: 'the demo', reply_to: '9', files: [file('demo.gif')], buttons: [['Yes', 'No']] }))
+    expect(answer).toBe(`sent 2 parts (ids: 100, 101); buttons on message 101; what each holds: 100 text, 101 file; went in another form: 101 demo.gif as a photo (as an animation, Telegram answered 400: ${NO_ANIMATIONS})`)
+    const sent = sends(dir)
+    expect(sent.map(c => [c.method, fileOf(c), threadOf(c), c.refused])).toEqual([
+      ['sendMessage', undefined, { message_id: 9 }, undefined],
+      ['sendAnimation', 'file:demo.gif', { message_id: 9 }, NO_ANIMATIONS],
+      ['sendPhoto', 'file:demo.gif', { message_id: 9 }, undefined],
+    ])
+    expect(markupOf(sent[1]!).inline_keyboard.flat().map((b: any) => b.text)).toEqual(['Yes', 'No'])
+    expect(markupOf(sent[2]!)).toEqual(markupOf(sent[1]!))
+    expect(record(dir).entries).toEqual([expect.objectContaining({ chat: '1', message: 101, rows: [['Yes', 'No']] })])
+    await srv.close()
+  }, 15000)
+
+  test('a .gif Telegram refuses as an animation and then as a photo goes once more as a document, its content type detection off, with the reply target and the buttons, and the answer names both refusals in order', async () => {
+    const dir = state()
+    const file = inbox(dir)
+    const srv = await server(dir, { rules: [refuse('sendAnimation', NO_ANIMATIONS), refuse('sendPhoto', NO_PHOTOS)] })
+    const answer = ok(await tool(srv, 'reply', { chat_id: '1', text: 'the demo', reply_to: '9', files: [file('demo.gif')], buttons: [['Yes', 'No']] }))
+    expect(answer).toBe(`sent 2 parts (ids: 100, 101); buttons on message 101; what each holds: 100 text, 101 file; went in another form: 101 demo.gif as a document (as an animation, Telegram answered 400: ${NO_ANIMATIONS}; as a photo, Telegram answered 400: ${NO_PHOTOS})`)
+    const sent = sends(dir)
+    expect(sent.map(c => [c.method, fileOf(c), threadOf(c), c.refused, c.payload.disable_content_type_detection])).toEqual([
+      ['sendMessage', undefined, { message_id: 9 }, undefined, undefined],
+      ['sendAnimation', 'file:demo.gif', { message_id: 9 }, NO_ANIMATIONS, undefined],
+      ['sendPhoto', 'file:demo.gif', { message_id: 9 }, NO_PHOTOS, undefined],
+      ['sendDocument', 'file:demo.gif', { message_id: 9 }, undefined, 'true'],
+    ])
+    expect(markupOf(sent[3]!).inline_keyboard.flat().map((b: any) => b.text)).toEqual(['Yes', 'No'])
+    expect(record(dir).entries).toEqual([expect.objectContaining({ chat: '1', message: 101, rows: [['Yes', 'No']] })])
+    await srv.close()
+  }, 15000)
+
+  test('a .gif Telegram refuses as an animation, as a photo and as a document stops the reply at its part, naming the three refusals in order, and drops the buttons', async () => {
+    const dir = state()
+    const file = inbox(dir)
+    const srv = await server(dir, { rules: [refuse('sendAnimation', NO_ANIMATIONS), refuse('sendPhoto', NO_PHOTOS), refuse('sendDocument', NO_DOCUMENTS)] })
+    expect(failed(await tool(srv, 'reply', { chat_id: '1', text: 'the demo', files: [file('demo.gif')], buttons: [['Yes', 'No']] }))).toBe(
+      `reply failed: part 2 of 2: not sent (as an animation, Telegram answered 400: ${NO_ANIMATIONS}; as a photo, Telegram answered 400: ${NO_PHOTOS}; as a document, Telegram answered 400: ${NO_DOCUMENTS}); sent so far: 1 message(s) (ids: 100); never tried: none`)
+    expect(sends(dir).map(c => [c.method, fileOf(c), !!c.refused])).toEqual([
+      ['sendMessage', undefined, false], ['sendAnimation', 'file:demo.gif', true], ['sendPhoto', 'file:demo.gif', true], ['sendDocument', 'file:demo.gif', true],
+    ])
+    expect(record(dir).entries).toEqual([])
+    await srv.close()
+  }, 15000)
+
+  test('a .gif over the size Telegram takes as a photo, refused as an animation, goes once more as a document, its content type detection off, with no photo', async () => {
+    const dir = state()
+    const file = inbox(dir)
+    truncateSync(file('demo.gif'), PHOTO_MAX_BYTES + 1)
+    const srv = await server(dir, { rules: [refuse('sendAnimation', NO_ANIMATIONS)] })
+    const answer = ok(await tool(srv, 'reply', { chat_id: '1', text: 'the demo', files: [file('demo.gif')] }, 30_000))
+    expect(sends(dir).map(c => [c.method, fileOf(c), c.payload.disable_content_type_detection])).toEqual([
+      ['sendMessage', undefined, undefined], ['sendAnimation', 'file:demo.gif', undefined], ['sendDocument', 'file:demo.gif', 'true'],
+    ])
+    expect(calls(dir).filter(c => c.method === 'sendPhoto')).toEqual([])
+    expect(answer).toBe(`sent 2 parts (ids: 100, 101); what each holds: 100 text, 101 file; went in another form: 101 demo.gif as a document (as an animation, Telegram answered 400: ${NO_ANIMATIONS})`)
+    await srv.close()
+  }, 40000)
+
+  test('a reply that stops on a later file names the .gif that went as a photo before it, at the end of its stop text', async () => {
+    const dir = state()
+    const file = inbox(dir)
+    const srv = await server(dir, { rules: [refuse('sendAnimation', NO_ANIMATIONS), { method: 'sendDocument', error: GATEWAY }] })
+    expect(sinceless(ok(await tool(srv, 'reply', { chat_id: '1', text: 'the files', files: [file('demo.gif'), file('notes.txt')] })))).toBe(
+      `part 3 of 3: ${STALLED} ${ANSWERED_504}; sent so far: 2 message(s) (ids: 100, 101); never tried: none; went in another form: 101 demo.gif as a photo (as an animation, Telegram answered 400: ${NO_ANIMATIONS})`)
+    expect(sends(dir).map(c => [c.method, fileOf(c), !!c.refused])).toEqual([
+      ['sendMessage', undefined, false], ['sendAnimation', 'file:demo.gif', true], ['sendPhoto', 'file:demo.gif', false], ['sendDocument', 'file:notes.txt', true],
+    ])
+    await srv.close()
+  }, 15000)
+
+  test('a .gif whose animation Telegram refuses with a 403 makes one call and says not sent', async () => {
+    const dir = state()
+    const file = inbox(dir)
+    const srv = await server(dir, { rules: [refuse('sendAnimation', 'Forbidden: bot was blocked by the user', 403)] })
+    expect(failed(await tool(srv, 'reply', { chat_id: '1', text: 'the demo', files: [file('demo.gif')] }))).toBe(
+      'reply failed: part 2 of 2: not sent (Telegram answered 403: Forbidden: bot was blocked by the user); sent so far: 1 message(s) (ids: 100); never tried: none')
+    expect(sends(dir).map(c => c.method)).toEqual(['sendMessage', 'sendAnimation'])
     await srv.close()
   }, 15000)
 })
@@ -464,7 +597,8 @@ describe.skipIf(process.platform !== 'linux')('an image Telegram will not take a
     const files = tools.find((t: any) => t.name === 'reply').inputSchema.properties.files.description
     expect(files).toBe(
       'Absolute file paths to attach, after the text, or alone when the reply leaves out both text and text_files, the buttons then on the last file. ' +
-      'Images (.jpg, .jpeg, .png, .gif, .webp) send as photos (inline preview); one over 10 MB, or one Telegram refuses as a photo, such as one whose width and height pass 10000 in total or whose width and height ratio passes 20, goes as a document in its place, and the answer names it. ' +
+      'Images (.jpg, .jpeg, .png, .webp) send as photos (inline preview); one over 10 MB, or one Telegram refuses as a photo, such as one whose width and height pass 10000 in total or whose width and height ratio passes 20, goes as a document in its place, and the answer names it. ' +
+      'A .gif sends as an animation, which plays in the chat; one Telegram does not take as moving, such as a GIF of one picture, arrives as a GIF file instead, and one Telegram refuses as an animation, such as in a group that keeps out GIFs, goes once more as the images above do, and the answer names it. ' +
       'Other types go as documents. To a bot, every file goes as a document, before the text. Max 50MB each. ' +
       `A file in the channel's state directory, ${dir}, outside its inbox is refused, a link into it included.`,
     )
@@ -485,7 +619,7 @@ describe.skipIf(process.platform !== 'linux')('an image Telegram will not take a
     expect(sent[2]!.payload.disable_content_type_detection).toBe('true')
     expect(sent[2]!.payload.reply_markup).toBeUndefined()
     expect(labels(sent[3]!)).toEqual(['Yes', 'No'])
-    expect(answer).toBe(`sent 3 parts (ids: 100, 101, 102); buttons on message 102; what each holds: 100 text, 101 file, 102 file; went as a document, not a photo: 101 thin.png ${AS_PHOTO}`)
+    expect(answer).toBe(`sent 3 parts (ids: 100, 101, 102); buttons on message 102; what each holds: 100 text, 101 file, 102 file; went in another form: 101 thin.png as a document ${AS_PHOTO}`)
     await srv.close()
   }, 15000)
 
@@ -506,7 +640,7 @@ describe.skipIf(process.platform !== 'linux')('an image Telegram will not take a
     expect([doc.payload.reply_parameters, doc.payload.reply_markup]).toEqual([refused.payload.reply_parameters, refused.payload.reply_markup])
     expect(doc.payload.disable_content_type_detection).toBe('true')
     expect(record(dir).entries).toEqual([expect.objectContaining({ chat: '1', message: 102, rows: [['Yes', 'No']] })])
-    expect(answer).toBe(`sent 3 parts (ids: 100, 101, 102); buttons on message 102; what each holds: 100 text, 101 file, 102 file; went as a document, not a photo: 102 thin.png ${AS_PHOTO}`)
+    expect(answer).toBe(`sent 3 parts (ids: 100, 101, 102); buttons on message 102; what each holds: 100 text, 101 file, 102 file; went in another form: 102 thin.png as a document ${AS_PHOTO}`)
     await srv.close()
   }, 15000)
 
@@ -515,7 +649,7 @@ describe.skipIf(process.platform !== 'linux')('an image Telegram will not take a
     const srv = await server(dir, { rules: [REFUSE_THIN] })
     const [words, ...files] = inbox(dir, 'words.md', 'thin.png', 'square.png')
     const answer = ok(await tool(srv, 'reply', { chat_id: '1', text_files: [words], files }))
-    const head = `sent 3 parts (ids: 100, 101, 102); what each holds: 100 text, 101 file, 102 file; went as a document, not a photo: 101 thin.png ${AS_PHOTO}`
+    const head = `sent 3 parts (ids: 100, 101, 102); what each holds: 100 text, 101 file, 102 file; went in another form: 101 thin.png as a document ${AS_PHOTO}`
     expect(answer.slice(0, head.length)).toBe(head)
     expect(answer.slice(head.length)).toMatch(SAVED)
     await srv.close()
@@ -528,7 +662,7 @@ describe.skipIf(process.platform !== 'linux')('an image Telegram will not take a
     const srv = await server(dir, { rules: [{ method: 'sendPhoto', error: PHOTOS }, { method: 'sendDocument', has: 'second.png', error: DOCUMENTS }] })
     const [first, second] = inbox(dir, 'first.png', 'second.png')
     expect(ok(await tool(srv, 'reply', { chat_id: '1', text: 'a picture', files: [first] }))).toBe(
-      'sent 2 parts (ids: 100, 101); what each holds: 100 text, 101 file; went as a document, not a photo: 101 first.png (as a photo, Telegram answered 400: Bad Request: not enough rights to send photos to the chat)')
+      'sent 2 parts (ids: 100, 101); what each holds: 100 text, 101 file; went in another form: 101 first.png as a document (as a photo, Telegram answered 400: Bad Request: not enough rights to send photos to the chat)')
     expect(sends(dir).map(shape)).toEqual([
       ['sendMessage', null, null],
       ['sendPhoto', 'file:first.png', PHOTOS.description],
@@ -591,7 +725,7 @@ describe.skipIf(process.platform !== 'linux')('an image Telegram will not take a
     const dir = state()
     const srv = await server(dir, { rules: [REFUSE_THIN, { method: 'sendPhoto', has: 'square.png', error: BLOCKED }] })
     const [words, ...files] = inbox(dir, 'words.md', 'thin.png', 'square.png')
-    const stop = `reply failed: part 3 of 3: not sent (Telegram answered 403: Forbidden: bot was blocked by the user); sent so far: 2 message(s) (ids: 100, 101); never tried: none; went as a document, not a photo: 101 thin.png ${AS_PHOTO}`
+    const stop = `reply failed: part 3 of 3: not sent (Telegram answered 403: Forbidden: bot was blocked by the user); sent so far: 2 message(s) (ids: 100, 101); never tried: none; went in another form: 101 thin.png as a document ${AS_PHOTO}`
     expect(failed(await tool(srv, 'reply', { chat_id: '1', text: 'two screenshots', files }))).toBe(stop)
     const copied = failed(await tool(srv, 'reply', { chat_id: '1', text_files: [words], files }))
     const head = stop.replace('(ids: 100, 101)', '(ids: 102, 103)').replace('101 thin.png', '103 thin.png')
@@ -615,7 +749,7 @@ describe.skipIf(process.platform !== 'linux')('an image Telegram will not take a
       ['sendDocument', 'file:notes.txt', null],
     ])
     expect(sent.map(c => c.payload.disable_content_type_detection)).toEqual([undefined, undefined, 'true', undefined])
-    expect(answer).toBe(`sent 4 parts (ids: 100, 101, 102, 103); what each holds: 100 text, 101 file, 102 file, 103 file; went as a document, not a photo: 102 over.png (${PHOTO_MAX_BYTES + 1} bytes, over the ${PHOTO_MAX_BYTES} Telegram takes as a photo)`)
+    expect(answer).toBe(`sent 4 parts (ids: 100, 101, 102, 103); what each holds: 100 text, 101 file, 102 file, 103 file; went in another form: 102 over.png as a document (${PHOTO_MAX_BYTES + 1} bytes, over the ${PHOTO_MAX_BYTES} Telegram takes as a photo)`)
     await srv.close()
   }, 40000)
 
@@ -637,7 +771,39 @@ describe.skipIf(process.platform !== 'linux')('an image Telegram will not take a
     expect(JSON.parse(doc.payload.reply_parameters)).toEqual({ message_id: 77 })
     expect(doc.payload.disable_content_type_detection).toBe('true')
     expect(record(dir).entries).toEqual([expect.objectContaining({ chat: '1', message: doc.message_id, rows: [['Yes', 'No']] })])
-    expect(answer).toBe(`sent 2 parts (ids: 100, 101); buttons on message ${doc.message_id}; what each holds: 100 text, 101 file; went as a document, not a photo: 101 big.png (${PHOTO_MAX_BYTES + 1} bytes, over the ${PHOTO_MAX_BYTES} Telegram takes as a photo)`)
+    expect(answer).toBe(`sent 2 parts (ids: 100, 101); buttons on message ${doc.message_id}; what each holds: 100 text, 101 file; went in another form: 101 big.png as a document (${PHOTO_MAX_BYTES + 1} bytes, over the ${PHOTO_MAX_BYTES} Telegram takes as a photo)`)
+    await srv.close()
+  }, 40000)
+
+  test('beside an animation and a plain document, only the document in a refused photo\'s place goes with its content type detection off', async () => {
+    const dir = state()
+    const srv = await server(dir, { rules: [REFUSE_THIN] })
+    const answer = ok(await tool(srv, 'reply', { chat_id: '1', text: 'three files', files: inbox(dir, 'thin.png', 'demo.gif', 'notes.txt') }))
+    expect(sends(dir).map(c => [c.method, c.payload.photo ?? c.payload.animation ?? c.payload.document ?? null, c.refused ?? null, c.payload.disable_content_type_detection ?? null])).toEqual([
+      ['sendMessage', null, null, null],
+      ['sendPhoto', 'file:thin.png', 'Bad Request: PHOTO_INVALID_DIMENSIONS', null],
+      ['sendDocument', 'file:thin.png', null, 'true'],
+      ['sendAnimation', 'file:demo.gif', null, null],
+      ['sendDocument', 'file:notes.txt', null, null],
+    ])
+    expect(answer).toBe(`sent 4 parts (ids: 100, 101, 102, 103); what each holds: 100 text, 101 file, 102 file, 103 file; went in another form: 101 thin.png as a document ${AS_PHOTO}`)
+    await srv.close()
+  }, 15000)
+
+  test('beside an animation and a plain document, only an image over the size Telegram takes as a photo goes as a document with its content type detection off', async () => {
+    const dir = state()
+    const srv = await server(dir)
+    const [big, demo, notes] = inbox(dir, 'big.png', 'demo.gif', 'notes.txt')
+    truncateSync(big!, PHOTO_MAX_BYTES + 1)
+    const answer = ok(await tool(srv, 'reply', { chat_id: '1', text: 'three files', files: [big, demo, notes] }, 30_000))
+    expect(sends(dir).map(c => [c.method, c.payload.photo ?? c.payload.animation ?? c.payload.document ?? null, c.payload.disable_content_type_detection ?? null])).toEqual([
+      ['sendMessage', null, null],
+      ['sendDocument', 'file:big.png', 'true'],
+      ['sendAnimation', 'file:demo.gif', null],
+      ['sendDocument', 'file:notes.txt', null],
+    ])
+    expect(calls(dir).filter(c => c.method === 'sendPhoto')).toEqual([])
+    expect(answer).toBe(`sent 4 parts (ids: 100, 101, 102, 103); what each holds: 100 text, 101 file, 102 file, 103 file; went in another form: 101 big.png as a document (${PHOTO_MAX_BYTES + 1} bytes, over the ${PHOTO_MAX_BYTES} Telegram takes as a photo)`)
     await srv.close()
   }, 40000)
 

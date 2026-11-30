@@ -72,6 +72,13 @@ const replayFetch = (async (input: string | URL | Request, init?: RequestInit) =
     return answer({ ok: true, result: seen.captions.map(caption => message({ document, media_group_id: 'replayed', ...(caption === null ? {} : { caption }) })) })
   }
   if ('caption' in seen) return answer({ ok: true, result: message({ document, ...(seen.caption === null ? {} : { caption: seen.caption }) }) })
+  // An animation's answer holds its document too, as Telegram's does; a GIF
+  // Telegram kept as a document comes back as a document of its type alone.
+  const gif = { file_id: 'replayed', file_unique_id: 'replayed', file_name: 'live-check.gif' }
+  if ('animation' in seen) {
+    return answer({ ok: true, result: message(seen.animation ? { animation: { ...gif, width: 64, height: 64, duration: 0 }, document: gif } : {}) })
+  }
+  if ('document' in seen) return answer({ ok: true, result: message({ document: { ...gif, ...(seen.document === null ? {} : { mime_type: seen.document }) } }) })
   return answer({ ok: true, result: message({ text: 'edited' }) })
 }) as unknown as typeof fetch
 

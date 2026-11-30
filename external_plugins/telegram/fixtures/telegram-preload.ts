@@ -6,6 +6,7 @@ import * as grammy from 'grammy'
 import { pollFetch } from '../deadline.ts'
 import { BOT_CAPTION_MAX, captionLength, telegramClean, telegramTrim } from '../bots.ts'
 import { PHOTO_MAX_BYTES } from '../photo.ts'
+import { SENDS } from './sends.ts'
 import { requestFields } from './uploads.ts'
 
 // The byte count of each file an upload carries, by its field, kept beside
@@ -16,23 +17,31 @@ const uploadSizes = new WeakMap<object, Record<string, number>>()
 // A file upload goes as a multipart stream; its fields are logged as text and
 // each file as its name.
 async function payloadOf(options?: RequestInit): Promise<Record<string, unknown>> {
-  const fields = await fieldsOf(options)
-  const out = attached(fields)
+  const stills = new Set<string>()
+  const fields = await fieldsOf(options, stills)
+  const out = attached(fields, stills)
   const sizes = uploadSizes.get(fields)
   if (sizes) uploadSizes.set(out, sizes)
   return out
 }
+// The fields of each payload whose file is a GIF of one picture, kept beside
+// the payload rather than in it, so the log, and a rule's `has`, still read
+// that file as `file:<name>` alone.
+const stillGifs = new WeakMap<object, Set<string>>()
 // The body is read by uploads.ts, which the live check's replay of Telegram
-// reads it with too.
-async function fieldsOf(options?: RequestInit): Promise<Record<string, unknown>> {
-  const { fields, sizes } = await requestFields(options)
-  uploadSizes.set(fields, sizes)
-  return fields
+// reads it with too. A file part whose bytes are a GIF of one picture is
+// named in `stills`.
+async function fieldsOf(options: RequestInit | undefined, stills: Set<string>): Promise<Record<string, unknown>> {
+  const read = await requestFields(options)
+  uploadSizes.set(read.fields, read.sizes)
+  for (const name of read.stills) stills.add(name)
+  return read.fields
 }
 // grammY sends each file as a part of its own, named in the field that
 // carries it as attach://<part>, an album's media included. The log shows the
-// file in that field, and no part of its own.
-function attached(form: Record<string, unknown>): Record<string, unknown> {
+// file in that field, and no part of its own. A field whose file is a GIF of
+// one picture is kept in stillGifs.
+function attached(form: Record<string, unknown>, stills: Set<string>): Record<string, unknown> {
   const parts = new Set<string>()
   const file = (v: unknown) => {
     if (typeof v !== 'string' || !v.startsWith('attach://')) return v
@@ -41,7 +50,12 @@ function attached(form: Record<string, unknown>): Record<string, unknown> {
     return form[part]
   }
   const out: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(form)) out[key] = file(value)
+  const still = new Set<string>()
+  for (const [key, value] of Object.entries(form)) {
+    out[key] = file(value)
+    if (typeof value === 'string' && value.startsWith('attach://') && stills.has(value.slice('attach://'.length))) still.add(key)
+  }
+  if (still.size) stillGifs.set(out, still)
   if (typeof form.media === 'string') {
     const media = JSON.parse(form.media) as Record<string, unknown> | Record<string, unknown>[]
     out.media = Array.isArray(media) ? media.map(m => ({ ...m, media: file(m.media) })) : { ...media, media: file(media.media) }
@@ -340,8 +354,6 @@ async function holdPoll(payload: Record<string, unknown>, signal: AbortSignal | 
   }
 }
 
-const SENDS = ['sendMessage', 'sendPhoto', 'sendDocument', 'sendRichMessage', 'sendMediaGroup']
-
 // Telegram keeps a text message as the plugin's own rule keeps a caption,
 // telegramTrim in bots.ts, and refuses a text message, or a text edit, that
 // the rule leaves with nothing: an empty text with "message text is empty",
@@ -389,7 +401,8 @@ const textRefused = (method: string, payload: Record<string, unknown>) => {
 // 'x' and 1025 U+1F600, and an edit 1025 U+1F600; the live check
 // (live-check.ts, 2026-11-26) read the same refusal for a send of 1025
 // no-break spaces, blank and over 1024, and for an album's first caption of
-// 1025 'x', and read the words of the edit's.
+// 1025 'x', and read the words of the edit's. An animation's caption is
+// counted by the same rule as a document's or a photo's.
 const captionKept = telegramTrim
 
 // An upload Telegram refuses for its bytes, whatever the call's other fields:
@@ -412,7 +425,7 @@ const LONG_CAPTION = { error_code: 400, description: 'Bad Request: message capti
 const LONG_EDIT_CAPTION = { error_code: 400, description: 'Bad Request: MEDIA_CAPTION_TOO_LONG' }
 const longCaption = (method: string, payload: Record<string, unknown>) => {
   const captions = method === 'sendMediaGroup' ? (payload.media as Record<string, unknown>[]).map(m => m.caption)
-    : method === 'sendDocument' || method === 'sendPhoto' || method === 'editMessageCaption' ? [payload.caption]
+    : method === 'sendDocument' || method === 'sendPhoto' || method === 'sendAnimation' || method === 'editMessageCaption' ? [payload.caption]
     : []
   if (!captions.some(c => typeof c === 'string' && captionLength(telegramClean(c)) > BOT_CAPTION_MAX)) return undefined
   return method === 'editMessageCaption' ? LONG_EDIT_CAPTION : LONG_CAPTION
@@ -456,20 +469,41 @@ function entityOf(piece: string): string | Record<string, string> {
 
 // A sent message's own fields as Telegram answers a send: its text, or its
 // file and the caption Telegram kept, none when it is empty as a caption. A
-// rich message's answer carries its rich_message (richAnswer).
+// rich message's answer carries its rich_message (richAnswer). An animation's
+// answer holds both animation and document, as Telegram's does ("when this
+// field is set, the document field will also be set", Message in the Bot API),
+// unless it is a GIF of one picture, which Telegram keeps as a GIF document
+// (keptAsGif).
 function contentOf(method: string, sent: Record<string, unknown>, uncaptioned: boolean, rule?: Rule): Record<string, unknown> {
   if (method === 'sendMessage') return { text: textKept(String(sent.text)) }
   if (method === 'sendRichMessage') return richAnswer(sent, rule)
-  const type = method === 'sendMediaGroup' ? sent.type : method === 'sendPhoto' ? 'photo' : 'document'
+  const type = method === 'sendMediaGroup' ? sent.type : method === 'sendPhoto' ? 'photo' : method === 'sendAnimation' ? 'animation' : 'document'
   const name = String(method === 'sendMediaGroup' ? sent.media : sent[String(type)]).replace(/^file:/, '')
   const kept = typeof sent.caption === 'string' && !uncaptioned ? captionKept(sent.caption) : ''
+  const document = { file_id: `file-of-${name}`, file_unique_id: `u-${name}`, file_name: name }
   return {
     ...(type === 'photo'
       ? { photo: [{ file_id: `file-of-${name}`, file_unique_id: `u-${name}`, width: 1, height: 1 }] }
-      : { document: { file_id: `file-of-${name}`, file_unique_id: `u-${name}`, file_name: name } }),
+      : type === 'animation' && keptAsGif(method, sent)
+        ? { document: { ...document, mime_type: 'image/gif' } }
+      : type === 'animation'
+        ? { animation: { ...document, width: 1, height: 1, duration: 1 }, document }
+        : { document }),
     ...(kept ? { caption: kept } : {}),
   }
 }
+// Telegram keeps some GIFs sent by sendAnimation as a GIF document, its type
+// image/gif, with no animation: a run of the live check (live-check.ts,
+// 2026-11-29) and sends beside it read that answer, and the same in the
+// update the receiving bot got, for a 64 by 64 GIF of one picture, for one of
+// two one-colour frames of a tenth of a second each, and for one whose frames
+// were all one picture, while GIFs of twenty frames over 2 s that move came
+// back as animations. What decides it on Telegram's side was not read, so the
+// rule here is held on the check's two cases alone: a GIF of one picture is
+// kept as a GIF document, and every other upload sent by sendAnimation, the
+// tests' own few bytes named demo.gif included, as an animation.
+const keptAsGif = (method: string, payload: Record<string, unknown>) =>
+  method === 'sendAnimation' && stillGifs.get(payload)?.has('animation') === true
 // What each message the process sent holds, by chat and id: its kind and its
 // fields. Telegram refuses a text edit of a file and a caption edit of a
 // text, and answers a caption edit of a file with the message and its new
@@ -495,7 +529,9 @@ const ME = { id: 123, is_bot: true, first_name: 'Test', username: 'test_bot' }
 // fake takes to that username is written to dir, at the moment it is logged,
 // as one update per message, from ME in ME's private chat. A text or caption
 // arrives as Telegram keeps it (textKept and captionKept), a file as a
-// document or a photo named file-of-<its name>, an album's messages under one
+// document, a photo, or an animation with its document, a GIF of one picture
+// sent as an animation as a GIF document alone (keptAsGif), named
+// file-of-<its name>, an album's messages under one
 // media_group_id, and a reply target as reply_to_message. The bridge numbers
 // the messages from 1.
 // TELEGRAM_TEST_BRIDGE = { dir } without a username delivers those updates in
@@ -513,10 +549,15 @@ function bridgeSend(method: string, payload: Record<string, unknown>): void {
   const file = (type: unknown, media: unknown, caption: unknown, n: number) => {
     const name = String(media).replace(/^file:/, '')
     const kept = typeof caption === 'string' ? captionKept(caption) : ''
+    const document = { file_id: `file-of-${name}`, file_unique_id: `u${n}`, file_name: name }
     return {
       ...(type === 'photo'
         ? { photo: [{ file_id: `file-of-${name}`, file_unique_id: `u${n}`, width: 1, height: 1 }] }
-        : { document: { file_id: `file-of-${name}`, file_unique_id: `u${n}`, file_name: name } }),
+        : type === 'gif'
+          ? { document: { ...document, mime_type: 'image/gif' } }
+        : type === 'animation'
+          ? { animation: { ...document, width: 1, height: 1, duration: 1 }, document }
+          : { document }),
       ...(kept ? { caption: kept } : {}),
     }
   }
@@ -525,6 +566,7 @@ function bridgeSend(method: string, payload: Record<string, unknown>): void {
     method === 'sendMessage' ? [() => ({ text: textKept(String(payload.text)) })]
     : method === 'sendDocument' ? [n => file('document', payload.document, payload.caption, n)]
     : method === 'sendPhoto' ? [n => file('photo', payload.photo, payload.caption, n)]
+    : method === 'sendAnimation' ? [n => file(keptAsGif(method, payload) ? 'gif' : 'animation', payload.animation, payload.caption, n)]
     : method === 'sendMediaGroup' ? (payload.media as Record<string, unknown>[]).map(m => (n: number) => ({ ...file(m.type, m.media, m.caption, n), media_group_id: group }))
     : []
   mkdirSync(bridge.dir, { recursive: true })
