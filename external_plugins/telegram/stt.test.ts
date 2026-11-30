@@ -699,6 +699,44 @@ describe('the file work, its retries and its two marks', () => {
     expect(removed).toEqual(added)
   })
 
+  test('S18 a give-up past the mark thrown outside a step\'s timing names its tries: an empty transcript after nine 500s, one after a download that trickled past the mark, and download_attachment\'s lookup with no file_path', async () => {
+    jest.useFakeTimers()
+    // Nine 500s, pauses of 2 s doubling to 60 s, carry the transcription past
+    // the mark; the tenth try answers with no text.
+    let answers = 0
+    const nineThenEmpty = fakeFetch(url => (isDownload(url) ? new Response(new Uint8Array([1])) : ++answers <= 9 ? new Response('busy', { status: 500 }) : new Response('  \n')))
+    const busy = await first(transcribeTelegramFile({ api: lookups([]).api, token: 'T', inboxDir: inbox(), fileId: 'f', mime: 'audio/ogg', cfg, fetchImpl: nineThenEmpty.impl, log: () => {} }))
+    expect(busy.late).toBeDefined()
+    expect(await settle(busy.late!, FILE_WINDOW_MS)).toBe(true)
+    const gone = await busy.late!
+    expect(gone.reason).toBe('empty transcript')
+    expect(gone.tries).toEqual({ getFile: 1, download: 1, transcribe: 10 })
+    expect(gaveUp(gone)).toBe('empty transcript; the server gave up after 10 tries')
+    // A download receiving a chunk every 100 s for 500 s, then a transcription
+    // answering with no text: each step tried once.
+    const trickle = (async (input: string | URL | Request) => {
+      if (!isDownload(String(input))) return new Response('  \n')
+      let n = 0
+      let cancelled = false
+      return new Response(new ReadableStream<Uint8Array>({
+        pull: c => new Promise<void>(resolve => setTimeout(() => { if (cancelled) return resolve(); if (n++ < 5) c.enqueue(new Uint8Array([n])); else c.close(); resolve() }, 100_000)),
+        cancel: () => { cancelled = true },
+      }))
+    }) as typeof fetch
+    const slow = await first(transcribeTelegramFile({ api: lookups([]).api, token: 'T', inboxDir: inbox(), fileId: 'f', mime: 'audio/ogg', cfg, fetchImpl: trickle, log: () => {} }))
+    expect(slow.late).toBeDefined()
+    expect(await settle(slow.late!, FILE_WINDOW_MS)).toBe(true)
+    const once = await slow.late!
+    expect(once.reason).toBe('empty transcript')
+    expect(once.tries).toBeUndefined()
+    expect(gaveUp(once)).toBe('empty transcript; the server gave up after 1 try')
+    // download_attachment's lookup answering with no file_path.
+    const call = downloads({ getFile: async () => ({}) }, host().impl).get('n')
+    void call.catch(() => {})
+    expect(await settle(call, 1000)).toBe(true)
+    await expect(call).rejects.toThrow('getFile gave no file_path; the server gave up after 1 try')
+  })
+
   test('a transcription the API refuses for good comes back as the reason, so the message goes through untranscribed', async () => {
     jest.useFakeTimers()
     const f = fakeFetch(url => (isDownload(url) ? new Response(new Uint8Array([1])) : new Response('no', { status: 400 })))

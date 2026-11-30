@@ -198,6 +198,14 @@ export function failedStep(tries: Tries | undefined, saved: boolean): keyof Step
   return named ?? (saved ? 'transcribe' : 'download')
 }
 
+// The step a work's failure came in: the one its step's timing marked, or, for
+// a failure thrown outside that timing, such as an empty transcript or a lookup
+// with no file_path, the last step that started; none when no step started.
+function failedOf(job: { failed?: Step; tries: Tries }): { failed?: Step } {
+  const step = job.failed ?? (Object.keys(job.tries).length > 0 ? failedStep(job.tries, false) : undefined)
+  return step ? { failed: step } : {}
+}
+
 // What a work that gave up says: its last cause, the tries of the step it
 // failed in, and that the server gave up.
 export function gaveUp(work: FileWork): string {
@@ -420,7 +428,7 @@ function withinWindow(opts: WorkOpts, run: (job: Job) => Promise<Omit<FileWork, 
     }
   })
   late = Promise.race([
-    run(job).catch(err => ({ reason: textOf(err), ...(job.failed ? { failed: job.failed } : {}) })),
+    run(job).catch(err => ({ reason: textOf(err), ...failedOf(job) })),
     end,
   ]).then(out => {
     const steps = 'steps' in out && out.steps ? out.steps : { ...job.steps }
@@ -595,7 +603,7 @@ export function createDownloads(opts: {
     }, err => {
       if (fetching.get(fileId) === entry) fetching.delete(fileId)
       if (err instanceof WorkEnded || controller.signal.aborted) throw new Error('the server is shutting down; nothing was downloaded')
-      throw new Error(gaveUp({ reason: textOf(err), steps: job.steps, tries: job.tries, ...(job.failed ? { failed: job.failed } : {}) }))
+      throw new Error(gaveUp({ reason: textOf(err), steps: job.steps, tries: job.tries, ...failedOf(job) }))
     }).finally(() => opts.signal?.removeEventListener('abort', stop))
     entry.promise.catch(() => {})
     return entry
