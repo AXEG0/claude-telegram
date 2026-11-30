@@ -71,7 +71,6 @@ describe.skipIf(process.platform !== 'linux')('a file slow to come, past the mar
       { method: 'getFile', has: '"file_id":"pi"', holdMs: 280_000 },
     ]
     const s = await failing({
-      TELEGRAM_TEST_LONG_POLL: '1',
       TELEGRAM_STT_OPENAI_KEY: 'test-key',
       TELEGRAM_TEST_FILES: JSON.stringify(FILES),
       TELEGRAM_TEST_RULES: JSON.stringify(rules),
