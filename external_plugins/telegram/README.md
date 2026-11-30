@@ -792,7 +792,8 @@ notice, such as one the replay at start hands in again, changes nothing. Each
 write takes `topics.lock` and goes through a temporary file named by the
 server's pid, so two servers during a reload never undo each other's change. A
 write that fails leaves a line in the [server log](#server-log) and holds back
-no message. The record cannot know a topic nothing has come from since it
+no message, and a file that holds no record is moved aside, with a line there,
+and the record starts empty. The record cannot know a topic nothing has come from since it
 began, a rename made before it began, or a deleted topic, since Telegram sends
 no notice of a deletion. `list_topics` reads it, in any server on the state
 directory.

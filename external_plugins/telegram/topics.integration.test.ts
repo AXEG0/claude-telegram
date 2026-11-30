@@ -169,6 +169,11 @@ describe.skipIf(process.platform !== 'linux')('a chat with topics', () => {
     await until(() => channel.inbound().some(n => n.meta.unsupported === 'forum_topic_reopened'), 6000)
     expect(channel.inbound().at(-1)!.meta.message_thread_id).toBe('7')
     await until(() => topicsOf(dir)['-200']?.['7']?.closed === false, 6000)
+    // A rename of the icon alone carries no name, and changes none.
+    deliver(dir, [up(service(g, 7, { forum_topic_edited: { icon_custom_emoji_id: 'icon' } }, t - 3))])
+    await until(() => channel.inbound().filter(n => n.meta.unsupported === 'forum_topic_edited').length === 2, 6000)
+    await wait(1000)
+    expect(topicsOf(dir)['-200']!['7']).toMatchObject({ name: 'Health checks', source: 'edited' })
 
     // A group that needs a mention: the record learns, nothing reaches Claude
     // and no line is written. A group on no list: nothing at all.
