@@ -232,7 +232,7 @@ can answer no prompt. The typing indicator still goes to the bot's chat.
 | --- | --- |
 | `reply` | Sends to a chat, and to [another bot](#other-bots) by its `@username`, as plain text. Takes a numeric `chat_id` and `text`, or in its place `text_files`, absolute paths of UTF-8 text files whose text, joined with a blank line between files, is the message, at most one of the two, up to 256 KiB in all, each refusal naming the path and the reason, and the answer naming a saved copy of the words sent (see [Messages from files](#messages-from-files)), with `reply_to` (a message ID) for native threading and `files` (a list of absolute paths, an empty list, an empty string or `null` being none, any other shape refused with nothing sent) for attachments. A reply that passes `files` may leave out both `text` and `text_files`; its files then go alone, with no text message. Images (`.jpg`/`.jpeg`/`.png`/`.webp`) go as photos with an inline preview, a `.gif`, whatever its size, as an animation, which plays in the chat where a photo of it would show its first frame, though one Telegram does not take as moving, such as a GIF of one picture, arrives as a GIF file, other files as documents, up to 50MB each, after the text, if any. A `.gif` Telegram refuses as an animation with a 400, such as in a group whose settings keep out GIFs, goes once more in its place as the other images go, with the same reply target and buttons, and the answer names it. An image over 10 MB (10,485,760 bytes, the size the [live check](#live-check) read Telegram taking as a photo while it refused the next byte) goes as a document, Telegram's content type detection off so it arrives as a file, and so does an image Telegram refuses as a photo with a 400, such as one more than 20 times as wide as high or one a group's settings keep from photos: the same file goes once more as a document in the photo's place, with the same reply target and buttons, so the reply goes on past it. A photo Telegram answers any other way is never sent again as a document. An empty file, which Telegram refuses however it is sent, is refused before anything is sent, as a file over 50MB is. To [another bot](#other-bots), the text goes as Telegram keeps it, whatever `textChunkLimit` and `chunkMode` say, and any files go first, every one as a document, a `.gif` included, with the text as the first file's caption or after the files. `format` picks `text` or `markdownv2`, and with rich messages on also `rich`, which is then the default. Any other `format`, such as `markdown` or `null`, is refused with an error naming it and the formats, and nothing is sent. Long text goes out in several messages, none of them blank unless the whole text is blank, which goes, in any format, as one plain message Telegram refuses, or as none when the reply carries files, as a reply with files and no text at all does. Each is cut between whole characters, so an emoji or a flag stays in one message unless the split limit is shorter than it; a reply to another bot can cut one between its parts, which the receiving plugin glues back whole. `buttons` puts [answer buttons](#button-presses) under the last message sent, a text part or a file: 1 to 4 rows of 1 to 4 labels, each 1 to 40 characters and distinct across the keyboard, with single spaces between words and none of `"` `<` `>` `[` `]` `;`, a broken character (a lone surrogate), control characters, or the invisible and combining characters Telegram would change. Buttons are refused in another bot's chat, in a server that does not poll the bot, and in one whose poll ended in a conflict (409) with no poll completed since. Returns the sent message IDs, and with buttons also the message that carries them. In a chat with topics, `message_thread_id`, a string of a positive whole number from the inbound tag or from `list_topics`, sends every message of the reply in that topic: each text part, each rich part and the plain messages of one Telegram refuses, and each file in whatever form it goes, a further try included, to a person or to another bot; any other value is refused with nothing sent. Without it, the first message goes as before and every later one goes where Telegram put the first, so a reply naming `reply_to` keeps all its parts in the replied message's topic, and one naming neither goes to General. The answer then adds the topic Telegram's answers name, such as `; in topic 7` (see [Topics](#topics)). With files, the answer also says what each message holds: text, a file, or a file with a text caption, as Telegram's answer for each file says, and names each file that went in another form, with its size or Telegram's refusal. A send Telegram refuses, with a 4xx or a 429 and the wait it asks for, or that never leaves, its connection refused or its host's name not found, says not sent; a `.gif` Telegram refuses as an animation with a 400 goes once more as the other images go instead, and a photo Telegram refuses with a 400 goes as a document instead, as above. One Telegram answers with a 5xx, or never answers, says delivery unknown, in a result that is no error, since Telegram may still deliver it, even minutes later, and the plugin never sends it again itself. In a server that polls the bot, the result reads `delivery unknown: Telegram has left this bot's sends unanswered since <time>; do not send it again yet: once Telegram answers a write again, one event names this send and says what to do`, and once Telegram answers again, [that event](#after-telegram-leaves-sends-unanswered) names it, and Claude sends again what still matters, marked as a possible repeat. In a server that does not poll the bot, such as one under `claude -p`, the result says, as before, that Claude sends it again only if the recipient says it did not arrive. A reply of several parts that stops names the parts sent with their IDs, the part it stopped at and the parts never tried; when the part whose outcome is unknown carries the buttons, they are kept, and a press on them counts once the message arrives. |
 | `react` | Adds an emoji reaction to a message by ID, from Telegram's fixed set of reaction emoji (👍 👎 ❤ 🔥 👀 and others). |
-| `download_attachment` | Downloads an attachment by the `attachment_file_id` on its message to the inbox and returns the local path. Telegram serves bot downloads up to 20MB. |
+| `download_attachment` | Downloads an attachment by the `attachment_file_id` on its message to the inbox and returns the local path. Telegram serves bot downloads up to 20MB. It tries again as a file lookup does, answers within 90 s, past which it fails with an error asking for the same call again, joins a call already fetching that file, and returns the kept path while the file is still in the inbox. |
 | `edit_message` | Edits a message the bot sent, for progress updates such as "working…" turning into the result. It takes no topic: an edit lands where its message is. Takes `text` or `text_files`, which reads the new text from files as `reply` does, at most one of the two, each refusal naming the path and the reason, and the answer naming a saved copy of the words sent (see [Messages from files](#messages-from-files)), `buttons`, or both, and the same `format` as `reply`: any other is refused and nothing is edited, an edit of the buttons alone included. With `text`, the edit carries `buttons` in the same call, so a text edit without `buttons` leaves the message without buttons, a shown choice included. With `buttons` alone only the buttons change, under a file too, and an empty list removes them, which works from any server. Text on a file whose caption holds a reply's text, as the first file of a reply to another bot can, edits that caption, 1 to 1024 characters once trimmed as Telegram trims it; text on a file with no text is refused, and nothing is edited. The server knows what each message holds from the reply that sent it: from its own memory of the last thousand it sent, and past that, after a restart or for a message another session sent, from the [call record](#the-call-record) of every server on the state directory, for as long as that record keeps the reply's line; a message neither holds is edited as before. An edit Telegram answers with "message is not modified" counts as done. An edit Telegram refuses says not edited, and one whose outcome is unknown says so in a result that is no error: in a server that polls the bot, `edit outcome unknown: Telegram has left this bot's sends unanswered since <time>; do not send it again yet: once Telegram answers a write again, one event names this send and says what to do`, and [that event](#after-telegram-leaves-sends-unanswered) then names it under Edits, to repeat as it stands; in a server that does not poll the bot, as before, that repeating the same edit is safe. Repeating it is safe either way: an edit that repeats the message's text, or sets no text, with the buttons the message already carries, unpressed, keeps their keyboard, so either copy carries the same buttons. An edit to other text gets a new keyboard, the same labels included, so a press made under the old text gets the closed notice. An edit stays one message, so longer text goes in a new reply, and an edit sends no notification, so a finished task gets a new reply too. |
 | `list_topics` | Read only. Takes the `chat_id` of an allowlisted chat, refused otherwise as `reply` refuses one, and lists the topics the [record of topics](#topics) holds for it: first a line saying that a message sent with no `message_thread_id` goes to General, then, newest first, each topic's `message_thread_id`, its name, marked when only its name at creation is known, when it was last seen and whether it is closed. It reads the record's file, so it works in a server that does not poll the bot too. |
 | `owner_words_due` | Read only, for the plugin's own hooks module: which of the owner's messages a turn that ended took in mid-turn, and the keys alone of every message of his handed in that turn. It changes nothing and tells only what the session already read. See [While Claude works](#while-claude-works). |
@@ -387,7 +387,8 @@ topics](#topics) its names.
 
 ### Text as a file
 
-A text, a caption, a rich message's Markdown, a voice transcript and an edit's
+A text, a caption, a rich message's Markdown, a voice transcript, a late
+transcript included, and an edit's
 new text, alone or joined in a burst, reach Claude inline as before, and the
 tag also names `text_path`: a file in `inbox/texts/` in the state directory
 holding exactly the text inside the tag, as UTF-8. For a burst that is the
@@ -428,15 +429,19 @@ Photos download on arrival to the inbox, `inbox/` in the state directory, and
 goes into the [record of arrivals](#record-of-arrivals) as soon as its download
 ends, so a photo saved before a crash or a restart cut it off is not downloaded
 again by the next server. A photo's download, like a voice message's, runs beside the server's handling of other updates,
-with 300 seconds from the photo's arrival (see
-[Voice messages](#voice-messages)), and the reason a download failed goes into
-the [record of arrivals](#record-of-arrivals). Telegram compresses
+is tried again after a passing failure, and goes on at 300 seconds from the
+photo's arrival whatever its state, its photo following in a late event when
+it comes (see [Voice messages](#voice-messages)), and the reason a download
+failed goes into the [record of arrivals](#record-of-arrivals). Telegram compresses
 photos; to pass the original, send it as a file (long-press → Send as File).
 A document, video, video note or sticker, a voice note or audio file that
 goes untranscribed, and a photo that fails to download, arrives with
 `attachment_file_id` and `attachment_kind`, plus `attachment_name`,
 `attachment_mime` and `attachment_size` when Telegram gives them, and Claude
-fetches it with `download_attachment`.
+fetches it with `download_attachment`. A photo or recording still being tried
+at 300 seconds arrives with `attachment_kind`, `retrying_ids` and
+`retrying_until` and no `attachment_file_id`, and gets it back only in its
+give-up late event.
 
 ### Voice messages
 
@@ -464,11 +469,67 @@ sender's text in another topic of the chat passes it. A button press and a typed
 it, and in a group another member's message passes it too. Two notes from one
 sender download side by side, so the text after them waits for the slower one.
 
-The file work has 300 seconds from the message's arrival. When transcription
-fails or runs out of time, the message arrives as an attachment Claude can
-download, with `transcript_error` naming the step and the cause, such as
-`download HTTP 404` or `getFile gave no answer within 300 s`, and with
-`audio_path` when the recording was saved.
+Each step of the file work, the lookup (`getFile`), the download and the
+transcription, is tried again after a passing failure: an answer of 500 or
+above, a 429, a connection that fails or an answer that is not JSON, or a try
+with no answer for 300 seconds. A download is cut only when it receives nothing
+for 300 seconds, so a large file on a slow link still finishes. The pause
+before the next try starts at 2 seconds and doubles up to 60 seconds, unless
+the answer names its wait (Telegram's `retry_after`, or a `Retry-After` header
+from the file host or OpenAI), which is waited exactly. A failed download is
+tried again with the same link, and a failed transcription from the saved
+recording. Any other answer ends the work at once, as before: a 400, 401, 403,
+404 or 413, a file over 20 MB, no transcribable container, an empty transcript,
+and a 429 from OpenAI that refuses for billing, spend or quota (its
+`error.type` `insufficient_quota`, or one of its billing codes), which no retry
+restores. The rule reads codes and machine fields only, never the wording. A
+transcription whose answer was lost after its upload may be billed again by its
+retry. Each failed try writes a line to the [server log](#server-log) naming
+the message, the step, the try's number, the cause and the next pause, and the
+record of arrivals counts each step's tries.
+
+At 300 seconds from the message's arrival, or from its replay after a restart,
+the message goes on whatever its file work's state, so a sender's later
+messages never wait longer than that. Work done by then reaches Claude as
+before: the transcript or the photo, or, after a lasting failure, the message
+as an attachment Claude can download, with `transcript_error` naming the step
+and the cause, such as `download HTTP 404`, and with `audio_path` when the
+recording was saved. A message whose file is still being tried goes on without
+its transcript or photo and without `attachment_file_id`, so there is nothing
+to fetch by hand: it carries `attachment_kind`, `retrying_ids`, the messages
+still being tried, comma-separated, and `retrying_until`, the end of their hour
+in UTC; a recording also carries `transcript_error` with the latest failed
+try's reason, or the step still running, such as `getFile still running after
+300 s`. In a slow spell a text sent after a slow note waits for it up to those
+300 seconds, where it once followed the note's first failure.
+
+The work runs on for up to an hour from the arrival; once it ends, one more
+event follows for each message listed, under its own `message_id`, marked
+`late="true"`:
+
+```
+<channel source="plugin:telegram:telegram" chat_id="1" message_id="10" user="owner" user_id="1" ts="2026-10-11T12:00:00.000Z" late="true" transcribed_by="gpt-transcribe" audio_path="..." attachment_kind="voice" text_path="...">
+[transcript] deploy to prod
+</channel>
+```
+
+It holds the transcript, with `transcribed_by`, `audio_path` and `text_path`,
+or the photo in `image_path`; or, when the work gave up, after a lasting
+failure or at the hour's end, the plugin's label alone, such as `(voice
+message)`, with `attachment_file_id` back, and for a recording a
+`transcript_error` naming the last cause, the number of tries and that the
+server gave up, so Claude can fetch the file with `download_attachment` or ask
+the sender. A late event carries no caption: the caption, and any edit of it,
+already reached Claude. It carries the message's reply context,
+`forwarded_from` and `via_bot`, goes alone after any burst waiting in the
+chat, never before the message's own first event, and never waits behind the
+sender's newer messages. It passes the same read-only access check as an edit,
+since access can change within the hour: a sender no longer let in gets none.
+A late event sent right as a server starts can be lost as any event replayed
+at a start can be. A restart in the hour loses nothing the [record of
+arrivals](#record-of-arrivals) keeps: the next server sends what the last one
+made, runs the work again until the hour's end, or, once the hour has passed,
+sends the give-up at once.
 
 ### Bursts
 
@@ -483,7 +544,9 @@ and with several photos, every photo is in `image_paths`, comma-separated. Its
 `attachment_*` attributes are its first file's, and with several files, every
 file's `attachment_file_id` is in `attachment_file_ids` and every file's name in
 `attachment_names`, both comma-separated in message order, with an empty name
-where Telegram gives none and `_` for a comma in a name.
+where Telegram gives none and `_` for a comma in a name. It also carries every
+message's `retrying_ids` and the latest `retrying_until`; a photo still being
+tried has no `attachment_*` attributes there, and `retrying_ids` names it.
 
 A batch goes out a moment after its last message, at once when it reaches its
 message limit, and a few seconds after its first message at the latest. A
@@ -538,6 +601,9 @@ the same chat, read-only: it never starts pairing or writes `access.json`, and
 it never answers a permission prompt. It goes alone, after any burst still
 waiting in the chat and after any message of the sender's still being
 prepared, such as a voice note in transcription, so the chat keeps its order.
+That holds up to a message's 300-second mark: past it, an edit of a note still
+being tried goes before the note's late event, which carries `late="true"`
+where the edit carries `edited="true"`.
 Telegram also reports changes that are not someone correcting text, such as a live location moving or a
 formatting change, so an edit without text, a caption or rich content sends
 nothing, and so does one whose text is what Claude last got for that message.
@@ -717,9 +783,11 @@ labelled by Claude Code as not from the user. When that turn ends, the plugin
 sends it again once, through Claude Code's documented way for a plugin to send
 the user's own words, in a `<telegram_owner_message>` tag with the same
 `chat_id`, `message_id` and `ts`, the `message_thread_id` of a message sent in a topic,
-never its `topic_name`, which anyone allowed to name the topic writes, and `edited`, `reaction`, `button` or
-`transcribed_by` where the message had one: his text, caption, voice note's
-transcript, rich message, edit, press and reaction. A voice transcript keeps
+never its `topic_name`, which anyone allowed to name the topic writes, and `edited`, `late`, `reaction`, `button`
+or `transcribed_by` where the message had one: his text, caption, voice note's
+transcript, rich message, edit, press and reaction. His voice note's late
+transcript comes back as his when the server that polled the note sends it,
+never from a server that resumed it after a restart. A voice transcript keeps
 `transcribed_by` and its `[transcript]` marker, so it still reads as heard, not
 typed. A burst comes back as one copy of his words alone, with its
 `message_ids`, never a placeholder, a long paste Telegram split joined back
@@ -1287,7 +1355,11 @@ Everything else still goes to Telegram during a hold: replies, edits and
 reactions, command and pairing replies, the answers to taps, permission prompts
 and the plugin's own notices. Each is one call made on Claude's request or on an
 event, and Telegram's answer to it is the authority: a refused reply says not
-sent, with the wait Telegram asks for. Nothing is sent again or queued. A
+sent, with the wait Telegram asks for. Nothing is sent again or queued. A file
+lookup and the file download are tried again in `stt.ts` after a 5xx, a 429 or
+no answer, outside this watch, which still writes a line for each lookup's 429
+(the download goes to the file host directly, past it); the replies, edits and
+reactions this section describes keep their single try. A
 `.gif` Telegram refuses as an animation with a 400, never a 429, goes once more
 as the other images go: one more call for that one part, never a repeat of the
 animation. A photo Telegram refuses with a 400, never a 429, goes once more as
@@ -1303,7 +1375,8 @@ Every Bot API call the server makes, except its polls, also writes one line to
 [server log](#server-log): replies, edits, reactions, typing, the subagents
 message, the stuck and idle notices, permission prompts and notices, the
 answers to taps, button changes, `getFile` and the start-up calls, whether
-Telegram accepted them, refused them or never answered. Every server on the
+Telegram accepted them, refused them or never answered. A file lookup tried
+again writes one line for each try. Every server on the
 state directory writes its own file, a send-only one in another session
 included, and each line is appended synchronously when the answer comes or the
 call fails, so the record answers what the bot sent before a block:
@@ -1471,7 +1544,14 @@ taken it, a closing line holds each step's time in milliseconds (`queued`,
 and `unsupported` for a message of a kind the server cannot show, whose notice
 names its kind) or the reason. The file survives restarts, so the reason a
 voice note went untranscribed stays readable
-afterwards.
+afterwards. A message handed on at its 300-second mark while its file was
+still being tried (see [Voice messages](#voice-messages)) has `retrying_until`
+on its closing line, the end of its hour: its first event reached Claude and
+its late event is owed. The work's result line is written when the work ends,
+before its late event, and a `late` line closes the entry once the late
+event's notification resolved, or once the access check found its sender no
+longer let in. Each of these lines carries `tries`, each step's count of
+tries, when any step was tried more than once.
 
 When the polling server starts, it hands every message, edit, reaction and
 press with no closing line yet, and which is under 24 hours old, the time
@@ -1480,7 +1560,13 @@ also through its sender's order, so one a crash, a restart or a shutdown cut
 off still reaches the next session, a voice note transcribed: from its result
 line when its transcript had been made, with no second download or
 transcription, and afresh otherwise, a failed try included. An older one gets a
-closing line saying why it was not replayed. A permission answer with no
+closing line saying why it was not replayed. Right after that, it resumes each
+owed entry, whatever its age, by a path of its own that writes no first line
+and sends no first event again: a result line written after the entry's newest
+first line goes out as the late event at once; otherwise the work runs again
+from the lookup until the stored `retrying_until`, and with that time passed
+or speech to text off, the give-up late event goes out at once. Its
+[server log](#server-log) gets one line for each owed entry it takes up. A permission answer with no
 closing line yet gets a closing line saying it was not sent again. Anything
 Telegram sends again that the file already holds from the last 24 hours is
 skipped. At its start, the polling server also reads from both files which
@@ -1493,12 +1579,14 @@ next session starts, whose buttons then stay live
 `arrivals.jsonl.1` (below), the file lists every message, edit, reaction,
 button press and permission answer the server admitted since a given time,
 back to the first line of `arrivals.jsonl.1` that a compaction never carries
-over, today a closing or `replayed` line, or that file's last line when it
+over, a closing line without `retrying_until`, a `late` line or a `replayed`
+line, or that file's last line when it
 holds neither, or to its own first line while it has no copy: each first line holds the update
 and Telegram's time for it, or, for a button press or a tapped permission
 answer, which carry no time of their own, the time the server first got it.
 Once the file passes 1 MiB, it is copied to `arrivals.jsonl.1`, and the file
-keeps only the entries still on their way; the next copy waits until the file
+keeps only the entries still on their way, an owed entry's first line, closing
+line and newest result line after that first line among them; the next copy waits until the file
 has grown by another 1 MiB. The file holds the messages' text and transcripts,
 under the state directory's owner-only permissions; a note's transcript stays
 in it, or in `arrivals.jsonl.1`, as long as the note's first line does, so a
@@ -1513,15 +1601,19 @@ write `at` as UTC text:
 | Line | Fields |
 | --- | --- |
 | `start` | `line`; `update_id` (number); `sent` (number: Telegram's time for the event, or for a button press or a tapped permission answer the time the server first got it); `arrived` (number: when the poll brought it, or a replay's time); `at` (number: when the line was written); `update` (object: the raw update) |
-| `result` | `line`; `update_id`; `at`; `outcome` (text: `transcribed`, `untranscribed`, `photo saved` or `photo missing`); as the work made them, `text` (text: the transcript), `path` (text: the saved recording or photo), `transcribed_by` (text: the model) and `reason` (text: why the work failed) |
-| `done` | `line`; `update_id`; `at`; `chat_id` (text); `message_id` (text: the message, or for a reaction or a press the bot's message); `kind` (text: the event's kind, such as `text`, `photo`, `edit` or `reaction`); `size` (number: a file's, when known); `ms` (object of numbers: `queued`, `getFile`, `download`, `transcribe`, `batched` and `total`, each step that ran); `outcome` (text); `reason` (text, when there is one) |
+| `result` | `line`; `update_id`; `at`; `outcome` (text: `transcribed`, `untranscribed`, `photo saved` or `photo missing`); as the work made them, `text` (text: the transcript), `path` (text: the saved recording or photo), `transcribed_by` (text: the model) and `reason` (text: why the work failed); `tries` (object of numbers: each step's tries, when any step ran more than once) |
+| `done` | `line`; `update_id`; `at`; `chat_id` (text); `message_id` (text: the message, or for a reaction or a press the bot's message); `kind` (text: the event's kind, such as `text`, `photo`, `edit` or `reaction`); `size` (number: a file's, when known); `ms` (object of numbers: `queued`, `getFile`, `download`, `transcribe`, `batched` and `total`, each step that ran); `outcome` (text); `reason` (text, when there is one); `retrying_until` (number: for a message handed on while its file was still being tried, the end of its hour); `tries` (object of numbers, as on `result`) |
+| `late` | the `done` line's fields, with `ms` holding the steps that ran and `total`, and `outcome` `transcribed`, `photo saved`, `untranscribed`, `photo missing` or `not admitted`: closes an owed entry |
 | `done`, closing a line with nothing handed | `line`; `update_id`; `at`; `outcome` (`not replayed` or `not delivered`); `reason` |
 | `replayed` | `line`; `update_id`; `at`: the replay handed the update in and its handler wrote no line of its own |
 
 Every outcome but `not replayed` and `not delivered` means the pipe to Claude
-Code took the event; a `replayed` line, which has no outcome, closes an entry
+Code took the event; on a `late` line, every outcome but `not admitted`, which
+says the follow-up never went out since its sender is no longer let in; a `replayed` line, which has no outcome, closes an entry
 whose event never reached that pipe. A compaction starts the new file with each
-unfinished entry's newest first line and result line, which `arrivals.jsonl.1`
+unfinished entry's newest first line and result line, and each owed entry's
+newest first line, its closing line and its newest result line after that first
+line, which `arrivals.jsonl.1`
 also holds, so a reader of both reads such a line once.
 
 ## Server log
@@ -1612,7 +1704,10 @@ time for it or any of its record's lines falls in the window, or when the
 server got it before the window's end and its closing line came at or after the
 window's start or has not come yet, at the time the server got it. So a message
 sent during an outage and got after it shows in a window over the outage, and
-one still on its way shows in every window after it came. Another bot's chat is
+one still on its way shows in every window after it came, an owed entry, whose
+late event has not come, among them: its row says so, and its `late` line,
+once written, shows with its time and outcome, a `not admitted` one listed
+among what was not handed over and never counted as taken. Another bot's chat is
 read under its number and its `@username` together once the records tie the
 two: by a message from that bot, by the log's `opened chat` line, by an outage
 line naming a reply to that bot, or by one message seen under both names in
@@ -1630,7 +1725,8 @@ typing and the subagents message's edits given per chat as a count, and
 probe, as one count; failed polls, conflicts and the poll loop's other errors,
 such as a refused token, each under its own name; each outage the server noted,
 one whose server stopped before it closed said so, since a restart loses that
-record; the messages the pipe to Claude Code did not take; the longest delay;
+record; the messages the pipe to Claude Code did not take, and those still on
+their way with a late event owed; the longest delay;
 and the bot's message ids; then every line in order. Telegram's times are whole
 seconds, so a delay can read up to a second long. A button press carries no
 time of its own, so it has no delay.
