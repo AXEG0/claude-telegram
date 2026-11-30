@@ -32,7 +32,6 @@ describe.skipIf(process.platform !== 'linux')('the deadline on each poll', () =>
   test('a poll that never answers ends at 45 s, the next starts 3 s later from the same offset, no update is lost or handled twice, and each failed poll writes one log line', async () => {
     const dir = state()
     const channel = start(dir, fixture.argv, {
-      TELEGRAM_TEST_LONG_POLL: '1',
       TELEGRAM_TEST_RULES: JSON.stringify([
         // The second poll would get no answer until 46.5 s, past its deadline,
         // so its abort at 45 s ends it, as a real fetch's would; the round the

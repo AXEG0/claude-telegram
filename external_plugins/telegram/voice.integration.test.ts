@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import fixture from './fixtures/channel-argv.json'
-import { calls, cleanup, CONFLICT, deliver, driveClock, EXIT_MS, start, state, STEP_MS, until, wait, type Server } from './fixtures/harness.ts'
+import { calls, cleanup, CONFLICT, deliver, driveClock, EXIT_MS, LONG_POLL_MS, start, state, STEP_MS, until, wait, type Server } from './fixtures/harness.ts'
 import { TEXT_GAP_MS } from './batch.ts'
 import { buttonData, CLOSED, lock, PRESS_AGAIN } from './buttons.ts'
 import { PERMISSION_NOT_REPLAYED } from './arrivals.ts'
@@ -305,13 +305,15 @@ describe.skipIf(process.platform !== 'linux')('a message\'s file work beside the
 
   test('I10 the poll heartbeat advances while a download is held', async () => {
     const dir = state()
-    const channel = server(dir, [{ method: 'download', holdMs: 5000 }])
+    // Held past a poll's timeout, so an idle poll completes while the
+    // download is still held.
+    const channel = server(dir, [{ method: 'download', holdMs: LONG_POLL_MS + 10_000 }])
     await channel.ready()
     deliver(dir, [voice(1, OWNER, 'v1')])
     await until(() => called(dir, 'download'), 4000)
     const beat = () => JSON.parse(readFileSync(join(dir, 'poll-heartbeat.json'), 'utf8')).at as number
     const first = beat()
-    await wait(3000)
+    await wait(LONG_POLL_MS + 1000)
     expect(beat()).toBeGreaterThan(first + 2000)
     await channel.close()
   }, 20000)
