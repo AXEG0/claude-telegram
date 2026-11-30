@@ -172,21 +172,45 @@ describe.skipIf(process.platform !== 'linux')('a message\'s file work beside the
     await channel.close()
   }, 60000)
 
+  test('I2b a transcription answering 502 once reaches Claude transcribed after one more try, with its tries in the record, nothing owed and nothing from the next server', async () => {
+    const dir = state()
+    const body = '<html>\n<body class="error">Bad gateway; try again</body>\n</html>'
+    const channel = server(dir, [{ method: 'transcribe', error: { error_code: 502, description: 'Bad Gateway' }, body, times: 1 }])
+    await channel.ready()
+    deliver(dir, [voice(1, OWNER, 'v1')])
+    await until(() => doneLine(dir, 1) !== undefined, 10_000)
+    const [note] = channel.inbound()
+    expect(note.content).toBe(heard('v1'))
+    expect(note.meta.retrying_ids).toBeUndefined()
+    expect(note.meta.retrying_until).toBeUndefined()
+    expect(transcribed(dir, 'v1')).toHaveLength(2)
+    expect(doneLine(dir, 1)).toMatchObject({ outcome: 'transcribed', tries: { getFile: 1, download: 1, transcribe: 2 } })
+    expect(doneLine(dir, 1).retrying_until).toBeUndefined()
+    expect(record(dir).some(l => l.line === 'late')).toBe(false)
+    await channel.close()
+    const next = server(dir)
+    await next.ready()
+    await until(() => polledBy(dir, next), 4000)
+    await wait(1000)
+    expect(next.inbound()).toEqual([])
+    await next.close()
+  }, 30000)
+
   test('I2 a note the transcription refuses reaches Claude with the reason, which the record keeps whole across a restart', async () => {
     const dir = state()
     const body = '<html>\n<body class="error">Bad gateway; try again</body>\n</html>'
-    const channel = server(dir, [{ method: 'transcribe', error: { error_code: 502, description: 'Bad Gateway' }, body }])
+    const channel = server(dir, [{ method: 'transcribe', error: { error_code: 400, description: 'Bad Request' }, body }])
     await channel.ready()
     deliver(dir, [voice(1, OWNER, 'v1')])
     await until(() => doneLine(dir, 1) !== undefined, 6000)
     const [note] = channel.inbound()
     expect(note.content).toBe('(voice message)')
-    expect(note.meta.transcript_error).toBe(metaText(`transcription HTTP 502: ${body}`, 300))
-    expect(note.meta.transcript_error).toContain('HTTP 502')
+    expect(note.meta.transcript_error).toBe(metaText(`transcription HTTP 400: ${body}`, 300))
+    expect(note.meta.transcript_error).toContain('HTTP 400')
     expect(note.meta.transcript_error).not.toMatch(/[<>"\n]/)
     expect(note.meta.audio_path).toBeDefined()
     expect(note.meta.attachment_file_id).toBe('v1')
-    const reason = `transcription HTTP 502: ${body}`
+    const reason = `transcription HTTP 400: ${body}`
     expect(doneLine(dir, 1)).toMatchObject({ outcome: 'untranscribed', reason })
     await channel.close()
     const next = server(dir)
@@ -216,7 +240,7 @@ describe.skipIf(process.platform !== 'linux')('a message\'s file work beside the
     await next.close()
   }, 30000)
 
-  test('I4 a note whose download finishes while the server shuts down goes to the next session, not the stopping one', async () => {
+  test('I4 a note whose download is still running when the server shuts down goes to the next session, not the stopping one', async () => {
     const dir = state()
     const env = {
       TELEGRAM_STT_OPENAI_KEY: 'test-key',
@@ -1058,7 +1082,7 @@ describe.skipIf(process.platform !== 'linux')('what a file work made, in the rec
     const dir = state()
     const body = '<html>\n<body class="error">Bad gateway; try again</body>\n</html>'
     const channel = server(dir, [
-      { method: 'transcribe', has: FILES.v2!.text, error: { error_code: 502, description: 'Bad Gateway' }, body },
+      { method: 'transcribe', has: FILES.v2!.text, error: { error_code: 400, description: 'Bad Request' }, body },
       { method: 'download', has: FILES.p2!.path, error: { error_code: 404, description: 'Not Found' } },
     ])
     await channel.ready()
@@ -1084,7 +1108,7 @@ describe.skipIf(process.platform !== 'linux')('what a file work made, in the rec
 
     // The refused note: its outcome, its whole reason and its saved file.
     const refused = channel.inbound().find(n => n.meta.message_id === '103')!
-    const reason = `transcription HTTP 502: ${body}`
+    const reason = `transcription HTTP 400: ${body}`
     expect(results(dir, 3)).toEqual([{ line: 'result', update_id: 3, at: results(dir, 3)[0].at, outcome: 'untranscribed', reason, path: refused.meta.audio_path }])
     expect(doneLine(dir, 3)).toMatchObject({ outcome: 'untranscribed', reason })
 

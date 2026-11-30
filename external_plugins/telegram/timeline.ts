@@ -184,7 +184,9 @@ export function timeline(dir: string, o: Options): string {
 
   // The arrivals: each entry's update read once, the ties its bot senders
   // give, and the ids its new messages hold.
-  type Arrival = { e: ArrivalEntry; u: Update; first?: ArrivalLine; starts: ArrivalLine[]; close?: ArrivalLine; at: number; sent?: number }
+  // close is its newest done or replayed line, late its late line, and owed
+  // says its first event was handed with a late event still owed.
+  type Arrival = { e: ArrivalEntry; u: Update; first?: ArrivalLine; starts: ArrivalLine[]; close?: ArrivalLine; late?: ArrivalLine; owed: boolean; at: number; sent?: number }
   const all: Arrival[] = arrivals.entries.map(e => {
     const starts = e.lines.filter(l => l.line === 'start')
     const first = starts[0]
@@ -192,7 +194,7 @@ export function timeline(dir: string, o: Options): string {
     const close = [...e.lines].reverse().find(l => l.line === 'done' || l.line === 'replayed')
     const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
     const at = num(first?.start?.arrived) ?? num(e.lines[0]!.rec.at) ?? 0
-    return { e, u, first, starts, close, at, sent: num(first?.start?.sent) }
+    return { e, u, first, starts, close, late: e.late, owed: e.owed, at, sent: num(first?.start?.sent) }
   })
   for (const a of all) {
     if (a.u.bot) ties.push({ name: a.u.bot.name, id: a.u.bot.id, how: `by its own message, update ${a.e.update_id}` })
@@ -232,9 +234,11 @@ export function timeline(dir: string, o: Options): string {
   const inChats = (chat: string | undefined) => !given.length || (chat !== undefined && wanted.has(joined(chat)))
 
   // Arrivals in the window: any of their own times in it, or got before its
-  // end and closed at or after its start, or not closed yet.
+  // end and closed at or after its start, or not closed yet. An owed entry is
+  // not closed until its late line.
   const timesOf = (a: Arrival) => [a.sent, ...a.e.lines.map(l => (l.line === 'start' ? l.start?.arrived : l.rec.at))].filter((t): t is number => typeof t === 'number' && Number.isFinite(t))
-  const closeAt = (a: Arrival) => (typeof a.close?.rec.at === 'number' ? a.close.rec.at : undefined)
+  const atOf = (l: ArrivalLine | undefined) => (typeof l?.rec.at === 'number' ? l.rec.at : undefined)
+  const closeAt = (a: Arrival) => (a.owed ? undefined : atOf(a.late) ?? atOf(a.close))
   const arrivalsIn = all.filter(a => {
     if (timesOf(a).some(t => t >= from && t < to)) return true
     if (!a.first) return false
@@ -369,18 +373,29 @@ export function timeline(dir: string, o: Options): string {
   }
   out.push(...(stallOut.length ? stallOut : ['  none']))
   // Arrivals: taken by the pipe to Claude Code, by outcome, and not.
+  // An entry with a late line counts by it: taken under its outcome, but for
+  // not admitted, which handed nothing on. An owed entry is on its way.
   const handed = (a: Arrival) => a.close?.line === 'done' && a.close.rec.outcome !== 'not replayed' && a.close.rec.outcome !== 'not delivered'
+  const lateHanded = (a: Arrival) => a.late !== undefined && a.late.rec.outcome !== 'not admitted'
   const taken = new Map<string, number>()
   const notTaken: string[] = []
+  const onWay: string[] = []
   const what = (a: Arrival) => `update ${a.e.update_id} chat ${a.u.chat !== undefined ? chatText(a.u.chat) : '-'} message ${a.u.message ?? '-'} ${kindName(a)}`
+  const owedUntil = (a: Arrival) => { const u = a.close?.rec.retrying_until; return typeof u === 'number' ? iso(u) : '?' }
   for (const a of shownArrivals) {
+    if (a.owed) { onWay.push(`  ${what(a)}: on its way, a late event owed until ${owedUntil(a)}`); continue }
+    if (a.late) {
+      if (lateHanded(a)) { const k = String(a.late.rec.outcome); taken.set(k, (taken.get(k) ?? 0) + 1) }
+      else notTaken.push(`  ${what(a)}: late ${String(a.late.rec.outcome)}`)
+      continue
+    }
     if (handed(a)) { const k = String(a.close!.rec.outcome); taken.set(k, (taken.get(k) ?? 0) + 1); continue }
     const how = !a.close ? 'no closing line' : a.close.line === 'replayed' ? 'replayed, not handed' : String(a.close.rec.outcome)
     notTaken.push(`  ${what(a)}: ${how}`)
   }
   const tookN = [...taken.values()].reduce((n, v) => n + v, 0)
-  out.push(`arrivals: ${shownArrivals.length}, ${tookN} taken by the pipe to Claude Code${taken.size ? ` (${[...taken].sort().map(([k, n]) => `${k} ${n}`).join(', ')})` : ''}, ${notTaken.length} not`)
-  out.push(...notTaken)
+  out.push(`arrivals: ${shownArrivals.length}, ${tookN} taken by the pipe to Claude Code${taken.size ? ` (${[...taken].sort().map(([k, n]) => `${k} ${n}`).join(', ')})` : ''}${onWay.length ? `, ${onWay.length} on their way` : ''}, ${notTaken.length} not`)
+  out.push(...onWay, ...notTaken)
   const cameIn = shownArrivals.filter(a => a.sent !== undefined && a.sent >= from && a.sent < to).length
   const replays = shownArrivals.filter(a => a.starts.length > 1 || a.close?.line === 'replayed').length
   out.push(`  came in, sent in the window: ${cameIn}; replayed: ${replays}`)
@@ -445,12 +460,17 @@ export function timeline(dir: string, o: Options): string {
     for (const s of a.starts.slice(1)) parts.push(`replayed ${iso(Number(s.start?.arrived))}`)
     for (const r of a.e.lines.filter(l => l.line === 'result')) parts.push(`result ${String(r.rec.outcome)}`)
     const c = a.close
-    const ct = closeAt(a)
-    const closing = !c ? 'no closing line'
+    const ct = atOf(c)
+    const closing = !c ? (a.late ? 'no done line' : 'no closing line')
       : c.line === 'replayed' ? `${ct !== undefined ? iso(ct) : '?'} replayed, not handed`
       : handed(a) ? `handed ${ct !== undefined ? iso(ct) : '?'}, ${String(c.rec.outcome)}${typeof c.rec.reason === 'string' ? `: ${c.rec.reason}` : ''}`
       : `closed ${ct !== undefined ? iso(ct) : '?'}, ${String(c.rec.outcome)}${typeof c.rec.reason === 'string' ? `: ${c.rec.reason}` : ''}`
-    rows.push({ t: a.at, text: `${iso(a.at)} in   ${what(a)}: ${parts.join(', ')}; ${closing}` })
+    // An owed entry, still on its way; a closed one, its late line's time and outcome.
+    const lt = atOf(a.late)
+    const later = a.owed ? `; on its way, a late event owed until ${owedUntil(a)}`
+      : a.late ? `; late ${lt !== undefined ? iso(lt) : '?'}, ${String(a.late.rec.outcome)}${lateHanded(a) ? '' : ', not handed'}`
+      : ''
+    rows.push({ t: a.at, text: `${iso(a.at)} in   ${what(a)}: ${parts.join(', ')}; ${closing}${later}` })
   }
   rows.sort((a, b) => a.t - b.t)
   out.push(...rows.map(r => r.text))

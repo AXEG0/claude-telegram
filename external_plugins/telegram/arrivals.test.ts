@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { ARRIVALS_BOUND, createArrivals, KEPT_MS, PERMISSION_NOT_REPLAYED, TOO_OLD, type ArrivalsIo, type DoneSeed } from './arrivals.ts'
+import { arrivalEntries, ARRIVALS_BOUND, createArrivals, KEPT_MS, parseArrivals, PERMISSION_NOT_REPLAYED, TOO_OLD, type ArrivalsIo, type DoneSeed } from './arrivals.ts'
 
 const T = 1_800_000_000_000
 // Each test's folders go when it ends.
@@ -12,7 +12,7 @@ afterEach(() => { for (const dir of made.splice(0)) rmSync(dir, { recursive: tru
 const file = () => join(scratch(), 'arrivals.jsonl')
 const lines = (path: string) => readFileSync(path, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
 const update = (id: number, pad = 0) => ({ update_id: id, message: { message_id: id, date: T / 1000, text: `m${id}`, pad: 'x'.repeat(pad) } })
-const seed = (id: number): DoneSeed => ({ update_id: id, chat_id: '1', message_id: String(id), kind: 'text', arrived: T, queued: 0, handed: T, outcome: 'delivered' })
+const seed = (id: number): DoneSeed => ({ line: 'done', update_id: id, chat_id: '1', message_id: String(id), kind: 'text', arrived: T, queued: 0, handed: T, outcome: 'delivered' })
 // The update id and kind of each line, in order.
 const kinds = (path: string) => lines(path).map(l => `${l.line}:${l.update_id}`)
 const start = (rec: ReturnType<typeof createArrivals>, id: number, pad = 0) => rec.start(update(id, pad), T, T)
@@ -33,7 +33,7 @@ const handed = (path: string) => createArrivals(path, { now: () => T, log: () =>
 // returns the next free id.
 function fillUnder(rec: ReturnType<typeof createArrivals>, path: string): number {
   let id = 1
-  do { start(rec, id, 30_000); rec.done(seed(id)); id++ } while (readFileSync(path, 'utf8').length < ARRIVALS_BOUND - 40_000)
+  do { start(rec, id, 30_000); rec.write(seed(id)); id++ } while (readFileSync(path, 'utf8').length < ARRIVALS_BOUND - 40_000)
   return id
 }
 
@@ -103,7 +103,7 @@ describe('the record of arrivals', () => {
     const enospc = () => { throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }) }
     const rec = createArrivals(file(), { now: () => T, log: l => reports.push(l), io: { append: enospc, read: enospc } })
     expect(() => start(rec, 1)).not.toThrow()
-    expect(() => rec.done(seed(1))).not.toThrow()
+    expect(() => rec.write(seed(1))).not.toThrow()
     let opened: ReturnType<typeof rec.open> | undefined
     expect(() => { opened = rec.open() }).not.toThrow()
     expect(opened!.replay).toEqual([])
@@ -150,7 +150,7 @@ describe('the record of arrivals', () => {
     for (; !existsSync(`${path}.1`) && id < 200; id++) {
       before = readFileSync(path, 'utf8')
       start(rec, id, 30_000)
-      rec.done(seed(id))
+      rec.write(seed(id))
     }
     expect(existsSync(`${path}.1`)).toBe(true)
     const size = readFileSync(path, 'utf8').length
@@ -171,8 +171,8 @@ describe('the record of arrivals', () => {
     start(rec, 900)
     start(rec, 901, 60_000)
     expect(existsSync(`${path}.1`)).toBe(true)
-    rec.done(seed(901))
-    rec.done(seed(900))
+    rec.write(seed(901))
+    rec.write(seed(900))
     const { replay, skip } = createArrivals(path, { now: () => T, log: () => {} }).open()
     expect(replay).toEqual([])
     expect(skip.has(900)).toBe(true)
@@ -271,7 +271,7 @@ describe('the record of arrivals', () => {
     do {
       start(rec, id, 30_000)
       rec.result({ update_id: id, outcome: 'photo saved', path: `/inbox/${id}.jpg` })
-      rec.done(seed(id))
+      rec.write(seed(id))
       id++
     } while (readFileSync(path, 'utf8').length < ARRIVALS_BOUND - 40_000)
     const finished = id - 1
@@ -286,7 +286,7 @@ describe('the record of arrivals', () => {
     rec.result({ update_id: 902, ...words(902) })
     rec.start(update(904), T - 8 * KEPT_MS, T - 8 * KEPT_MS)
     rec.result({ update_id: 904, ...words(904) })
-    rec.done(seed(904))
+    rec.write(seed(904))
     start(rec, 904)
     expect(existsSync(`${path}.1`)).toBe(false)
     const before = readFileSync(path, 'utf8')
@@ -363,6 +363,87 @@ describe('the record of arrivals', () => {
     expect(handled).toEqual([])
     expect(lines(path).at(-1)).toMatchObject({ line: 'done', update_id: 1, outcome: 'not replayed', reason: TOO_OLD })
     expect(handed(path)).toEqual([])
+  })
+
+  test('R13 a done line with retrying_until and no late line reads as owed, a late line closes it, compaction keeps an owed entry\'s start, done and own result lines, and a closed one goes to the copy', () => {
+    const path = file()
+    const until = T + 60 * 60 * 1000
+    const owedDone = (id: number) => ({ line: 'done', update_id: id, at: T, chat_id: '1', message_id: String(id), kind: 'voice', outcome: 'untranscribed', retrying_until: until })
+    const lateRec = (id: number, outcome = 'transcribed') => ({ line: 'late', update_id: id, at: T, chat_id: '1', message_id: String(id), kind: 'voice', outcome })
+    // 1: owed, a result line before its start line (an older entry's) and
+    // one after its done line. 2: owed, no result line. 3: closed by its late
+    // line. 4: start, result, late with no done line: closed. 5: a done line
+    // with no retrying_until: finished, not owed. 6: owed, a new update with
+    // the id of an entry closed before it.
+    build(path, [
+      resultRec(1, words(1)), startRec(1), owedDone(1), resultRec(1, words(11)),
+      startRec(2), owedDone(2),
+      startRec(3), resultRec(3, words(3)), owedDone(3), lateRec(3),
+      startRec(4), resultRec(4, words(4)), lateRec(4),
+      startRec(5), doneRec(5),
+      startRec(6), owedDone(6), lateRec(6), startRec(6), owedDone(6),
+    ])
+    const { replay, owed } = createArrivals(path, { now: () => T, log: () => {} }).open()
+    expect(replay).toEqual([])
+    expect(owed.map(e => [e.start.update_id, e.done.retrying_until, e.result?.text])).toEqual([[1, until, 'the words of 11'], [2, until, undefined], [6, until, undefined]])
+    // A late line parses, and the shared reading names owed and closed.
+    const read = parseArrivals(readFileSync(path, 'utf8'), 'arrivals.jsonl', () => { throw new Error('a line did not parse') })
+    const entries = arrivalEntries(read)
+    expect(entries.map(e => [e.update_id, e.owed, e.late !== undefined])).toEqual([
+      [1, true, false], [2, true, false], [3, false, true], [4, false, true], [5, false, false], [6, false, true], [6, true, false],
+    ])
+    // Compaction: crossing the bound keeps the owed entries' lines whole and
+    // moves the closed ones to the copy.
+    const rec = createArrivals(path, { now: () => T, log: () => {}, bound: readFileSync(path, 'utf8').length + 10 })
+    start(rec, 7, 100)
+    expect(kinds(path)).toEqual(['start:1', 'done:1', 'result:1', 'start:2', 'done:2', 'start:6', 'done:6', 'start:7'])
+    expect(lines(path).find(l => l.line === 'result')?.text).toBe('the words of 11')
+    expect(kinds(`${path}.1`)).toContain('late:3')
+    const again = createArrivals(path, { now: () => T, log: () => {} }).open()
+    expect(again.owed.map(e => e.start.update_id)).toEqual([1, 2, 6])
+    expect(again.replay.map(e => e.update_id)).toEqual([7])
+  })
+
+  test('R14 write() writes the line its seed names: a late line with the message\'s fields and no done line, a done line with retrying_until and tries, and a late line that cannot be written leaves the entry owed with its result line', () => {
+    const path = file()
+    let t = T
+    const rec = createArrivals(path, { now: () => t, log: () => {} })
+    const until = T + 60 * 60 * 1000
+    start(rec, 1)
+    t = T + 300_000
+    rec.write({ ...seed(1), kind: 'voice', getFile: 300_000, retrying_until: until, tries: { getFile: 3 }, outcome: 'untranscribed', reason: 'getFile: 504' })
+    t = T + 330_000
+    rec.result({ update_id: 1, ...words(1), tries: { getFile: 4, download: 1, transcribe: 1 } })
+    t = T + 331_000
+    rec.write({ ...seed(1), line: 'late', kind: 'voice', getFile: 330_000, download: 10, transcribe: 990, outcome: 'transcribed', tries: { getFile: 4, download: 1, transcribe: 1 } })
+    const [, done, result, late] = lines(path)
+    expect(done).toMatchObject({ line: 'done', retrying_until: until, tries: { getFile: 3 }, ms: { queued: 0, getFile: 300_000, batched: 300_000, total: 300_000 } })
+    expect(result).toMatchObject({ line: 'result', tries: { getFile: 4, download: 1, transcribe: 1 } })
+    expect(late).toEqual({
+      line: 'late', update_id: 1, at: T + 331_000, chat_id: '1', message_id: '1', kind: 'voice',
+      ms: { getFile: 330_000, download: 10, transcribe: 990, total: 331_000 }, outcome: 'transcribed', tries: { getFile: 4, download: 1, transcribe: 1 },
+    })
+    expect(kinds(path)).toEqual(['start:1', 'done:1', 'result:1', 'late:1'])
+    // A done seed writes the done line as before, with no retrying_until.
+    start(rec, 2)
+    rec.write(seed(2))
+    expect(lines(path).at(-1)).toEqual({ line: 'done', update_id: 2, at: T + 331_000, chat_id: '1', message_id: '2', kind: 'text', ms: { queued: 0, batched: 331_000, total: 331_000 }, outcome: 'delivered' })
+    // A late line whose append throws: the entry stays owed, with its result.
+    const failing = file()
+    const reports: string[] = []
+    const rec2 = createArrivals(failing, { now: () => T, log: l => reports.push(l), io: {
+      append: (p, data) => {
+        if (data.includes('"line":"late"')) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+        appendFileSync(p, data)
+      },
+    } })
+    start(rec2, 3)
+    rec2.write({ ...seed(3), retrying_until: until })
+    rec2.result({ update_id: 3, ...words(3) })
+    expect(() => rec2.write({ ...seed(3), line: 'late', outcome: 'transcribed' })).not.toThrow()
+    expect(reports.filter(r => r.includes('not written'))).toHaveLength(1)
+    const { owed } = createArrivals(failing, { now: () => T, log: () => {} }).open()
+    expect(owed.map(e => [e.start.update_id, e.result?.text])).toEqual([[3, 'the words of 3']])
   })
 
   test('R12 a result line that cannot be written is reported once and never throws, and its entry is handed in with no result', () => {
