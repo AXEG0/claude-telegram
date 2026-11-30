@@ -436,9 +436,6 @@ const longCaption = (method: string, payload: Record<string, unknown>) => {
   return method === 'editMessageCaption' ? LONG_EDIT_CAPTION : LONG_CAPTION
 }
 
-// The rich_message Telegram answers a send or edit of paragraph blocks with,
-// shaped by the call's rule (see TELEGRAM_TEST_RULES); none for a rich message
-// written in Markdown or HTML, whose answer carries none here.
 // Where Telegram puts a send: in the topic it names, as a topic message, or
 // where a rule puts a send that names none.
 function placeOf(payload: Record<string, unknown>, rule: Rule | undefined): Record<string, unknown> {
@@ -447,6 +444,9 @@ function placeOf(payload: Record<string, unknown>, rule: Rule | undefined): Reco
   if (rule?.thread !== undefined) return { message_thread_id: rule.thread }
   return {}
 }
+// The rich_message Telegram answers a send or edit of paragraph blocks with,
+// shaped by the call's rule (see TELEGRAM_TEST_RULES); none for a rich message
+// written in Markdown or HTML, whose answer carries none here.
 function richAnswer(payload: Record<string, unknown>, rule: Rule | undefined): Record<string, unknown> {
   const blocks = (payload.rich_message as { blocks?: unknown } | undefined)?.blocks
   if (!Array.isArray(blocks) || rule?.richless) return {}

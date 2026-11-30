@@ -805,7 +805,9 @@ describe('a table right under a paragraph', () => {
       expect([md, richMarkdown(md)]).toEqual([md, want])
     }
     expect(swept).toBeGreaterThan(800)
-  })
+    // Each text is rendered with the line-break pass and without it, and its
+    // tree read again, which can pass Bun's 5 s default on a busy machine.
+  }, 20000)
 
   test('fires: exact output', () => {
     expect(richMarkdown('**The real risks**\n| Risk | Impact |\n|---|---|\n| a | b |'))

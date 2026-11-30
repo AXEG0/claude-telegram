@@ -600,7 +600,8 @@ test('line breaks: --rich-breaks without a token or a chat refuses before any ca
   expect([noChat.code, noChat.out, noChat.calls]).toEqual([2, '', []])
   expect(noChat.err).toContain('live-check: no chat: name it with --chat; nothing was sent')
   expect(noChat.err).toContain('[--rich-breaks]')
-  const both = await check({ token: TOKEN, args: ['--chat', '5', '--photo-edge', '--rich-breaks'] })
+  // Paced at 0, so a build that ran both modes fails here, at once, never at the case's bound.
+  const both = await check({ token: TOKEN, args: ['--chat', '5', '--pace', '0', '--photo-edge', '--rich-breaks'] })
   expect([both.code, both.out, both.calls]).toEqual([2, '', []])
   expect(both.err).toContain('live-check: --photo-edge and --rich-breaks are two runs; name one; nothing was sent')
 }, BOUND)

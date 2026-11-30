@@ -480,7 +480,7 @@ export type RunState = {
   clean: null | (CleanRecord & { since: number; fallback?: boolean; older?: boolean })
   closing: Closing[]
   reasons: { at: number; reason: string }[]
-  sends: { at: number; chat: string; message: 'notice' | 'back to normal'; answer: string }[]
+  sends: { at: number; chat: string; topic?: string; message: 'notice' | 'back to normal'; answer: string }[]
 }
 
 const isFinal = (s: Sent) => typeof s === 'string' && s.startsWith('final')
