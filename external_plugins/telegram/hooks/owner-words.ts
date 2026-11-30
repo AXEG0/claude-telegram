@@ -33,7 +33,9 @@ export const RETRIED = ['the session was stopped and nobody has sent input since
 
 const MARKS = ['edited', 'late', 'reaction', 'button'] as const
 export type Key = { chat_id: string; message_id: string; ts: string } & Partial<Record<(typeof MARKS)[number], string>>
-export type Due = { key: Key; words: string; transcribed_by?: string; message_ids?: string }
+// message_thread_id: the topic the message came from, in a chat with topics,
+// beside the key; never its name.
+export type Due = { key: Key; words: string; transcribed_by?: string; message_ids?: string; message_thread_id?: string }
 export type Answer = { user_id: string; due: Due[]; keys: Key[] }
 
 export const keyId = (k: Key) => JSON.stringify([k.chat_id, k.message_id, k.ts, ...MARKS.map(m => k[m] ?? null)])
@@ -53,7 +55,7 @@ function describeKey(k: Key): string {
 export function copyPrompt(userId: string, due: Due[], newer: Key[]): string {
   const parts = due.map(d => {
     const attrs: [string, string | undefined][] = [
-      ['user_id', userId], ['chat_id', d.key.chat_id], ['message_id', d.key.message_id], ['ts', d.key.ts],
+      ['user_id', userId], ['chat_id', d.key.chat_id], ['message_thread_id', d.message_thread_id], ['message_id', d.key.message_id], ['ts', d.key.ts],
       ...MARKS.map(m => [m, d.key[m]] as [string, string | undefined]),
       ['message_ids', d.message_ids], ['transcribed_by', d.transcribed_by],
     ]

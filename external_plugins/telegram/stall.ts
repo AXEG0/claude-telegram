@@ -42,6 +42,9 @@ export type Entry = {
   tool: 'reply' | 'edit_message'
   // The chat_id the call passed.
   chat: string
+  // For a reply, the topic it sent in: the one the call named, or, when it
+  // named none, the one Telegram's answer put an earlier message of the call in.
+  topic?: string
   // For a reply to another bot, the @username it went to.
   bot?: string
   // When the call began and when its handler named its outcome unknown, in
@@ -89,6 +92,7 @@ const iso = (t: number) => new Date(t).toISOString()
 export function entryText(e: Entry): string {
   if (e.tool === 'edit_message') return `chat ${e.chat}, message ${e.message}, began ${iso(e.began)}`
   const parts = [`chat ${e.chat}`]
+  if (e.topic) parts.push(`topic ${e.topic}`)
   if (e.bot) parts.push(e.bot)
   parts.push(`began ${iso(e.began)}`)
   if (e.words !== undefined) parts.push(JSON.stringify(e.words))

@@ -163,8 +163,18 @@ export function hookInput<E extends string>(raw: string, events: readonly E[]): 
   return input as HookInput<E>
 }
 
+// A chat and, in a chat with topics, the topic a message came from. Typing,
+// the stuck notice and its back to normal are kept for each, under one key:
+// the chat's id alone outside a topic, as before, or the chat and the topic.
+export type Place = { chat: string; topic?: string }
+export const placeKey = (chat: string, topic?: string): string => topic === undefined ? chat : `${chat}:${topic}`
+export function placeOf(key: string): Place {
+  const at = key.indexOf(':')
+  return at < 0 ? { chat: key } : { chat: key.slice(0, at), topic: key.slice(at + 1) }
+}
+
 export type Typing = {
-  start(chatId: string): void
+  start(chatId: string, topic?: string): void
   tick(): void
   pause(): void
   resume(): void
@@ -172,14 +182,15 @@ export type Typing = {
 }
 
 export function createTyping(opts: {
-  send: (chatId: string) => void
+  // Each gets the chat and, in a topic, the topic.
+  send: (chatId: string, topic?: string) => void
   turnEndedAt: () => number
-  onCap?: (chatId: string) => void
-  onRecover?: (chatId: string) => void
-  // The last activity in this session, and the chat to type into for a turn
-  // no message started.
+  onCap?: (chatId: string, topic?: string) => void
+  onRecover?: (chatId: string, topic?: string) => void
+  // The last activity in this session, and the chat, with its topic, to type
+  // into for a turn no message started.
   busyAt?: () => number
-  chat?: () => string | undefined
+  chat?: () => string | Place | undefined
   // The last tool call of a subagent. A foreground subagent works inside the
   // turn, so this keeps the turn's typing clear of the cap; it never starts
   // typing, nor brings back a turn that has ended.
@@ -193,16 +204,19 @@ export function createTyping(opts: {
 }): Typing {
   const now = opts.now ?? Date.now
   const capMs = opts.capMs ?? CAP_MS
+  // Each typing chat and topic by its key (placeKey), and when its turn began.
   const since = new Map<string, number>()
-  // Chats told the turn may be stuck, and when.
+  // Chats and topics told the turn may be stuck, and when.
   const capped = new Map<string, number>()
   let paused = false
   let pausedAt = 0
+  const send = (key: string) => { const p = placeOf(key); opts.send(p.chat, p.topic) }
 
   return {
-    start(chatId) {
-      since.set(chatId, now())
-      if (!paused) opts.send(chatId)
+    start(chatId, topic) {
+      const key = placeKey(chatId, topic)
+      since.set(key, now())
+      if (!paused) send(key)
     },
     tick() {
       const ended = opts.turnEndedAt()
@@ -217,13 +231,17 @@ export function createTyping(opts: {
       // Only the model's answer after a stuck notice means Claude is back: a
       // prompt, a tool call's end or a failed turn's end does not.
       const answered = opts.answeredAt?.() ?? 0
-      for (const [chatId, at] of capped) {
+      for (const [key, at] of capped) {
         if (answered <= at) continue
-        capped.delete(chatId)
-        opts.onRecover?.(chatId)
+        capped.delete(key)
+        const p = placeOf(key)
+        opts.onRecover?.(p.chat, p.topic)
       }
+      // The last chat and its topic, under the key a message's own typing
+      // takes, so a turn a message started types once.
       if (working && t - busy < capMs) {
-        const chat = opts.chat?.()
+        const last = opts.chat?.()
+        const chat = typeof last === 'string' ? last : last && placeKey(last.chat, last.topic)
         if (chat && !since.has(chat)) since.set(chat, busy)
       }
       if (since.size === 0) return
@@ -239,10 +257,11 @@ export function createTyping(opts: {
         if (!paused && t - began >= capMs) {
           since.delete(chatId)
           capped.set(chatId, t)
-          opts.onCap?.(chatId)
+          const p = placeOf(chatId)
+          opts.onCap?.(p.chat, p.topic)
           continue
         }
-        if (!paused) opts.send(chatId)
+        if (!paused) send(chatId)
       }
       if (since.size === 0) paused = false
     },

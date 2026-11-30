@@ -46,7 +46,7 @@ import { appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync,
 import { join } from 'path'
 import { cutAt } from './cut.ts'
 import { createLogFollower } from './log-follower.ts'
-import { REFRESH_MS } from './typing.ts'
+import { placeKey, placeOf, REFRESH_MS } from './typing.ts'
 
 // A record waits this long for a sibling hook's line, and a retry starts here.
 export const TICK_MS = REFRESH_MS
@@ -273,8 +273,9 @@ function textOf(content: unknown): string {
 }
 
 // The chat a Telegram message came from, by the chat_id of the channel tag
-// Claude Code wraps it in. Another channel on the same session has another
-// source; only this plugin's server, named telegram, counts.
+// Claude Code wraps it in, with its topic, by the tag's message_thread_id, as
+// one key (placeKey in typing.ts). Another channel on the same session has
+// another source; only this plugin's server, named telegram, counts.
 function channelChat(content: unknown): string | undefined {
   const text = typeof content === 'string' ? content
     : Array.isArray(content) ? content.filter(b => b && b.type === 'text').map(b => b.text).join('\n') : ''
@@ -284,7 +285,8 @@ function channelChat(content: unknown): string | undefined {
   for (const m of tag[1]!.matchAll(/(\w+)="([^"]*)"/g)) attrs.set(m[1]!, m[2]!)
   if (!/(^|:)telegram$/.test(attrs.get('source') ?? '')) return undefined
   const chat = attrs.get('chat_id')
-  return chat && /^-?\d+$/.test(chat) ? chat : undefined
+  const topic = attrs.get('message_thread_id')
+  return chat && /^-?\d+$/.test(chat) ? placeKey(chat, topic && /^\d+$/.test(topic) ? topic : undefined) : undefined
 }
 
 // A prompt this plugin's hooks module submitted as the owner's own words (see
@@ -297,14 +299,16 @@ export const isOwnWordsPrompt = (origin: unknown): boolean => {
   return o?.kind === 'plugin' && o.asUser === true && typeof o.name === 'string' && /(^|:)telegram(@[\w.-]+)?$/.test(o.name)
 }
 
-// The chat of the first own-words copy at the top of such a prompt.
+// The chat of the first own-words copy at the top of such a prompt, with its
+// topic, as channelChat keys them.
 function copyChat(content: unknown): string | undefined {
   const text = typeof content === 'string' ? content
     : Array.isArray(content) ? content.filter(b => b && b.type === 'text').map(b => b.text).join('\n') : ''
   const tag = /^\s*<telegram_owner_message\s([^>]*)>/.exec(text)
   if (!tag) return undefined
   const chat = /(?:^|\s)chat_id="(-?\d+)"/.exec(tag[1]!)?.[1]
-  return chat
+  const topic = /(?:^|\s)message_thread_id="(\d+)"/.exec(tag[1]!)?.[1]
+  return chat === undefined ? undefined : placeKey(chat, topic)
 }
 
 function entryOf(line: string): Entry | undefined {
@@ -456,11 +460,17 @@ export function answerAt(rec: CleanRecord, byText: boolean, after = -Infinity): 
 
 // ---- The run ----
 
+// A chat and topic as a log line names them: the chat, then its topic.
+const shownKey = (key: string) => { const p = placeOf(key); return p.topic === undefined ? p.chat : `${p.chat} topic ${p.topic}` }
+
 // null: not tried; true: Telegram accepted it; 'retry: …' or 'final: …': its answer.
 export type Sent = null | true | string
-type Target = { chat: string; at: number; text: string; sent: Sent; retryAt?: number; tries?: number }
-// A chat of a closed run still owed its notice, then back to normal.
-type Closing = { chat: string; text: string; notice: Sent; restored: Sent; retryAt?: number; tries?: number }
+// A chat told of the run, and in a chat with topics the topic its message came
+// from; a file written before topics holds none.
+type Target = { chat: string; topic?: string; at: number; text: string; sent: Sent; retryAt?: number; tries?: number }
+// A chat, and its topic, of a closed run still owed its notice, then back to
+// normal.
+type Closing = { chat: string; topic?: string; text: string; notice: Sent; restored: Sent; retryAt?: number; tries?: number }
 export type RunState = {
   seen: number
   claimed: { uuid: string; at: number }[]
@@ -490,8 +500,8 @@ const sentOf = (v: unknown) => v === null || v === true || str(v)
 const retries = (v: Record<string, any>) => opt(v.retryAt, num) && opt(v.tries, num)
 function runStateOf(v: unknown): RunState | undefined {
   if (!obj(v)) return undefined
-  const target = (t: unknown) => obj(t) && str(t.chat) && num(t.at) && str(t.text) && sentOf(t.sent) && retries(t)
-  const closing = (c: unknown) => obj(c) && str(c.chat) && str(c.text) && sentOf(c.notice) && sentOf(c.restored) && retries(c)
+  const target = (t: unknown) => obj(t) && str(t.chat) && opt(t.topic, str) && num(t.at) && str(t.text) && sentOf(t.sent) && retries(t)
+  const closing = (c: unknown) => obj(c) && str(c.chat) && opt(c.topic, str) && str(c.text) && sentOf(c.notice) && sentOf(c.restored) && retries(c)
   const run = v.run === null || (obj(v.run) && num(v.run.since) && num(v.run.lastFailure) && all(v.run.notified, target))
   const clean = v.clean === null || (obj(v.clean) && num(v.clean.t) && num(v.clean.since) && opt(v.clean.text, str)
     && opt(v.clean.transcript, str) && opt(v.clean.fallback, bool) && opt(v.clean.older, bool))
@@ -518,7 +528,8 @@ export function createFailureWatch(opts: {
   // from; and the owner chat, which gets a bot's notices.
   botChat: (chatId: string, signal: AbortSignal) => Promise<boolean>
   owner?: string
-  send: (chatId: string, text: string, signal: AbortSignal) => Promise<unknown>
+  // The chat and, in a chat with topics, the topic.
+  send: (chatId: string, text: string, signal: AbortSignal, topic?: string) => Promise<unknown>
   log: (line: string) => void
   now?: () => number
 }) {
@@ -539,7 +550,7 @@ export function createFailureWatch(opts: {
   type Queued = { rec: FailureRecord; firstTry?: number; result?: Extract<Attribution, { state: 'done' }>; targets: Map<string, string | null>; lookups: Map<string, { tries: number; error: string }> }
   const queue: Queued[] = []
   // Targets of the records finished, and chats whose entry left `closing`,
-  // since carried() was last called.
+  // since carried() was last called, each by its key of chat and topic.
   const told = new Set<string>()
   let running: Promise<void> | undefined
 
@@ -569,8 +580,9 @@ export function createFailureWatch(opts: {
       const target = q.targets.get(chat)
       if (!target) continue
       told.add(target)
-      if (run.notified.some(n => n.chat === target)) continue
-      run.notified.push({ chat: target, at: now(), text: failureText(q.rec), sent: null })
+      if (run.notified.some(n => placeKey(n.chat, n.topic) === target)) continue
+      const { chat: id, topic } = placeOf(target)
+      run.notified.push({ chat: id, ...(topic !== undefined ? { topic } : {}), at: now(), text: failureText(q.rec), sent: null })
     }
     save()
   }
@@ -591,26 +603,29 @@ export function createFailureWatch(opts: {
         q.result = a
       }
       let waiting = false
-      const fallBack = (chat: string, error: string) => {
-        q.targets.set(chat, opts.owner ?? null)
-        note(`${error}; the notice for chat ${chat} goes to ${opts.owner ? 'the owner chat' : 'nobody, with no owner chat'}`)
+      // A notice that goes to the owner chat carries no topic.
+      const fallBack = (key: string, error: string) => {
+        q.targets.set(key, opts.owner ?? null)
+        note(`${error}; the notice for chat ${shownKey(key)} goes to ${opts.owner ? 'the owner chat' : 'nobody, with no owner chat'}`)
       }
-      for (const chat of q.result.chats) {
-        if (q.targets.has(chat)) continue
-        const failed = q.lookups.get(chat)
+      // Each chat is looked up by its id; its topic stays with it.
+      for (const key of q.result.chats) {
+        const chat = placeOf(key).chat
+        if (q.targets.has(key)) continue
+        const failed = q.lookups.get(key)
         // A lookup ends with the record's 30 s, so a chat whose lookups fail
         // is told in the owner chat then; a chat not looked up yet gets one try.
         const left = PENDING_MS - (now() - q.firstTry)
-        if (failed && left <= 0) { fallBack(chat, failed.error); continue }
+        if (failed && left <= 0) { fallBack(key, failed.error); continue }
         const tries = failed?.tries ?? 0
         try {
           const bot = await opts.botChat(chat, AbortSignal.timeout(left > 0 ? Math.min(callTimeout(tries), left) : FIRST_TIMEOUT_MS))
-          q.targets.set(chat, bot ? opts.owner ?? null : chat)
+          q.targets.set(key, bot ? opts.owner ?? null : key)
         } catch (err) {
-          q.lookups.set(chat, { tries: tries + 1, error: describe(err) })
+          q.lookups.set(key, { tries: tries + 1, error: describe(err) })
           // A chat whose kind Telegram did not confirm gets nothing.
           if (now() - q.firstTry < PENDING_MS) { waiting = true; continue }
-          fallBack(chat, describe(err))
+          fallBack(key, describe(err))
         }
       }
       if (waiting) return
@@ -656,7 +671,7 @@ export function createFailureWatch(opts: {
     if (at === undefined || at <= run.lastFailure) return
     for (const n of run.notified) {
       if (isFinal(n.sent)) continue
-      state.closing.push({ chat: n.chat, text: n.text, notice: n.sent, restored: null, retryAt: n.retryAt, tries: n.tries })
+      state.closing.push({ chat: n.chat, ...(n.topic !== undefined ? { topic: n.topic } : {}), text: n.text, notice: n.sent, restored: null, retryAt: n.retryAt, tries: n.tries })
     }
     state.run = null
     state.clean = null
@@ -665,13 +680,13 @@ export function createFailureWatch(opts: {
 
   // One message to the entry's chat; Telegram's answer, with the entry's next
   // try set from it.
-  async function deliver(entry: { chat: string; retryAt?: number; tries?: number }, message: 'notice' | 'back to normal', text: string): Promise<Sent> {
+  async function deliver(entry: { chat: string; topic?: string; retryAt?: number; tries?: number }, message: 'notice' | 'back to normal', text: string): Promise<Sent> {
     const tries = entry.tries ?? 0
     const timeout = callTimeout(tries)
     const signal = AbortSignal.timeout(timeout)
     let answer: Sent
     try {
-      await opts.send(entry.chat, text, signal)
+      await opts.send(entry.chat, text, signal, entry.topic)
       delete entry.retryAt
       delete entry.tries
       answer = true
@@ -693,30 +708,31 @@ export function createFailureWatch(opts: {
       }
     }
     const shown = answer === true ? 'accepted' : answer
-    state.sends.push({ at: now(), chat: entry.chat, message, answer: shown })
+    state.sends.push({ at: now(), chat: entry.chat, ...(entry.topic !== undefined ? { topic: entry.topic } : {}), message, answer: shown })
     state.sends.splice(0, Math.max(0, state.sends.length - SENDS_KEPT))
-    opts.log(`${message === 'notice' ? 'failure notice' : 'back to normal'} to ${entry.chat}: ${shown}`)
+    opts.log(`${message === 'notice' ? 'failure notice' : 'back to normal'} to ${shownKey(placeKey(entry.chat, entry.topic))}: ${shown}`)
     return answer
   }
 
-  // Every message due, one at a time. A chat reads a closed run's notice and
-  // back to normal before anything else.
+  // Every message due, one at a time. A chat, in each of its topics, reads a
+  // closed run's notice and back to normal before anything else.
   async function sendDue(): Promise<void> {
     const owed = new Set<string>()
     for (const c of [...state.closing]) {
-      if (owed.has(c.chat)) continue
-      if (now() < (c.retryAt ?? 0)) { owed.add(c.chat); continue }
+      const key = placeKey(c.chat, c.topic)
+      if (owed.has(key)) continue
+      if (now() < (c.retryAt ?? 0)) { owed.add(key); continue }
       if (c.notice !== true) c.notice = await deliver(c, 'notice', c.text)
       if (c.notice === true) c.restored = await deliver(c, 'back to normal', RESTORED_TEXT)
       if (isFinal(c.notice) || c.restored === true || isFinal(c.restored)) {
         state.closing.splice(state.closing.indexOf(c), 1)
-        told.add(c.chat)
+        told.add(key)
       }
-      else owed.add(c.chat)
+      else owed.add(key)
       save()
     }
     for (const n of state.run?.notified ?? []) {
-      if (n.sent === true || isFinal(n.sent) || owed.has(n.chat)) continue
+      if (n.sent === true || isFinal(n.sent) || owed.has(placeKey(n.chat, n.topic))) continue
       if (now() < (n.retryAt ?? 0)) continue
       n.sent = await deliver(n, 'notice', n.text)
       save()
@@ -762,12 +778,13 @@ export function createFailureWatch(opts: {
     },
     // The chats whose back to normal the run carries: each told of a failure
     // or done with its back to normal since the last call, each the open run
-    // names, and each a closed run still owes.
+    // names, and each a closed run still owes, each by its key of chat and
+    // topic (placeKey in typing.ts).
     carried(): string[] {
       const out = new Set(told)
       told.clear()
-      for (const n of state.run?.notified ?? []) out.add(n.chat)
-      for (const c of state.closing) out.add(c.chat)
+      for (const n of state.run?.notified ?? []) out.add(placeKey(n.chat, n.topic))
+      for (const c of state.closing) out.add(placeKey(c.chat, c.topic))
       return [...out]
     },
   }

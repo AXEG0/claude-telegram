@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { Message } from 'grammy/types'
-import { replyMeta } from './reply.ts'
+import { replyMeta, topicMeta } from './reply.ts'
 
 const user = (id: number, username?: string) => ({ id, is_bot: false, first_name: 'x', ...(username ? { username } : {}) })
 const bot = { id: 7, is_bot: true, first_name: 'Helper', username: 'helper_bot' }
@@ -140,5 +140,34 @@ describe('replyMeta', () => {
     const rich = { blocks: [{ type: 'paragraph', text: ['Ready ', { type: 'custom_emoji', custom_emoji_id: 'e1', alternative_text: '🚀' }, ' ', { type: 'button', button: { text: label, callback_data: 'merge' } }] }] }
     const m = msg({ reply_to_message: { message_id: 40, date: 0, chat, from: bot, rich_message: rich } })
     expect(replyMeta(m, 'helper_bot').reply_to_text).toBe('Ready 🚀 Merge ✅')
+  })
+})
+
+describe('topicMeta', () => {
+  const forum = { id: -1001, type: 'supergroup' as const, title: 'g', is_forum: true }
+  const inTopic = (extra: Record<string, unknown>) => msg({ chat: forum, ...extra })
+
+  test('a topic message gives its message_thread_id; General, and a reply thread in a supergroup without topics, give none', () => {
+    expect(topicMeta(inTopic({ message_thread_id: 7, is_topic_message: true }))).toEqual({ message_thread_id: '7' })
+    expect(topicMeta(inTopic({}))).toEqual({})
+    expect(topicMeta(msg({ chat: { id: -1002, type: 'supergroup', title: 'g' }, message_thread_id: 7 }))).toEqual({})
+    expect(topicMeta(undefined, 'Health')).toEqual({})
+    expect(topicMeta(inTopic({}), 'Health')).toEqual({})
+  })
+
+  test('a known name gives topic_name, cleaned onto one line with lookalikes', () => {
+    const m = inTopic({ message_thread_id: 7, is_topic_message: true })
+    expect(topicMeta(m, 'Health')).toEqual({ message_thread_id: '7', topic_name: 'Health' })
+    expect(topicMeta(m, 'a "b" <c> [d];\nnext')).toEqual({ message_thread_id: '7', topic_name: "a 'b' ‹c› (d), next" })
+  })
+
+  test('with no known name, the topic\'s creation message the message replies to names it; a creation or rename notice names its own', () => {
+    const created = { message_id: 7, date: 0, chat: forum, forum_topic_created: { name: 'Jobs', icon_color: 0 } }
+    expect(topicMeta(inTopic({ message_thread_id: 7, is_topic_message: true, reply_to_message: created }))).toEqual({ message_thread_id: '7', topic_name: 'Jobs' })
+    expect(topicMeta(inTopic({ message_thread_id: 7, is_topic_message: true, reply_to_message: created }), 'Work')).toEqual({ message_thread_id: '7', topic_name: 'Work' })
+    expect(topicMeta(inTopic({ message_thread_id: 7, is_topic_message: true, forum_topic_edited: { name: 'Newest' } }), 'Work'))
+      .toEqual({ message_thread_id: '7', topic_name: 'Newest' })
+    expect(topicMeta(inTopic({ message_thread_id: 7, is_topic_message: true, forum_topic_edited: { icon_custom_emoji_id: '' } }), 'Work'))
+      .toEqual({ message_thread_id: '7', topic_name: 'Work' })
   })
 })

@@ -153,7 +153,9 @@ export function holdsKey(attrs: Map<string, string>, key: Key): boolean {
 
 // ---- The entries and the answer ----
 
-export type Due = { key: Key; words: string; transcribed_by?: string; message_ids?: string }
+// message_thread_id: the topic the message came from, in a chat with topics;
+// never its name, which another member may have written.
+export type Due = { key: Key; words: string; transcribed_by?: string; message_ids?: string; message_thread_id?: string }
 export type Answer = { user_id: string; due: Due[]; keys: Key[] }
 export type TurnRecord = { t: number; transcript?: string }
 
@@ -258,8 +260,9 @@ export function createOwnerWords(opts: {
     const reshaped = candidates.some(c => read.queued.has(c.id) && !read.folded.has(c.id))
     if (reshaped && !layoutSaid) { layoutSaid = true; opts.layout(LAYOUT_CHANGED) }
     else if (!reshaped && read.folded.size > 0) layoutSaid = false
-    return due.map(({ key, words, transcribed_by, message_ids }) => ({
+    return due.map(({ key, words, transcribed_by, message_ids, message_thread_id }) => ({
       key, words, ...(transcribed_by ? { transcribed_by } : {}), ...(message_ids ? { message_ids } : {}),
+      ...(message_thread_id ? { message_thread_id } : {}),
     }))
   }
 
@@ -274,6 +277,7 @@ export function createOwnerWords(opts: {
         key, id: keyId(key), words: disarm(item.ownWords), handed: at, markers: 0,
         ...(item.meta.transcribed_by ? { transcribed_by: item.meta.transcribed_by } : {}),
         ...(item.meta.message_ids ? { message_ids: item.meta.message_ids } : {}),
+        ...(item.meta.message_thread_id ? { message_thread_id: item.meta.message_thread_id } : {}),
       })
     },
     // The newest turn-end marker's time: before the first call, an entry goes

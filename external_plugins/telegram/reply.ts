@@ -34,6 +34,31 @@ function quoteText(msg: Message): string {
   return quote.rich_texts === undefined ? '' : quotablePlain(quote.rich_texts)
 }
 
+// A topic's number from a message: its message_thread_id, only when Telegram
+// marks it a topic message, in a group with topics or a private chat with
+// topics; a reply thread in a supergroup without topics carries a
+// message_thread_id too, and is no topic. General carries none.
+export function topicOf(msg: { message_thread_id?: number; is_topic_message?: boolean } | undefined): string | undefined {
+  return msg?.is_topic_message === true && typeof msg.message_thread_id === 'number' && msg.message_thread_id > 0
+    ? String(msg.message_thread_id) : undefined
+}
+
+// A topic name is 1 to 128 characters.
+const TOPIC_NAME_MAX = 128
+
+// The tag's topic attributes: the topic's number, and its name when known,
+// cleaned as reply_to_text is, since any member allowed to create or rename a
+// topic writes it. The name a creation or rename notice holds is the newest;
+// else the record's name (known, see topics.ts); else the name of the topic's
+// creation message the message replies to, which every message in a topic
+// does, the topic's first name.
+export function topicMeta(msg: Message | undefined, known?: string): Record<string, string> {
+  const topic = topicOf(msg)
+  if (!msg || topic === undefined) return {}
+  const name = msg.forum_topic_created?.name ?? msg.forum_topic_edited?.name ?? known ?? msg.reply_to_message?.forum_topic_created?.name
+  return { message_thread_id: topic, ...(name?.trim() ? { topic_name: metaText(name, TOPIC_NAME_MAX) } : {}) }
+}
+
 export function replyMeta(msg: Message | undefined, botUsername?: string): Record<string, string> {
   if (!msg) return {}
   // In a forum topic every message replies to the topic's first message.

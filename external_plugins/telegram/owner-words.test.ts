@@ -161,6 +161,19 @@ describe('which of his words a turn took in mid-turn', () => {
     expect(t.layouts).toEqual([])
   })
 
+  test('a message of his in a topic is due with its message_thread_id and never its topic_name, a General one with neither, and the key the transcript is matched by is unchanged', async () => {
+    const transcript = transcriptOf(turn2())
+    const t = store(() => [{ t: TURN.end + 5, transcript }])
+    // The tag the session got carried the topic's name the record knew.
+    t.ow.handed(own({ ...FOLD, message_thread_id: '7', topic_name: 'Health' }, 'mid turn hello'), at('2026-10-27T14:59:40.470Z'))
+    const a = await t.ow.due({ ...TURN, aborted: false })
+    const key = { chat_id: '2', message_id: '3', ts: FOLD.ts }
+    expect(a).toEqual({ user_id: OWNER, due: [{ key, words: 'mid turn hello', message_thread_id: '7' }], keys: [key] })
+    const g = store(() => [{ t: TURN.end + 5, transcript }])
+    g.ow.handed(own(FOLD, 'mid turn hello'), at('2026-10-27T14:59:40.470Z'))
+    expect((await g.ow.due({ ...TURN, aborted: false })).due).toEqual([{ key, words: 'mid turn hello' }])
+  })
+
   test('the words come from memory: a fold line naming a message the server never kept gives nothing, and kept words never come from the file', async () => {
     const lines = turn2()
     const fold = lines.find(l => l.attachment?.type === 'queued_command')!
