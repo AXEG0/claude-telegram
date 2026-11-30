@@ -679,20 +679,36 @@ export function createFailureWatch(opts: {
   }
 
   // One message to the entry's chat; Telegram's answer, with the entry's next
-  // try set from it.
+  // try set from it. A message Telegram refuses with a 400 in a topic, such as
+  // one closed or deleted since the turn, goes once more, the same words, to
+  // the chat with no topic, which is General in a chat with topics, under a
+  // fresh time limit, and that answer is the entry's. The refusal is read by
+  // its code, as every failure here is. The entry keeps its topic, since the
+  // sets of what was told and what is owed key it by chat and topic, so each
+  // later send of it tries the topic first and falls back again.
   async function deliver(entry: { chat: string; topic?: string; retryAt?: number; tries?: number }, message: 'notice' | 'back to normal', text: string): Promise<Sent> {
+    const first = await sendOnce(entry, message, text, entry.topic)
+    if (entry.topic === undefined || first.code !== 400) return first.answer
+    return (await sendOnce(entry, message, text, undefined)).answer
+  }
+
+  // One call to Telegram for the entry, to the topic given or to the chat
+  // alone: its answer and code, each written as a line of its own in the run's
+  // record and the log.
+  async function sendOnce(entry: { chat: string; retryAt?: number; tries?: number }, message: 'notice' | 'back to normal', text: string, topic: string | undefined): Promise<{ answer: Sent; code?: number }> {
     const tries = entry.tries ?? 0
     const timeout = callTimeout(tries)
     const signal = AbortSignal.timeout(timeout)
     let answer: Sent
+    let code: number | undefined
     try {
-      await opts.send(entry.chat, text, signal, entry.topic)
+      await opts.send(entry.chat, text, signal, topic)
       delete entry.retryAt
       delete entry.tries
       answer = true
     } catch (err) {
       const e = err as { error_code?: unknown; parameters?: { retry_after?: unknown } }
-      const code = typeof e?.error_code === 'number' ? e.error_code : undefined
+      code = typeof e?.error_code === 'number' ? e.error_code : undefined
       if (code === 429) {
         const after = Number(e.parameters?.retry_after)
         entry.retryAt = now() + (Number.isFinite(after) && after > 0 ? after * 1000 : TICK_MS)
@@ -708,10 +724,10 @@ export function createFailureWatch(opts: {
       }
     }
     const shown = answer === true ? 'accepted' : answer
-    state.sends.push({ at: now(), chat: entry.chat, ...(entry.topic !== undefined ? { topic: entry.topic } : {}), message, answer: shown })
+    state.sends.push({ at: now(), chat: entry.chat, ...(topic !== undefined ? { topic } : {}), message, answer: shown })
     state.sends.splice(0, Math.max(0, state.sends.length - SENDS_KEPT))
-    opts.log(`${message === 'notice' ? 'failure notice' : 'back to normal'} to ${shownKey(placeKey(entry.chat, entry.topic))}: ${shown}`)
-    return answer
+    opts.log(`${message === 'notice' ? 'failure notice' : 'back to normal'} to ${shownKey(placeKey(entry.chat, topic))}: ${shown}`)
+    return { answer, ...(code !== undefined ? { code } : {}) }
   }
 
   // Every message due, one at a time. A chat, in each of its topics, reads a

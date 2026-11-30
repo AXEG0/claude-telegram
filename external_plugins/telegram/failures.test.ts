@@ -353,7 +353,9 @@ function harness(opts: { start: number; bots?: string[]; owner?: string; lookup?
   const requests: { chat: string; text: string; at: number; topic?: string }[] = []
   const send = async (chat: string, text: string, signal: AbortSignal, topic?: string) => {
     requests.push({ chat, text, at: clock, ...(topic !== undefined ? { topic } : {}) })
-    const queued = answers.get(chat)
+    // Answers queued for the topic come first, then the chat's.
+    const inTopic = topic === undefined ? undefined : answers.get(`${chat}:${topic}`)
+    const queued = inTopic?.length ? inTopic : answers.get(chat)
     const answer = queued?.length ? queued.shift()! : 'ok'
     const aborted = () => new Promise<never>((_, reject) => {
       if (signal.aborted) reject(signal.reason)
@@ -384,6 +386,7 @@ function harness(opts: { start: number; bots?: string[]; owner?: string; lookup?
     dir,
     watch: make(),
     requests, delivered, lookups, logs,
+    // Telegram's next answers to a chat, or with `chat:topic` to that topic.
     answer: (chat: string, ...a: Answer[]) => answers.set(chat, a),
     set now(t: number) { clock = t },
     get now() { return clock },
@@ -1235,5 +1238,88 @@ describe('the run in a chat with topics', () => {
     lost.fail(lostFail)
     for (let i = 0; i < 10; i++) await lost.tick(TICK_MS)
     expect(lost.delivered.map(d => [d.chat, d.topic, d.text])).toEqual([['1', undefined, NOTICE]])
+  })
+
+  // Telegram's answer to a send to a topic closed or deleted since the turn.
+  const noThread = { error_code: 400, description: 'Bad Request: message thread not found' }
+  const tooMany = (after: number) => ({ error_code: 429, description: `Too Many Requests: retry after ${after}`, parameters: { retry_after: after } })
+  const sent = (h: ReturnType<typeof harness>) => h.requests.map(r => [r.chat, r.topic, r.text])
+
+  test('a notice and its back to normal that topic 9 refuses with a 400 each go once more, the same words, to the chat with no topic, and the entry keeps topic 9', async () => {
+    const h = harness({ start: START })
+    const { path, fail } = topicTurn(h.dir, FAIL.t, ['9'])
+    h.answer('5:9', noThread, noThread)
+    h.now = fail.t
+    h.fail(fail)
+    await h.tick(TICK_MS)
+    expect(sent(h)).toEqual([['5', '9', NOTICE], ['5', undefined, NOTICE]])
+    expect(h.delivered.map(d => [d.chat, d.topic, d.text])).toEqual([['5', undefined, NOTICE]])
+    expect(h.state().run!.notified.map(n => [n.chat, n.topic])).toEqual([['5', '9']])
+    expect(h.state().sends.map(s => [s.chat, s.topic, s.message, s.answer])).toEqual([
+      ['5', '9', 'notice', 'final: 400: Bad Request: message thread not found'],
+      ['5', undefined, 'notice', 'accepted'],
+    ])
+    expect(h.watch.carried()).toEqual(['5:9'])
+    closeWith(h, path, h.now + 1000)
+    await h.tick(TICK_MS)
+    await h.tick(TICK_MS)
+    expect(sent(h).slice(2)).toEqual([['5', '9', RESTORED_TEXT], ['5', undefined, RESTORED_TEXT]])
+    expect(h.delivered.slice(1).map(d => [d.chat, d.topic, d.text])).toEqual([['5', undefined, RESTORED_TEXT]])
+    expect(h.watch.carried()).toEqual(['5:9'])
+    expect(h.state().run).toBeNull()
+    expect(h.state().closing).toEqual([])
+  })
+
+  test('a send with no topic that the chat refuses after topic 9 refused it waits out its 429, and its next try goes to topic 9 first again', async () => {
+    const h = harness({ start: START })
+    const { fail } = topicTurn(h.dir, FAIL.t, ['9'])
+    h.answer('5:9', noThread, noThread)
+    h.answer('5', tooMany(30))
+    h.now = fail.t
+    h.fail(fail)
+    await h.tick(TICK_MS)
+    expect(sent(h)).toEqual([['5', '9', NOTICE], ['5', undefined, NOTICE]])
+    expect(h.delivered).toEqual([])
+    h.now += 30_000
+    await h.tick(TICK_MS)
+    expect(sent(h).slice(2)).toEqual([['5', '9', NOTICE], ['5', undefined, NOTICE]])
+    expect(h.delivered.map(d => [d.chat, d.topic, d.text])).toEqual([['5', undefined, NOTICE]])
+    expect(h.state().run!.notified.map(n => [n.chat, n.topic])).toEqual([['5', '9']])
+  })
+
+  test('a 400 to a notice with no topic is one request, a 429 in topic 9 is retried in topic 9 alone, and a 400 to the send with no topic is final, with no third send', async () => {
+    const general = harness({ start: START })
+    const g = topicTurn(general.dir, FAIL.t, [undefined]).fail
+    general.answer('5', noThread)
+    general.now = g.t
+    general.fail(g)
+    for (let i = 0; i < 3; i++) await general.tick(TICK_MS)
+    expect(sent(general)).toEqual([['5', undefined, NOTICE]])
+
+    const busy = harness({ start: START })
+    const b = topicTurn(busy.dir, FAIL.t, ['9']).fail
+    busy.answer('5:9', tooMany(30))
+    busy.now = b.t
+    busy.fail(b)
+    await busy.tick(TICK_MS)
+    expect(sent(busy)).toEqual([['5', '9', NOTICE]])
+    busy.now += 30_000
+    await busy.tick(TICK_MS)
+    expect(sent(busy)).toEqual([['5', '9', NOTICE], ['5', '9', NOTICE]])
+    expect(busy.delivered.map(d => [d.chat, d.topic, d.text])).toEqual([['5', '9', NOTICE]])
+
+    const shut = harness({ start: START })
+    const s = topicTurn(shut.dir, FAIL.t, ['9']).fail
+    shut.answer('5:9', noThread)
+    shut.answer('5', { error_code: 400, description: 'Bad Request: not enough rights to send text messages to the chat' })
+    shut.now = s.t
+    shut.fail(s)
+    for (let i = 0; i < 3; i++) await shut.tick(TICK_MS)
+    expect(sent(shut)).toEqual([['5', '9', NOTICE], ['5', undefined, NOTICE]])
+    expect(shut.delivered).toEqual([])
+    expect(shut.logs.filter(l => l.startsWith('failure notice'))).toEqual([
+      'failure notice to 5 topic 9: final: 400: Bad Request: message thread not found',
+      'failure notice to 5: final: 400: Bad Request: not enough rights to send text messages to the chat',
+    ])
   })
 })

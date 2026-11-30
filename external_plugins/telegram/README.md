@@ -774,7 +774,10 @@ line as `reply_to_text` is, so Claude answers in the topic by passing the
 number back to `reply`, every message of the reply going there (see [Tools
 exposed to Claude](#tools-exposed-to-claude)). Bursts and a sender's order hold
 within a topic, and typing, the stuck notice and the failed-turn notice go to
-the topic their turn came from. The subagents message, the idle alert,
+the topic their turn came from. A notice, or its back to normal, that Telegram
+refuses there with a 400, such as in a topic closed or deleted since the turn,
+goes once more, the same words, to the chat with no topic; its next notice
+tries the topic first again. The subagents message, the idle alert,
 permission prompts and every other message meant for the session as a whole go
 to the chat with no topic, which is General in a group with topics.
 

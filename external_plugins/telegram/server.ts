@@ -307,10 +307,20 @@ const peers = createPeers(createBotLookup({
 // the chat is another bot's.
 const notice = (chat_id: string | undefined) => noticeChat(chat_id, peers, OWNER)
 // key is a chat, or a chat and a topic (placeKey in typing.ts).
+// A notice Telegram refuses with a 400 in a topic, such as one closed or
+// deleted since the turn, goes once more, the same words, to the chat with no
+// topic, which is General in a chat with topics. The refusal is read by its
+// code, never by Telegram's wording; the key keeps its topic, so the next
+// notice for it tries the topic first again.
 function alert(key: string, text: string): void {
   const { chat, topic } = placeOf(key)
+  const notSent = (to: string) => (err: unknown) => {
+    process.stderr.write(`telegram channel: alert to ${to} not sent: ${err}\n`)
+  }
   void bot.api.sendMessage(chat, text, topic === undefined ? undefined : inTopic(topic)).catch(err => {
-    process.stderr.write(`telegram channel: alert to ${chat}${topic === undefined ? '' : ` topic ${topic}`} not sent: ${err}\n`)
+    notSent(topic === undefined ? chat : `${chat} topic ${topic}`)(err)
+    if (topic === undefined || (err as { error_code?: unknown })?.error_code !== 400) return
+    return bot.api.sendMessage(chat, text).catch(notSent(chat))
   })
 }
 // Chats to tell Claude may be stuck, and that it is back, once each, after
