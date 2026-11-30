@@ -473,7 +473,7 @@ const keyedDone = (id: number, key = K(id), rest: object = {}) => ({ ...doneRec(
 const takenRec = (id: number, key = K(id)) => ({ line: 'taken', update_id: id, at: T, key })
 
 describe('what the session kept', () => {
-  test('17. a taken line parses, finishes its entry and opens none; open() keeps an entry whose done line carries key with no taken line under 24 hours, and not one taken, one without key, one 24 hours old or one closed not delivered; it says whether either file holds a recent taken line; the replay set is unchanged; an entry with a later keyless done line after its taken line awaits nothing', () => {
+  test('17. a taken line parses, finishes its entry and opens none; open() keeps an entry whose done line carries key with no taken line under 24 hours, and not one taken, one without key, one 24 hours old or one closed not delivered; it says whether either file holds a recent taken line; the replay set is unchanged; an entry with a later keyless done line after its taken line awaits nothing, and one whose keyed done line a later not delivered one follows still awaits', () => {
     const path = file()
     build(path, [
       startRec(1), keyedDone(1),
@@ -484,10 +484,11 @@ describe('what the session kept', () => {
       startRec(6),
       takenRec(7),
       startRec(8), keyedDone(8), takenRec(8), { ...doneRec(8), chat_id: '1', message_id: '8' },
+      startRec(9), keyedDone(9), { line: 'done', update_id: 9, at: T, outcome: 'not delivered', reason: 'x' },
     ])
     const rec = createArrivals(path, { now: () => T, log: () => {} })
     const opened = rec.open()
-    expect(opened.awaiting.map(a => a.lines.map(l => l.update_id))).toEqual([[1]])
+    expect(opened.awaiting.map(a => a.lines.map(l => l.update_id))).toEqual([[1], [9]])
     expect(opened.awaiting[0]).toMatchObject({ key: K(1), lines: [{ update_id: 1, message_id: '1', start: { update_id: 1 } }] })
     expect(opened.recentTaken).toBe(true)
     expect(opened.replay.map(e => e.update_id)).toEqual([6])

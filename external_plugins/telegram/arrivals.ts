@@ -46,9 +46,11 @@
 // on a fresh line, so a line cut short never swallows the next. Once an append
 // leaves the file over the bound, the file is copied to arrivals.jsonl.1 and
 // replaced, through a temp file and a rename, by each unfinished entry's newest
-// start line and newest result line, in the file's order, so it holds every
-// unfinished start line at every moment; a finished entry's lines, its result
-// line included, stay in the copy alone. Every
+// start line and newest result line, and by every line but the older result
+// lines of each entry under 24 hours old that awaits the session, in the
+// file's order, so it holds every unfinished start line and every awaiting
+// event at every moment; any other entry's lines, its result line included,
+// stay in the copy alone. Every
 // read and write catches its own failure: it goes to stderr, and the event
 // carries on to Claude as if the record were not there.
 

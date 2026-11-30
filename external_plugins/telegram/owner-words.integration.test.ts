@@ -72,6 +72,9 @@ describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in
 
   test('16. his message the session never got, sent again by the in-order rule into a running turn when a later one of his is reported, is due once at that turn\'s end, and the module submits one copy holding it once', async () => {
     const s = await session()
+    // The turn runs from here, so its window holds both hand-ons of the first
+    // message: the one Claude Code dropped and the copy.
+    const start = Date.now() - 2000
     s.write(prompt('p0', Date.now(), '5', 1))
     const report = (keys: Record<string, string>[]) => s.channel.request('tools/call', { name: 'arrivals_taken', arguments: { keys, turn: 'running' } })
     const keyOf = (m: Record<string, string>) => ({ chat_id: m.chat_id!, message_id: m.message_id!, ts: m.ts! })
@@ -79,9 +82,6 @@ describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in
     deliver(s.dir, [dm(OWNER, 60, 'first word')])
     await until(() => s.channel.inbound().length === 1, 6000)
     await wait(3000)
-    // The turn that folds what the session got starts after the first message
-    // was handed: Claude Code dropped it.
-    const start = Date.now()
     deliver(s.dir, [{ update_id: 2, ...dm(OWNER, 61, 'second word') }])
     await until(() => s.channel.inbound().length === 2, 6000)
     const second = s.channel.inbound()[1]!
