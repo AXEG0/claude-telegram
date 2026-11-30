@@ -26,6 +26,7 @@ import { basename, join, resolve } from 'path'
 import { ancestorPids, answerFiles, busyFiles, createTyping, markerFiles, readBusyAt, readTurnEnd, REFRESH_MS, subagentFiles } from './typing.ts'
 import { createDownloads, failedStep, fetchPhoto, gaveUp, inboxId, STT_KINDS, sttConfig, transcribeTelegramFile, type FileWork } from './stt.ts'
 import { createArrivals, PERMISSION_NOT_REPLAYED, type DoneSeed, type OwedEntry, type ReplayEntry, type ResultLine, type ResultSeed } from './arrivals.ts'
+import { createLastChats, LAST_CHAT_FILE } from './last-chat.ts'
 import { AGENT_TICK_MS, agentEventFile, CHAT_GAP_MS, CLOSING_EDIT_MS, createAgentStream, createEventReader } from './agents.ts'
 import { createPanelStore } from './panels.ts'
 import { CONFLICT, createCopy, logCall, logWords, POLLING_ERROR, readWords, setupLog, SHUTTING_DOWN, type Copy, type CopyLine } from './log.ts'
@@ -259,8 +260,16 @@ const subagentMarkers = subagentFiles(STATE_DIR, ancestors)
 const answerMarkers = answerFiles(STATE_DIR, ancestors)
 const cleanRecords = cleanFiles(STATE_DIR, process.env.CLAUDE_CODE_SESSION_ID, ancestors)
 const answeredAt = () => Math.max(readTurnEnd(answerMarkers), readClean(cleanRecords)?.t ?? 0)
-// The private chat that last wrote: typing for turns it did not start, and subagents.
-let lastChat: string | undefined
+// The private chat that last wrote: typing for turns it did not start, and
+// subagents. Kept in last-chat.json by the server that polls, so a server that
+// starts later serves it before anyone writes; typing forgets a restored
+// person's chat Telegram refuses. See last-chat.ts.
+const lastChats = createLastChats({
+  file: join(STATE_DIR, LAST_CHAT_FILE),
+  botId: () => botId,
+  log: line => process.stderr.write(`telegram channel: ${line}\n`),
+  forget: chat_id => typing.forget(chat_id),
+})
 // The stuck notice, the idle backstop and their recovery. See alerts.ts.
 const ALERTS = alertConfig()
 for (const warning of ALERTS.warnings) process.stderr.write(warning)
@@ -312,11 +321,11 @@ const typingHeld = (chat_id: string): boolean => {
 const typing = createTyping({
   send: chat_id => {
     if (typingHeld(chat_id)) return
-    void bot.api.sendChatAction(chat_id, 'typing').catch(() => {})
+    void bot.api.sendChatAction(chat_id, 'typing').catch(err => { lastChats.refused(chat_id, err) })
   },
   turnEndedAt: () => readTurnEnd(turnEndFiles),
   busyAt: () => readBusyAt(busyMarkers),
-  chat: () => lastChat,
+  chat: () => lastChats.get(),
   subagentAt: () => readBusyAt(subagentMarkers),
   answeredAt,
   capMs: ALERTS.capMs,
@@ -427,7 +436,7 @@ function judged(err: unknown): unknown {
 }
 const agentStream = createAgentStream({
   readEvents: createEventReader(ancestors.map(pid => agentEventFile(STATE_DIR, pid)), false),
-  chat: () => notice(lastChat),
+  chat: () => notice(lastChats.get()),
   send: async (chat_id, text, form) => {
     try {
       if (form !== 'rich') return (await bot.api.sendMessage(chat_id, text, { disable_notification: true })).message_id
@@ -435,6 +444,8 @@ const agentStream = createAgentStream({
       comparePanel(sent, text, undefined)
       return sent.message_id
     } catch (err) {
+      // A restored person's chat Telegram refuses is served no longer.
+      lastChats.refused(chat_id, err)
       throw judged(err)
     }
   },
@@ -628,6 +639,14 @@ type GateResult =
   | { action: 'drop' }
   | { action: 'pair'; code: string; isResend: boolean }
 
+// Whether a private message from this chat would be admitted now, read-only:
+// the DM policy is not disabled and the chat is on allowFrom. admitted() asks
+// it for a private chat, and the chat kept in last-chat.json at the first
+// poll's start.
+function privateAdmitted(access: Access, chat_id: string): boolean {
+  return access.dmPolicy !== 'disabled' && listed(access.allowFrom, chat_id)
+}
+
 // Whether this sender reaches Claude from this chat now, read-only: it neither
 // pairs nor writes access.json. New messages (through gate()) and edits share
 // it; a button press asks it with no mention needed.
@@ -640,7 +659,7 @@ function admitted(access: Access, ctx: Context, mention = true): boolean {
   const senderId = String(from.id)
   const chatType = ctx.chat?.type
 
-  if (chatType === 'private') return listed(access.allowFrom, senderId)
+  if (chatType === 'private') return privateAdmitted(access, senderId)
 
   if (chatType === 'group' || chatType === 'supergroup') {
     const groupId = String(ctx.chat!.id)
@@ -1890,6 +1909,9 @@ let cameIn = new Set<string>()
 function shutdown(): void {
   if (shuttingDown) return
   shuttingDown = true
+  // In the same step: an event handled from here on moves no chat, and the
+  // file stays as it is for the next server. See last-chat.ts.
+  lastChats.close()
   // Every file work running now ends, and writes and hands on nothing.
   fileStop.abort()
   // Polling stops first, on every trigger: bot.stop() aborts the long poll in
@@ -2067,7 +2089,7 @@ async function press(ctx: Context): Promise<void> {
     answer()
     if (handed) {
       typing.start(chat_id)
-      if (msg.chat.type === 'private') lastChat = chat_id
+      if (msg.chat.type === 'private') lastChats.set({ chat_id, is_bot: ctx.from.is_bot, update_id, sent: stored?.sent ?? at, again: replaying.has(ctx.update) })
     }
     swapping = true
   }
@@ -2344,7 +2366,7 @@ bot.on('edited_message', async ctx => {
   const startedAt = Date.now()
   peers.learn(msg.from!)
   typing.start(chat_id)
-  if (msg.chat.type === 'private') lastChat = chat_id
+  if (msg.chat.type === 'private') lastChats.set({ chat_id, is_bot: msg.from!.is_bot, update_id: ctx.update.update_id, sent: (msg.edit_date ?? msg.date) * 1000, again: replaying.has(ctx.update) })
   // Through the sender's lane, so an edit never overtakes the message it
   // edits. Every batch waiting in the chat goes first, so the chat keeps its
   // order; an edit never joins a batch.
@@ -2395,7 +2417,7 @@ bot.on('message_reaction', async ctx => {
   // shutdown has begun nothing goes, and the next server replays it.
   if (!batcher.handOn(`${chat_id}:${r.user!.id}`, chat_id, { ...item, done: [done] }, undefined, true)) return
   typing.start(chat_id)
-  lastChat = chat_id
+  lastChats.set({ chat_id, is_bot: r.user!.is_bot, update_id: ctx.update.update_id, sent: r.date * 1000, again: replaying.has(ctx.update) })
 })
 
 type AttachmentMeta = {
@@ -2539,7 +2561,7 @@ async function handleInbound(
 
   // Typing indicator — signals "processing" until Claude's turn ends.
   typing.start(chat_id)
-  if (ctx.chat?.type === 'private') lastChat = chat_id
+  if (ctx.chat?.type === 'private') lastChats.set({ chat_id, is_bot: from.is_bot, update_id: ctx.update.update_id, sent: (ctx.message?.date ?? 0) * 1000, again: replaying.has(ctx.update) })
 
   // Ack reaction — lets the user know we're processing. Fire-and-forget.
   // Telegram only accepts a fixed emoji whitelist — if the user configures
@@ -2891,6 +2913,22 @@ async function resumeOwed(entry: OwedEntry): Promise<void> {
   handLate(ctx, f, arrived, end, false)
 }
 
+// The chat last-chat.json kept, served from the first poll's start when the
+// record is this bot's and the chat is let in now, with its kind for the
+// notice rule. Once per process: onStart runs again on every poll retry.
+// Nothing in it throws out of onStart. See last-chat.ts.
+let restored = false
+function restoreLastChat(bot_id: number): void {
+  if (restored) return
+  restored = true
+  try {
+    const kept = lastChats.restore(bot_id, chat_id => privateAdmitted(loadAccess(), chat_id))
+    if (kept?.is_bot) peers.recall(kept.chat_id, true)
+  } catch (err) {
+    process.stderr.write(`telegram channel: ${LAST_CHAT_FILE} not read: ${err}\n`)
+  }
+}
+
 // Retry polling with backoff on any error. Previously only 409 was retried —
 // a single ETIMEDOUT/ECONNRESET/DNS failure rejected bot.start(), the catch
 // returned, and polling stopped permanently while the process stayed alive
@@ -2915,6 +2953,10 @@ if (POLLING) pollLoop = (async () => {
           botId = info.id
           process.stderr.write(`telegram channel: polling as @${info.username}\n`)
           void bot.api.setMyCommands(COMMANDS, COMMAND_SCOPE).catch(() => {})
+          // After botId, which the record must name, and before the replay,
+          // whose events it orders; a getMe round trip after this server's
+          // SIGTERM to the old poller, so after that server's last write.
+          restoreLastChat(info.id)
           // After botUsername and botId, which the gate reads; before the
           // first poll.
           await replayArrivals()
