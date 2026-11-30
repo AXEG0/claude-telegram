@@ -189,6 +189,15 @@ const STEP_NAMES: Record<Step, string> = { getFile: 'getFile', download: 'downlo
 const stepNamed = (step: Step, text: string) => (text.includes(STEP_NAMES[step]) ? text : `${STEP_NAMES[step]}: ${text}`)
 const textOf = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
+// The step a work read back from its result line gave up in, which that line
+// does not keep. Its steps ran in order, so it is the last one its tries name.
+// A line with no tries ran each step once, so whichever step it was counts one
+// try: the transcription when the file was saved, else the download.
+export function failedStep(tries: Tries | undefined, saved: boolean): keyof Steps {
+  const named = (['transcribe', 'download', 'getFile'] as const).find(step => tries?.[step] !== undefined)
+  return named ?? (saved ? 'transcribe' : 'download')
+}
+
 // What a work that gave up says: its last cause, the tries of the step it
 // failed in, and that the server gave up.
 export function gaveUp(work: FileWork): string {
@@ -394,6 +403,9 @@ function withinWindow(opts: WorkOpts, run: (job: Job) => Promise<Omit<FileWork, 
     }), Math.max(0, from + markMs - Date.now()))
   })
   let endTimer: ReturnType<typeof setTimeout> | undefined
+  // The server's stop, which the work's end takes off the signal, so a server's
+  // lifetime signal holds no listener for a work that has ended.
+  let onStop: (() => void) | undefined
   const end = new Promise<Omit<FileWork, 'steps'> & { steps?: Steps }>(resolve => {
     const finish = (reason: string) => {
       const steps = stepsNow()
@@ -402,7 +414,10 @@ function withinWindow(opts: WorkOpts, run: (job: Job) => Promise<Omit<FileWork, 
     }
     endTimer = setTimeout(() => finish(job.reason ?? still(endAt - from)), Math.max(0, endAt - Date.now()))
     if (opts.signal?.aborted) finish('the server is shutting down')
-    else opts.signal?.addEventListener('abort', () => finish('the server is shutting down'), { once: true })
+    else {
+      onStop = () => finish('the server is shutting down')
+      opts.signal?.addEventListener('abort', onStop, { once: true })
+    }
   })
   late = Promise.race([
     run(job).catch(err => ({ reason: textOf(err), ...(job.failed ? { failed: job.failed } : {}) })),
@@ -411,7 +426,10 @@ function withinWindow(opts: WorkOpts, run: (job: Job) => Promise<Omit<FileWork, 
     const steps = 'steps' in out && out.steps ? out.steps : { ...job.steps }
     const path = out.path ?? (out.reason !== undefined ? job.saved : undefined)
     return { ...out, ...(path !== undefined ? { path } : {}), steps, ...triesOf(job.tries) }
-  }).finally(() => clearTimeout(endTimer))
+  }).finally(() => {
+    clearTimeout(endTimer)
+    if (onStop) opts.signal?.removeEventListener('abort', onStop)
+  })
   return Promise.race([late, mark]).finally(() => clearTimeout(markTimer))
 }
 

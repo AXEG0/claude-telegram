@@ -1547,4 +1547,21 @@ describe.skipIf(process.platform !== 'linux')('an owed entry at a start, and dow
     await until(() => channel.exited(), EXIT_MS)
     expect(calls(dir).filter(c => c.method === 'getFile')).toHaveLength(1)
   }, 30000)
+
+  test('I54 an owed note whose result line is a give-up sends it as the late event with its tries: the count of the step it gave up in, or one try when the line holds none', async () => {
+    const dir = state()
+    const note = voice(1, OWNER, 'v1')
+    const clip = voice(2, OWNER, 'v2')
+    const end = Date.now() + 30 * 60_000
+    const tried = { line: 'result', update_id: 1, at: Date.now(), outcome: 'untranscribed', reason: 'transcription HTTP 500: busy', path: join(dir, 'inbox', '1-u-v1.ogg'), tries: { getFile: 3, download: 1, transcribe: 7 } }
+    const once = { line: 'result', update_id: 2, at: Date.now(), outcome: 'untranscribed', reason: 'download HTTP 404' }
+    writeRecord(dir, [startLine(note), owedDone(note, end), tried, startLine(clip), owedDone(clip, end), once])
+    const channel = server(dir)
+    await channel.ready()
+    await until(() => lateLines(dir, 1).length === 1 && lateLines(dir, 2).length === 1, 6000)
+    expect(lateOf(channel, '101').map(n => n.meta.transcript_error)).toEqual(['transcription HTTP 500: busy, the server gave up after 7 tries'])
+    expect(lateOf(channel, '102').map(n => n.meta.transcript_error)).toEqual(['download HTTP 404, the server gave up after 1 try'])
+    expect(['getFile', 'download', 'transcribe'].some(m => called(dir, m))).toBe(false)
+    await channel.close()
+  }, 30000)
 })

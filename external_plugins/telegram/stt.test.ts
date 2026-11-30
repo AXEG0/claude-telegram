@@ -101,15 +101,6 @@ describe('transcribeTelegramFile', () => {
     expect(r.reason).toBe(`file is ${STT_MAX_BYTES + 1} bytes`)
     expect(asked).toBe(false)
   })
-
-  test('a transcription the API refuses for good comes back as the reason, so the message goes through untranscribed', async () => {
-    const inboxDir = scratch()
-    const f = fakeFetch(url => (url.includes('api.telegram.org') ? new Response(new Uint8Array([1])) : new Response('no', { status: 400 })))
-    const r = await transcribeTelegramFile({ api, token: 'T', inboxDir, fileId: 'f', mime: 'audio/ogg', cfg, fetchImpl: f.impl })
-    expect(r.text).toBeUndefined()
-    expect(r.reason).toBe('transcription HTTP 400: no')
-    expect(r.late).toBeUndefined()
-  })
 })
 
 // The file work under fake timers, with the default mark and window: each
@@ -402,8 +393,11 @@ describe('the file work, its retries and its two marks', () => {
       if (!isDownload(String(input))) return new Response('spoken')
       tries++
       let n = 0
+      // A stream the work cancels holds no chunk for later.
+      let cancelled = false
       return new Response(new ReadableStream<Uint8Array>({
-        pull: c => new Promise<void>(resolve => setTimeout(() => { if (n++ < 5) c.enqueue(new Uint8Array([n])); else c.close(); resolve() }, 100_000)),
+        pull: c => new Promise<void>(resolve => setTimeout(() => { if (cancelled) return resolve(); if (n++ < 5) c.enqueue(new Uint8Array([n])); else c.close(); resolve() }, 100_000)),
+        cancel: () => { cancelled = true },
       }))
     }) as typeof fetch
     const t2 = Date.now()
@@ -541,7 +535,11 @@ describe('the file work, its retries and its two marks', () => {
     // made, as on a full disk, names it too, and ends at once.
     const blocked = join(inbox(), 'inbox')
     writeFileSync(blocked, 'a file where the inbox should be')
-    const unsaved = await transcribeTelegramFile({ api: { getFile: async () => file() }, token: 'T', inboxDir: blocked, fileId: 'f', mime: 'audio/ogg', cfg, fetchImpl: failing(200, () => new Response('unused')) })
+    const t3 = Date.now()
+    const unsavedWork = transcribeTelegramFile({ api: { getFile: async () => file() }, token: 'T', inboxDir: blocked, fileId: 'f', mime: 'audio/ogg', cfg, fetchImpl: failing(200, () => new Response('unused')) })
+    expect(await settle(unsavedWork, 1000)).toBe(true)
+    expect(Date.now() - t3).toBe(0)
+    const unsaved = await unsavedWork
     expect(unsaved.reason).toStartWith('download: ')
     expect(unsaved.reason).toMatch(/EEXIST|ENOTDIR/)
     expect(unsaved.path).toBeUndefined()
@@ -679,6 +677,39 @@ describe('the file work, its retries and its two marks', () => {
     expect(await settle(call, 1000)).toBe(true)
     await expect(call).rejects.toThrow('the server is shutting down')
     expect(signals[0]!.aborted).toBe(true)
+  })
+
+  test('S17 a file work that ends takes its listener off the server\'s stop signal, whether it gave the transcript or gave up', async () => {
+    jest.useFakeTimers()
+    const { signal } = new AbortController()
+    const added: unknown[] = []
+    const removed: unknown[] = []
+    const add = signal.addEventListener.bind(signal)
+    const remove = signal.removeEventListener.bind(signal)
+    signal.addEventListener = ((type: string, fn: EventListener, o?: AddEventListenerOptions) => { added.push(fn); add(type, fn, o) }) as typeof signal.addEventListener
+    signal.removeEventListener = ((type: string, fn: EventListener, o?: EventListenerOptions) => { removed.push(fn); remove(type, fn, o) }) as typeof signal.removeEventListener
+    const reasons: (string | undefined)[] = []
+    for (const stt of [() => new Response('spoken'), () => new Response('no', { status: 400 })]) {
+      const w = transcribeTelegramFile({ api: lookups([]).api, token: 'T', inboxDir: inbox(), fileId: 'f', mime: 'audio/ogg', cfg, signal, fetchImpl: fakeFetch(url => (isDownload(url) ? new Response(new Uint8Array([1])) : stt())).impl, log: () => {} })
+      expect(await settle(w, 1000)).toBe(true)
+      reasons.push((await w).reason)
+    }
+    expect(reasons).toEqual([undefined, 'transcription HTTP 400: no'])
+    expect(added).toHaveLength(2)
+    expect(removed).toEqual(added)
+  })
+
+  test('a transcription the API refuses for good comes back as the reason, so the message goes through untranscribed', async () => {
+    jest.useFakeTimers()
+    const f = fakeFetch(url => (isDownload(url) ? new Response(new Uint8Array([1])) : new Response('no', { status: 400 })))
+    const t0 = Date.now()
+    const w = transcribeTelegramFile({ api: lookups([]).api, token: 'T', inboxDir: inbox(), fileId: 'f', mime: 'audio/ogg', cfg, fetchImpl: f.impl, log: () => {} })
+    expect(await settle(w, 1000)).toBe(true)
+    expect(Date.now() - t0).toBe(0)
+    const r = await w
+    expect(r.text).toBeUndefined()
+    expect(r.reason).toBe('transcription HTTP 400: no')
+    expect(r.late).toBeUndefined()
   })
 })
 

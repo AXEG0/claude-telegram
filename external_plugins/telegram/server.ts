@@ -24,7 +24,7 @@ import { homedir } from 'os'
 import { execFileSync } from 'child_process'
 import { basename, join, resolve } from 'path'
 import { ancestorPids, answerFiles, busyFiles, createTyping, markerFiles, readBusyAt, readTurnEnd, REFRESH_MS, subagentFiles } from './typing.ts'
-import { createDownloads, fetchPhoto, gaveUp, inboxId, STT_KINDS, sttConfig, transcribeTelegramFile, type FileWork } from './stt.ts'
+import { createDownloads, failedStep, fetchPhoto, gaveUp, inboxId, STT_KINDS, sttConfig, transcribeTelegramFile, type FileWork } from './stt.ts'
 import { createArrivals, PERMISSION_NOT_REPLAYED, type DoneSeed, type OwedEntry, type ReplayEntry, type ResultLine, type ResultSeed } from './arrivals.ts'
 import { AGENT_TICK_MS, agentEventFile, CHAT_GAP_MS, CLOSING_EDIT_MS, createAgentStream, createEventReader } from './agents.ts'
 import { createPanelStore } from './panels.ts'
@@ -2863,7 +2863,7 @@ async function resumeOwed(entry: OwedEntry): Promise<void> {
       steps: {},
       ...(str(r.path) !== undefined ? { path: r.path } : {}),
       ...(ok && !f.photo ? { text: r.text, ...(str(r.transcribed_by) !== undefined ? { model: r.transcribed_by } : {}) } : {}),
-      ...(!ok ? { reason: str(r.reason) ?? 'unknown' } : {}),
+      ...(!ok ? { reason: str(r.reason) ?? 'unknown', failed: failedStep(r.tries, str(r.path) !== undefined) } : {}),
       ...(r.tries ? { tries: r.tries } : {}),
     }
     return handLate(ctx, f, arrived, end, false)

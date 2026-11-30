@@ -491,8 +491,9 @@ try's reason, or the step still running, such as `getFile still running after
 300 s`. In a slow spell a text sent after a slow note waits for it up to those
 300 seconds, where it once followed the note's first failure.
 
-The work runs on until an hour from the arrival, then one more event follows
-for each message listed, under its own `message_id`, marked `late="true"`:
+The work runs on for up to an hour from the arrival; once it ends, one more
+event follows for each message listed, under its own `message_id`, marked
+`late="true"`:
 
 ```
 <channel source="plugin:telegram:telegram" chat_id="1" message_id="10" user="owner" user_id="1" ts="2026-10-11T12:00:00.000Z" late="true" transcribed_by="gpt-transcribe" audio_path="..." attachment_kind="voice" text_path="...">
