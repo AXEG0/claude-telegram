@@ -198,18 +198,23 @@ const turns = async () => { for (let i = 0; i < 3; i++) await turn() }
 export type MoveKind = 'step' | 'jump' | 'settle'
 // One move of the clock to `to`, returning what a failed check names, if
 // any. Step 1 takes what reached the process at the moment the clock stands
-// at: `wake` lets a held poll look for a round, then three turns of the event
-// loop run what is queued. The checks run before the clock moves, and in a
-// jump a kept timer due before the target fails it: the process took
-// something its last settle did not see. A settle is step 1 alone. Step 2
-// moves from timer to timer up to `to`, each timer at its own moment and in
-// its order, three turns after each, a stop timer at `to` keeping the clock
-// from passing it, the checks before each advance and at the move's end. A
-// failed check stops the move where it stands.
+// at: in a step or a settle, `wake` lets a held poll look for a round, then
+// three turns of the event loop run what is queued. A jump wakes no held
+// poll: the settle right before it took every round written by then, and the
+// harness settles again for one written since, so the only round its step 1
+// could find is one another server writes during the same jump, at its
+// target, while this process's clock still stands at the jump's start. The
+// checks run before the clock moves, and in a jump a kept timer due before
+// the target fails it: the process took something its last settle did not
+// see. A settle is step 1 alone. Step 2 moves from timer to timer up to
+// `to`, each timer at its own moment and in its order, three turns after
+// each, a stop timer at `to` keeping the clock from passing it, the checks
+// before each advance and at the move's end. A failed check stops the move
+// where it stands.
 export async function move(timers: Timers, to: number, kind: MoveKind, wake: () => void = () => {}): Promise<string | undefined> {
   timers.moving(true)
   try {
-    wake()
+    if (kind !== 'jump') wake()
     await turns()
     const first = timers.check()
     if (first) return `${first}, before the clock moved`

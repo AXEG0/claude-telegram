@@ -7,19 +7,19 @@
 // timeline, and it moves only when the test asks: the test writes the time to
 // move to, and the move's kind, into clock/<pid> in the state folder and sends
 // SIGUSR2. Each move first takes what reached the server at the moment the
-// clock stands at, a held poll looking for a round included; a settle is that
-// alone. A step or a jump then moves from timer to timer, so each timer fires
-// at its own due time and in its order, and the work a timer starts, an
-// awaited sleep's next step included, runs before the next timer. The checks
-// of timers.ts run before the clock moves, before each timer and at the
-// move's end, and a failed one stops the move. It writes where it stopped, the
-// earliest moment a timer falls due, both counts of timers and what a failed
-// check names to clock/<pid>.now, and the earliest moment alone to
-// clock/<pid>.due, also whenever it changes outside a move. The test moves
+// clock stands at, a held poll looking for a round included in a step or a
+// settle; a settle is that alone. A step or a jump then moves from timer to
+// timer, so each timer fires at its own due time and in its order, and the work
+// a timer starts, an awaited sleep's next step included, runs before the next
+// timer. The checks of timers.ts run before the clock moves, before each timer
+// and at the move's end, and a failed one stops the move. It writes where it
+// stopped, the earliest moment a timer falls due, both counts of timers and
+// what a failed check names to clock/<pid>.now, and the earliest moment alone
+// to clock/<pid>.due, also whenever it changes outside a move. The test moves
 // every server to the same time, so a server that started while the clock was
-// moving catches up on its next move. What the server has taken from its
-// input, in bytes, and whether the input ended, it writes to clock/<pid>.input:
-// the test moves the clock only once each server has taken all it wrote, so a
+// moving catches up on its next move. What the server has taken from its input,
+// in bytes, and whether the input ended, it writes to clock/<pid>.input: the
+// test moves the clock only once each server has taken all it wrote, so a
 // request is read at the time the test wrote it. The bytes it has handed each
 // of its two outputs it writes to clock/<pid>.output: the test moves the clock
 // only once it has read them.

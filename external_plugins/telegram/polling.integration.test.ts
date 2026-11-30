@@ -1137,8 +1137,9 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     // The server sends the orphan its SIGTERM as it starts, before it reads
     // initialize; its exit, which no count of the harness covers, is awaited
     // directly, bounded by the case's own limit.
-    if (orphan.exitCode === null && orphan.signalCode === null) await new Promise(resolve => orphan.once('exit', resolve))
-    expect(orphan.signalCode).toBe('SIGTERM')
+    const ended = orphan.exitCode !== null || orphan.signalCode !== null ? orphan.signalCode
+      : await new Promise<string | null>(resolve => orphan.once('exit', (_, signal) => resolve(signal)))
+    if (ended !== 'SIGTERM') throw new Error(`the orphan ended on ${ended}, not on SIGTERM`)
     expect(channel.stderr()).toContain(`replacing stale poller pid=${orphan.pid}`)
     await channel.close()
 

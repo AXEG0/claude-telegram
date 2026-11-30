@@ -183,8 +183,12 @@ test('a kept timer Bun no longer holds fails the count check at once, and with a
 
 test('a jump whose earliest moment falls before its target after step 1 stops before the clock moves, naming the moment and the target', async () => {
   setTimeout(() => {}, 5000)
-  const wake = () => { setTimeout(() => {}, 50) }
-  expect(await move(timers, T0 + 5000, 'jump', wake)).toBe(`a timer falls due at ${T0 + 50}, before the jump's target ${T0 + 5000}`)
+  // Work that lands as the jump starts, which its step 1 runs, sets a timer
+  // the settle before it never saw. A jump wakes no held poll.
+  let woken = false
+  setImmediate(() => { setTimeout(() => {}, 50) })
+  expect(await move(timers, T0 + 5000, 'jump', () => { woken = true })).toBe(`a timer falls due at ${T0 + 50}, before the jump's target ${T0 + 5000}`)
+  expect(woken).toBe(false)
   expect(Date.now()).toBe(T0)
   // The same jump with nothing taken in step 1 moves to its target.
   jest.clearAllTimers()

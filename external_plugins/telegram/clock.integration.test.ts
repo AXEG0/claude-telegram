@@ -13,6 +13,9 @@ import { asSeconds, calls, cleanup, deliver, driveClock, EXIT_MS, LONG_POLL_MS, 
 afterEach(cleanup)
 
 const OWNER = { id: 1, is_bot: false, first_name: 'Owner' }
+// The receiving bot of a bridge, as it knows itself; the sending bot is the
+// stand-in's own, test_bot, id 123.
+const RECEIVER = { id: 7090, is_bot: true, first_name: 'Receiver', username: 'receiving_bot' }
 const DM = { id: 1, type: 'private' }
 const SEND_ONLY = ['claude', '-p', 'hello']
 const now = () => Math.floor(Date.now() / 1000)
@@ -74,7 +77,7 @@ describe('on the driven clock', () => {
   test('an idle polling server takes one poll per 30 s, each held to its timeout, and a round written while one is held is taken at that moment by a settle before any move, whether the test writes it between waits or a wait\'s condition writes it during a settle, into its round file or its bridge folder', async () => {
     const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1', '123'] })
     const bridge = join(dir, 'bridge')
-    const srv = await polling(dir, { TELEGRAM_TEST_BRIDGE: JSON.stringify({ dir: bridge, me: { id: 7090, is_bot: true, first_name: 'Receiver', username: 'receiving_bot' } }) })
+    const srv = await polling(dir, { TELEGRAM_TEST_BRIDGE: JSON.stringify({ dir: bridge, me: RECEIVER }) })
     await wait(LONG_POLL_MS * 3 + 5000)
     expect(asSeconds(pollGaps(dir), [30, 30, 30], 50)).toEqual([30, 30, 30])
 
@@ -119,6 +122,39 @@ describe('on the driven clock', () => {
     await srv.close()
   }, 30000)
 
+  test('a jump wakes no held poll, so a round another server writes at the jump\'s target reaches a server slow to start that jump at that moment, never before it', async () => {
+    const receiverDir = state({ dmPolicy: 'allowlist', allowFrom: ['1', '123'] })
+    const bridge = join(receiverDir, 'bridge')
+    const receiver = await polling(receiverDir, { TELEGRAM_TEST_BRIDGE: JSON.stringify({ dir: bridge, me: RECEIVER }) })
+    const pid = await serverPid(receiver)
+    const senderDir = state({ dmPolicy: 'allowlist', allowFrom: ['1', String(RECEIVER.id)] })
+    const sender = start(senderDir, SEND_ONLY, {
+      TELEGRAM_TEST_USERS: JSON.stringify({ [RECEIVER.id]: RECEIVER }),
+      TELEGRAM_TEST_BRIDGE: JSON.stringify({ dir: bridge, username: RECEIVER.username }),
+      TELEGRAM_TEST_RULES: JSON.stringify([{ method: 'sendMessage', preMs: 2000 }]),
+    })
+    await sender.ready()
+    const sent = sender.request('tools/call', { name: 'reply', arguments: { chat_id: String(RECEIVER.id), text: 'from the sender' } }, 10_000)
+    // After each settle, the receiver is held stopped for 300 ms of real time,
+    // so the sender's part of the jump that follows, its send at the jump's
+    // target included, runs before the receiver's starts.
+    let heldAt = -1
+    await until(() => {
+      const log = moves()
+      const last = log.at(-1)
+      if (last?.kind === 'settle' && last.at === Date.now() && heldAt !== log.length) {
+        heldAt = log.length
+        process.kill(pid, 'SIGSTOP')
+        void realSleep(300).then(() => process.kill(pid, 'SIGCONT'))
+      }
+      return receiver.inbound().length === 1
+    }, 10_000)
+    expect((await sent).result.isError).not.toBe(true)
+    const written = calls(senderDir).find(c => c.method === 'sendMessage')!.at
+    expect(startLines(receiverDir).find(l => l.update_id === 1001)!.arrived).toBe(written)
+    expect(receiver.inbound()[0]!.content).toBe('from the sender')
+  }, 30000)
+
   test('no move passes the limit of a running wait: an until with a 5 s limit beside a 60 s wait fails 5 s on, and the 60 s wait ends at its own moment', async () => {
     const srv = await polling(state())
     const t0 = Date.now()
@@ -155,12 +191,16 @@ describe('on the driven clock', () => {
     const srv = await sender(dir)
     const pid = await serverPid(srv)
     const counted = () => clockFile(dir, pid, 'output') as { out: number; err: number }
-    const listed = moves().length
-    const tools = await srv.request('tools/list', {})
-    expect(tools.result.tools.length).toBeGreaterThan(0)
-    expect(moves().slice(listed).map(m => m.kind)).toEqual(['after'])
-    expect(counted().out).toBe(srv.outputRead().out)
-    expect(counted().err).toBeLessThanOrEqual(srv.outputRead().err)
+    // Each of many requests, so an answer left unread when a move is chosen
+    // shows in one of them.
+    for (let i = 0; i < 25; i++) {
+      const listed = moves().length
+      const tools = await srv.request('tools/list', {})
+      expect(tools.result.tools.length).toBeGreaterThan(0)
+      expect(moves().slice(listed).map(m => m.kind)).toEqual(['after'])
+      expect(counted().out).toBe(srv.outputRead().out)
+      expect(counted().err).toBeLessThanOrEqual(srv.outputRead().err)
+    }
 
     mkdirSync(join(dir, 'inbox'))
     const words = join(dir, 'inbox', 'words.txt')
@@ -173,6 +213,9 @@ describe('on the driven clock', () => {
     expect(sent.result.isError).not.toBe(true)
     expect(moves().slice(replied).map(m => m.kind)).toEqual(['after', 'after'])
     expect(counted().out).toBe(srv.outputRead().out)
+    // The copy line among them: a count that missed the error output would
+    // still be at most what the test read, so it must have counted something.
+    expect(counted().err).toBeGreaterThan(0)
     expect(counted().err).toBeLessThanOrEqual(srv.outputRead().err)
     await srv.close()
   }, 30000)
