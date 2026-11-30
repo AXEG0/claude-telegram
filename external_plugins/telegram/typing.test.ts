@@ -340,6 +340,28 @@ describe('typing for a turn no message started', () => {
     h.work(); h.advance(10); h.typing.tick()
     expect(h.sent).toEqual([])
   })
+
+  test('a forgotten chat gets no further typing call, no stuck notice and no recovery, and a new message from it types again', () => {
+    const h = harness(10_000)
+    h.typing.start('5'); h.typing.start('7')
+    h.advance(4000); h.typing.tick()
+    expect(h.sent).toEqual(['5', '7', '5', '7'])
+    h.typing.forget('5')
+    h.advance(4000); h.typing.tick()
+    expect(h.sent.slice(4)).toEqual(['7'])
+    // Only the chat still typing reaches its cap.
+    h.advance(10_000); h.typing.tick()
+    expect(h.capped).toEqual(['7'])
+    // A capped chat forgotten before the model answers gets no recovery.
+    h.typing.forget('7')
+    h.advance(10); h.answer(); h.advance(10); h.typing.tick()
+    expect(h.recovered).toEqual([])
+    expect(h.typing.active()).toEqual([])
+    const before = h.sent.length
+    h.typing.start('5')
+    h.advance(4000); h.typing.tick()
+    expect(h.sent.slice(before)).toEqual(['5', '5'])
+  })
 })
 
 describe('a subagent\'s tool calls', () => {
