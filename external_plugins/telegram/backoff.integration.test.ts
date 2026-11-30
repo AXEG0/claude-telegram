@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { asSeconds, cleanup, CONFLICT, conflicts, deliver, driveClock, pollGaps, start, state, until, wait } from './fixtures/harness.ts'
+import { asSeconds, cleanup, CONFLICT, conflicts, deliver, driveClock, LONG_POLL_MS, pollGaps, start, state, until, wait } from './fixtures/harness.ts'
 import fixture from './fixtures/channel-argv.json'
 
 beforeEach(driveClock)
@@ -15,7 +15,8 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     const channel = start(dir, fixture.argv, conflicts([{ method: 'getUpdates', times: 16, error: CONFLICT }]))
     await channel.ready()
     const waits = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 15]
-    await until(() => pollGaps(dir).length > waits.length, 160_000)
+    // The first answered poll is held to its timeout before the next.
+    await until(() => pollGaps(dir).length > waits.length, 160_000 + LONG_POLL_MS)
     expect(asSeconds(pollGaps(dir).slice(0, waits.length), waits, 500)).toEqual(waits)
     deliver(dir, [{ message: { message_id: 10, date: Math.floor(Date.now() / 1000), from: { id: 1, is_bot: false, first_name: 'Owner' }, chat: { id: 1, type: 'private' }, text: 'after the conflict' } }])
     await until(() => channel.inbound().length === 1, 5000)

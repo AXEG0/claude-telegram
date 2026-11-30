@@ -7,6 +7,7 @@ import { pollFetch } from '../deadline.ts'
 import { BOT_CAPTION_MAX, captionLength, telegramClean, telegramTrim } from '../bots.ts'
 import { PHOTO_MAX_BYTES } from '../photo.ts'
 import { SENDS } from './sends.ts'
+import { installed } from './timers.ts'
 import { requestFields } from './uploads.ts'
 
 // The byte count of each file an upload carries, by its field, kept beside
@@ -138,7 +139,13 @@ let nextId = chats.ids
 // the transcription endpoint (see
 // TELEGRAM_TEST_FILES) obey rules too, under the methods `download` and
 // `transcribe`: their `error` answers with error_code as the HTTP status and
-// `body`, if set, as the raw body.
+// `body`, if set, as the raw body. Two fields serve the driven clock's own
+// tests (fixtures/timers.ts) and nothing the plugin reads: answering a call
+// it matches, `aroundMs` sets a timer of that many milliseconds by Bun's
+// faked setTimeout as it stood before the clock's record wrapped it, a timer
+// the record never sees, and `strayMs` sets one through the record and clears
+// it by Bun's faked clearTimeout as it stood before, a timer the record keeps
+// and Bun no longer holds.
 type Rule = {
   method: string | string[]
   has?: string | string[]
@@ -158,6 +165,8 @@ type Rule = {
   richless?: boolean
   richCut?: number
   richEntities?: boolean
+  aroundMs?: number
+  strayMs?: number
   // Answers a send that names no topic as Telegram answers one it put in a
   // topic (topic: message_thread_id and is_topic_message), or in a reply
   // thread of a supergroup without topics (thread: message_thread_id alone).
@@ -337,26 +346,80 @@ function started(): number[] {
   }
 }
 
-// TELEGRAM_TEST_LONG_POLL=1 holds each long poll (a getUpdates carrying a
-// timeout, which grammY's own closing getUpdates lacks) the way Telegram
-// does: until the test writes a round of updates, or the poll's timeout. The
-// hold races the request's abort signal, as a real fetch would: an aborted
-// poll rejects, is logged as aborted and reads no round.
-const LONG_POLL = process.env.TELEGRAM_TEST_LONG_POLL === '1'
-async function holdPoll(payload: Record<string, unknown>, signal: AbortSignal | null | undefined): Promise<void> {
+// The next round of updates for this bot, taken: the round the test wrote to
+// TELEGRAM_TEST_INBOUND, moved aside once read unless the poll's rule keeps
+// it, and the bridge's updates for this server (bridgeUpdates). A round that
+// cannot be moved aside, as in a folder the test made read-only, or that is
+// not whole JSON yet, counts as none. Undefined when there is none.
+function takeRound(keep: boolean): unknown[] | undefined {
+  let out: unknown[] | undefined
   const inbound = process.env.TELEGRAM_TEST_INBOUND
-  const end = Date.now() + Number(payload.timeout) * 1000
-  while (!(inbound && existsSync(inbound)) && Date.now() < end) {
-    if (signal?.aborted) break
-    await new Promise<void>(resolve => {
-      const timer = setTimeout(resolve, 10)
-      signal?.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
-    })
+  if (inbound && existsSync(inbound)) {
+    try {
+      const updates = JSON.parse(readFileSync(inbound, 'utf8'))
+      if (!keep) renameSync(inbound, `${inbound}.${process.pid}.${++rounds}`)
+      out = updates
+      remember(updates as unknown[])
+    } catch {}
   }
-  if (signal?.aborted) {
+  const fromBridge = bridgeUpdates()
+  if (fromBridge.length) {
+    out = [...(out ?? []), ...fromBridge]
+    remember(fromBridge)
+  }
+  return out
+}
+
+// Each long poll (a getUpdates carrying a timeout, which grammY's own closing
+// getUpdates lacks) is held the way Telegram holds it: until a round of
+// updates for the bot is written, by the test or by another server's send to
+// this bot, the poll's timeout passes, or its request is cut. It looks for a
+// round as it starts. On the driven clock (clock.ts) it holds one timer, at
+// its timeout, and looks again only when a move of the clock wakes it
+// (wakePolls), before the clock moves; on real time it looks every 10 ms. The
+// hold races the request's abort signal, as a real fetch would: an aborted
+// poll rejects, is logged as aborted and takes no round. A poll held to its
+// timeout looks once more and is answered with what it finds, or nothing.
+const DRIVEN = process.env.TELEGRAM_TEST_CLOCK_NOW !== undefined
+const looks = new Set<() => void>()
+export function wakePolls(): void {
+  for (const look of [...looks]) look()
+}
+async function holdPoll(payload: Record<string, unknown>, signal: AbortSignal | null | undefined, keep: boolean): Promise<unknown[] | undefined> {
+  const ms = Number(payload.timeout) * 1000
+  const got = signal?.aborted ? 'aborted' as const : await new Promise<unknown[] | undefined | 'aborted'>(resolve => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const finish = (value: unknown[] | undefined | 'aborted') => {
+      if (timer !== undefined) clearTimeout(timer)
+      looks.delete(look)
+      signal?.removeEventListener('abort', aborted)
+      resolve(value)
+    }
+    const look = () => { const round = takeRound(keep); if (round) finish(round) }
+    const aborted = () => finish('aborted')
+    const round = takeRound(keep)
+    if (round || !(ms > 0)) return resolve(round)
+    signal?.addEventListener('abort', aborted, { once: true })
+    if (DRIVEN) {
+      looks.add(look)
+      timer = setTimeout(() => finish(undefined), ms)
+      return
+    }
+    const end = Date.now() + ms
+    const tick = () => {
+      timer = undefined
+      const round = takeRound(keep)
+      if (round) return finish(round)
+      if (Date.now() >= end) return finish(undefined)
+      timer = setTimeout(tick, 10)
+    }
+    timer = setTimeout(tick, 10)
+  })
+  if (got === 'aborted') {
     appendFileSync(process.env.TELEGRAM_TEST_API_LOG!, JSON.stringify({ pid: process.pid, method: 'getUpdates', payload, at: Date.now(), aborted: true }) + '\n')
-    throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError')
+    throw signal?.reason ?? new DOMException('The operation was aborted.', 'AbortError')
   }
+  return got
 }
 
 // Telegram keeps a text message as the plugin's own rule keeps a caption,
@@ -633,6 +696,8 @@ const answerCall = (async (url: string | URL | Request, options: RequestInit | u
     ...(method === 'getUpdates' ? { started: started(), taken: taken() } : {}),
   }) + '\n')
   if (to) bridgeSend(method, payload)
+  if (rule?.aroundMs !== undefined) installed()?.around.setTimeout(() => {}, rule.aroundMs)
+  if (rule?.strayMs !== undefined) installed()?.around.clearTimeout(setTimeout(() => {}, rule.strayMs))
   if (rule?.hang) await hang(method, payload, options?.signal)
   if (rule?.holdMs) await Bun.sleep(rule.holdMs)
   if (refusal) return json({ ok: false, ...refusal })
@@ -671,26 +736,14 @@ const answerCall = (async (url: string | URL | Request, options: RequestInit | u
   if (method === 'getChatMember') return json(member(Number(payload.user_id)))
   if (method === 'getChat') return json(chat(payload.chat_id))
   if (method === 'getUpdates') {
-    if (rule?.holdMs) {}
-    else if (LONG_POLL && payload.timeout !== undefined) await holdPoll(payload, options?.signal)
-    else await Bun.sleep(25)
-    result = []
     // Each round of updates the test writes is delivered once, then moved
     // aside, so the test can write the next; a kept round stays.
-    const inbound = process.env.TELEGRAM_TEST_INBOUND
-    if (inbound && existsSync(inbound)) {
-      try {
-        const updates = JSON.parse(readFileSync(inbound, 'utf8'))
-        if (!rule?.keep) renameSync(inbound, `${inbound}.${process.pid}.${++rounds}`)
-        result = updates
-        remember(updates as unknown[])
-      } catch {}
-    }
-    const fromBridge = bridgeUpdates()
-    if (fromBridge.length) {
-      result = [...(result as unknown[]), ...fromBridge]
-      remember(fromBridge)
-    }
+    const keep = rule?.keep === true
+    let held: unknown[] | undefined
+    if (rule?.holdMs) {}
+    else if (payload.timeout !== undefined) held = await holdPoll(payload, options?.signal, keep)
+    else await Bun.sleep(25)
+    result = held ?? takeRound(keep) ?? []
   }
   return json({ ok: true, result })
 })
