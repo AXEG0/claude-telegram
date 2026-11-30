@@ -47,6 +47,8 @@ import { describeKey, keyId, keyOf, type Key } from './tags.ts'
 
 export const TAKEN_TOOL = 'arrivals_taken'
 export const IDLE_MS = 30_000
+// How often the server reads the idle rule, the guard and what leaves.
+export const TICK_MS = 1000
 export const ANNOUNCE_MS = 2 * 60_000
 export const KEEP_CAP = 1000
 export const KEEP_MS = 24 * 60 * 60 * 1000

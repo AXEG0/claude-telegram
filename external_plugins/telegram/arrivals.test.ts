@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { ARRIVALS_BOUND, createArrivals, KEPT_MS, PERMISSION_NOT_REPLAYED, TOO_OLD, type ArrivalsIo, type DoneSeed } from './arrivals.ts'
+import { ARRIVALS_BOUND, awaitingOf, createArrivals, KEPT_MS, parseArrivals, PERMISSION_NOT_REPLAYED, TOO_OLD, type ArrivalsIo, type DoneSeed } from './arrivals.ts'
 
 const T = 1_800_000_000_000
 // Each test's folders go when it ends.
@@ -463,5 +463,61 @@ describe('the record of arrivals', () => {
     start(rec, 5, 20_000)
     expect(kinds(`${path}.1`).slice(0, 6)).toEqual(['start:1', 'start:2', 'start:3', 'done:1', 'done:2', 'replayed:3'])
     expect(kinds(path)).toEqual(['start:4', 'start:5'])
+  })
+})
+
+// The key a line carries: [chat_id, message_id, ts, edited, late, reaction,
+// button].
+const K = (id: number, chat = '1') => [chat, String(id), new Date(T).toISOString(), null, null, null, null]
+const keyedDone = (id: number, key = K(id), rest: object = {}) => ({ ...doneRec(id), chat_id: '1', message_id: String(id), key, ...rest })
+const takenRec = (id: number, key = K(id)) => ({ line: 'taken', update_id: id, at: T, key })
+
+describe('what the session kept', () => {
+  test('17. a taken line parses, finishes its entry and opens none; open() keeps an entry whose done line carries key with no taken line under 24 hours, and not one taken, one without key, one 24 hours old or one closed not delivered; it says whether either file holds a recent taken line; the replay set is unchanged; an entry with a later keyless done line after its taken line awaits nothing', () => {
+    const path = file()
+    build(path, [
+      startRec(1), keyedDone(1),
+      startRec(2), keyedDone(2), takenRec(2),
+      startRec(3), doneRec(3),
+      startRec(4, T - KEPT_MS), keyedDone(4),
+      startRec(5), { line: 'done', update_id: 5, at: T, outcome: 'not delivered', reason: 'x' },
+      startRec(6),
+      takenRec(7),
+      startRec(8), keyedDone(8), takenRec(8), { ...doneRec(8), chat_id: '1', message_id: '8' },
+    ])
+    const rec = createArrivals(path, { now: () => T, log: () => {} })
+    const opened = rec.open()
+    expect(opened.awaiting.map(a => a.lines.map(l => l.update_id))).toEqual([[1]])
+    expect(opened.awaiting[0]).toMatchObject({ key: K(1), lines: [{ update_id: 1, message_id: '1', start: { update_id: 1 } }] })
+    expect(opened.recentTaken).toBe(true)
+    expect(opened.replay.map(e => e.update_id)).toEqual([6])
+    expect(rec.awaiting()).toEqual(opened.awaiting)
+    const parsed = parseArrivals(readFileSync(path, 'utf8'), 'arrivals.jsonl', () => {})
+    expect(parsed.filter(l => l.line === 'taken').length).toBe(3)
+    const quiet = file()
+    build(quiet, [startRec(1), keyedDone(1), { ...takenRec(1), at: T - KEPT_MS }])
+    expect(createArrivals(quiet, { now: () => T, log: () => {} }).open().recentTaken).toBe(false)
+  })
+
+  test('17. the lines of one key form one event when all but one name another message, as a burst\'s do, and stay an event each when each names the key\'s own, as two edits within a second do', () => {
+    const lines = parseArrivals([
+      startRec(1), keyedDone(1, K(2), { message_id: '1' }), startRec(2), keyedDone(2, K(2)),
+      startRec(3), keyedDone(3, K(9), { message_id: '9' }), startRec(4), keyedDone(4, K(9), { message_id: '9' }),
+    ].map(r => JSON.stringify(r)).join('\n'), 'x', () => {})
+    expect(awaitingOf(lines, T).map(a => a.lines.map(l => l.update_id))).toEqual([[1, 2], [3], [4]])
+  })
+
+  test('18. a compaction keeps an awaiting entry under 24 hours whole but for its older result lines, and moves a taken one and a day-old one to the copy', () => {
+    const path = file()
+    const rec = createArrivals(path, { now: () => T, log: () => {}, bound: 1 })
+    build(path, [
+      startRec(1), resultRec(1, unheard(1)), resultRec(1, words(1)), keyedDone(1),
+      startRec(2), keyedDone(2), takenRec(2),
+      startRec(3, T - KEPT_MS), keyedDone(3),
+    ])
+    start(rec, 4)
+    expect(kinds(path)).toEqual(['start:1', 'result:1', 'done:1', 'start:4'])
+    expect(lines(path)[1]).toMatchObject(words(1))
+    expect(rec.open().awaiting.map(a => a.lines[0]!.update_id)).toEqual([1])
   })
 })

@@ -188,6 +188,26 @@ describe('the record of arrivals', () => {
     expect(readArrivals(dir).wholeFrom).toBe(D + 5 * S)
   })
 
+  test('19. where the hooks module reports, the copy is whole from its first taken line outside an owed entry; a keyed done line may be carried, and so may a keyless one of an update with a keyed one; with no key and no taken line, today\'s rule', () => {
+    const dir = folder()
+    const K = (id: number) => ['1', String(id), at(D), null, null, null, null]
+    const taken = (id: number, t: number) => JSON.stringify({ line: 'taken', update_id: id, at: t, key: K(id) })
+    // Every done line keyed; an owed entry's taken line first, a fresh one after.
+    put(dir, 'arrivals.jsonl.1', [start(1, D), done(1, D + S, { retrying_until: D + M, key: K(1) }), taken(1, D + 2 * S), start(2, D + 3 * S), done(2, D + 4 * S, { key: K(2) }), taken(2, D + 5 * S), start(3, D + 6 * S)])
+    expect(readArrivals(dir).wholeFrom).toBe(D + 5 * S)
+    // A keyed first done line and no taken line: the next line never carried.
+    put(dir, 'arrivals.jsonl.1', [start(1, D), done(1, D + S, { key: K(1) }), done(2, D + 2 * S), start(3, D + 3 * S)])
+    expect(readArrivals(dir).wholeFrom).toBe(D + 2 * S)
+    // No key and no taken line: as today.
+    put(dir, 'arrivals.jsonl.1', [start(1, D), done(1, D + S), start(2, D + 2 * S)])
+    expect(readArrivals(dir).wholeFrom).toBe(D + S)
+    // An entry compaction kept whole: a keyless done line written before the
+    // reports worked and a same-notification copy's keyed one; then a fresh
+    // taken line of another update.
+    put(dir, 'arrivals.jsonl.1', [start(1, D), done(1, D + S), done(1, D + 2 * S, { key: K(1) }), start(2, D + 3 * S), done(2, D + 4 * S, { key: K(2) }), taken(2, D + 5 * S)])
+    expect(readArrivals(dir).wholeFrom).toBe(D + 5 * S)
+  })
+
   test('E5: both entries of an update id Telegram gave twice, while the server replays the second alone', () => {
     const dir = folder()
     const lines = [start(1, D), done(1, D + S), start(1, D + 2 * S)]

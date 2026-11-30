@@ -49,7 +49,7 @@ import { allowlisted, asText, BOT_CAPTION_MAX, botReply, captionLength, CHAT_ID,
 import { cleanFiles, createFailureWatch, failureFiles, HOLD_MS, readClean } from './failures.ts'
 import { askOwner, NO_ASKS, ownerAnswers } from './asks.ts'
 import { createOwnerWords, disarm, DUE_TOOL, originMeta, OWNER_WORDS_INSTRUCTIONS, ownMessage, turnRecords } from './owner-words.ts'
-import { createTaken, TAKEN_TOOL, type Turn } from './taken.ts'
+import { createTaken, TAKEN_TOOL, TICK_MS as TAKEN_TICK_MS, type Turn } from './taken.ts'
 import { keyOf, type Key } from './tags.ts'
 import { createPermitReader, permitDetail, permitFile, permitText, type PermitEvent } from './permit.ts'
 import {
@@ -379,7 +379,7 @@ const taken = POLLING ? createTaken({
     })
   },
 }) : undefined
-if (taken) setInterval(() => taken.tick(), 1000).unref()
+if (taken) setInterval(() => taken.tick(), TAKEN_TICK_MS).unref()
 // Since when the recovery has waited on an unfinished failure record.
 let heldSince = 0
 setInterval(() => {

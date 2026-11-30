@@ -674,3 +674,31 @@ describe('as a command', () => {
     expect(c.stdout).toContain('per call: accepted, refused by code, no answer\n')
   })
 })
+
+describe('what the session took', () => {
+  test('40. an earlier server\'s entry and its copy through a handler print as one arrival, taken by the pipe and the session, sent again once and came in once; a same-notification copy counts once, sent again; an entry with a keyed done line and no taken line is not taken by the session; two entries of one id sent over 24 hours apart are two arrivals', () => {
+    const dir = folder()
+    const K = (id: number) => ['1', String(id), tg(D), null, null, null, null]
+    const taken = (id: number, t: number, key = K(id)) => JSON.stringify({ line: 'taken', update_id: id, at: t, key })
+    put(dir, 'arrivals.jsonl', [
+      // An earlier server's entry and its copy through a handler.
+      start(1, D + M, D + M, message(1, 501, D + M)), done(1, D + M + S, { message_id: '501', key: K(501) }),
+      start(1, D + M, D + 5 * M, message(1, 501, D + M)), done(1, D + 5 * M + S, { message_id: '501', key: K(501) }), taken(1, D + 5 * M + 2 * S, K(501)),
+      // A same-notification copy in its own entry.
+      start(2, D + 2 * M, D + 2 * M, message(1, 502, D + 2 * M)), done(2, D + 2 * M + S, { message_id: '502', key: K(502) }), done(2, D + 3 * M, { message_id: '502', key: K(502) }), taken(2, D + 3 * M + S, K(502)),
+      // Handed with its key, never taken.
+      start(3, D + 4 * M, D + 4 * M, message(1, 503, D + 4 * M)), done(3, D + 4 * M + S, { message_id: '503', key: K(503) }),
+      // One id, two updates a day apart.
+      start(4, D - 25 * H, D - 25 * H, message(1, 504, D - 25 * H)), done(4, D - 25 * H + S, { message_id: '504' }),
+      start(4, D + 6 * M, D + 6 * M, message(1, 505, D + 6 * M)), done(4, D + 6 * M + S, { message_id: '505' }),
+    ])
+    const out = run(dir, { from: D - 26 * H })
+    const s = summaryOf(out)
+    expect(s).toContain('arrivals: 5, 5 taken by the pipe to Claude Code (delivered 5), 2 taken by the session, 1 not\n  update 3 chat 1 message 503 text: not taken by the session\n')
+    expect(s).toContain('; sent again: 2\n')
+    expect(s).toContain('  came in, sent in the window: 5; replayed: 0; sent again: 2\n')
+    const rows = rowsOf(out).filter(r => r.includes(' in   update 1 '))
+    expect(rows).toEqual([`${at(D + M)} in   update 1 chat 1 message 501 text: sent ${tg(D + M)}, delay 0.0 s, sent again ${at(D + 5 * M)}, taken by the session ${at(D + 5 * M + 2 * S)}; handed ${at(D + 5 * M + S)}, delivered`])
+    expect(rowsOf(out).filter(r => r.includes(' in   update 4 ')).length).toBe(2)
+  })
+})

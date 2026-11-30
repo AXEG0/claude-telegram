@@ -14,19 +14,23 @@ export type Submit = { text: string; asUser?: true }
 // message, as Claude Code's mods declarations describe the event.
 export type AppendEvent = { door?: string; origin?: { kind: string; server?: string }; message: { content: unknown; [k: string]: unknown }; uuid?: string }
 
-export async function loadModule() {
+// also registers more hooks after the module's own, through the same on, as
+// a module that registers an event twice would.
+export async function loadModule(opts: { also?: (on: (event: string, ...rest: any[]) => void) => void } = {}) {
   const mod = await import(`../hooks/owner-words.ts?test=${Math.random()}`)
   const hooks = new Map<string, ((...args: any[]) => any)[]>()
   // Each event registered with no matcher, which Claude Code refuses to see
   // twice: the module then fails to load.
   const unmatched = new Set<string>()
-  mod.register((event: string, ...rest: any[]) => {
+  const on = (event: string, ...rest: any[]) => {
     const fn = rest.at(-1)
     const matched = rest.length === 2
     if (!matched && unmatched.has(event)) throw new Error(`on("${event}") is registered twice without a matcher`)
     if (!matched) unmatched.add(event)
     hooks.set(event, [...(hooks.get(event) ?? []), fn])
-  })
+  }
+  mod.register(on)
+  opts.also?.(on)
   let now = 1_000_000
   // The server's answers to owner_words_due, in order; a call with none
   // queued answers nothing due.
