@@ -3,7 +3,7 @@ import { spawn } from 'child_process'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { asSeconds, calls, children, cleanup, CONFLICT, conflicts, deliver, driveClock, inTexts, pollGaps, start, state, until, wait } from './fixtures/harness.ts'
+import { asSeconds, calls, children, cleanup, CONFLICT, conflicts, deliver, driveClock, inTexts, LONG_POLL_MS, pollGaps, start, state, until, wait } from './fixtures/harness.ts'
 import fixture from './fixtures/channel-argv.json'
 import { SENDS } from './fixtures/sends.ts'
 import { AGENT_TICK_MS, appendAgentEvent, agentEventFile, CHAT_GAP_MS } from './agents.ts'
@@ -1036,7 +1036,8 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     const dir = state()
     const channel = start(dir, fixture.argv)
     await channel.ready()
-    await until(() => calls(dir).some(call => call.method === 'getUpdates') && existsSync(join(dir, 'poll-heartbeat.json')))
+    // The first poll completes at its timeout and writes the heartbeat.
+    await until(() => calls(dir).some(call => call.method === 'getUpdates') && existsSync(join(dir, 'poll-heartbeat.json')), LONG_POLL_MS + 4000)
     const holder = readFileSync(join(dir, 'bot.pid'), 'utf8')
     const before = statSync(join(dir, 'bot.pid')).mtimeMs
     const sentBefore = calls(dir).length
@@ -1067,7 +1068,8 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
       { method: 'getUpdates', skip: 1, times: 3, error: CONFLICT },
     ]))
     await channel.ready()
-    await until(() => pollGaps(dir).length >= 7, 35_000)
+    // The completed poll between the runs is held to its timeout.
+    await until(() => pollGaps(dir).length >= 7, 35_000 + LONG_POLL_MS)
     const [a, b, c, , d, e, f] = pollGaps(dir)
     expect(asSeconds([a!, b!, c!, d!, e!, f!], [1, 2, 3, 1, 2, 3], 400)).toEqual([1, 2, 3, 1, 2, 3])
     await channel.close()
@@ -1115,8 +1117,9 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     const second = start(dir, fixture.argv)
     await second.ready()
     await until(() => first.child.exitCode !== null)
+    // The new holder's first poll completes at its timeout.
     await until(() => existsSync(join(dir, 'poll-heartbeat.json')) &&
-      JSON.parse(readFileSync(join(dir, 'poll-heartbeat.json'), 'utf8')).pid === Number(readFileSync(join(dir, 'bot.pid'), 'utf8')))
+      JSON.parse(readFileSync(join(dir, 'poll-heartbeat.json'), 'utf8')).pid === Number(readFileSync(join(dir, 'bot.pid'), 'utf8')), LONG_POLL_MS + 4000)
     expect(readFileSync(join(dir, 'bot.pid'), 'utf8')).not.toBe(previous)
     expect(second.stderr()).toContain(`replacing stale poller pid=${previous}`)
     expect(second.child.exitCode).toBeNull()
@@ -1131,7 +1134,11 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     writeFileSync(join(dir, 'bot.pid'), String(orphan.pid))
     const channel = start(dir, fixture.argv)
     await channel.ready()
-    await until(() => orphan.signalCode === 'SIGTERM')
+    // The server sends the orphan its SIGTERM as it starts, before it reads
+    // initialize; its exit, which no count of the harness covers, is awaited
+    // directly, bounded by the case's own limit.
+    if (orphan.exitCode === null && orphan.signalCode === null) await new Promise(resolve => orphan.once('exit', resolve))
+    expect(orphan.signalCode).toBe('SIGTERM')
     expect(channel.stderr()).toContain(`replacing stale poller pid=${orphan.pid}`)
     await channel.close()
 

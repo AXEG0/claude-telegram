@@ -12,7 +12,6 @@ import { ownerWrites, row, session } from './fixtures/session.ts'
 beforeEach(driveClock)
 afterEach(cleanup)
 
-const LONG_POLL = { TELEGRAM_TEST_LONG_POLL: '1' }
 const longPoll = (dir: string, offset: number) =>
   calls(dir).some(c => c.method === 'getUpdates' && c.payload.timeout !== undefined && c.payload.offset === offset && !(c as { aborted?: boolean }).aborted)
 
@@ -20,7 +19,7 @@ describe.skipIf(process.platform !== 'linux')('the server\'s shutdown', () => {
   test('an update that arrives after shutdown starts is never confirmed, with Claude Code gone and a batch pending', async () => {
     const dir = state()
     ownerWrites(dir, 'waiting in its batch')
-    const channel = start(dir, fixture.argv, LONG_POLL)
+    const channel = start(dir, fixture.argv)
     await channel.ready()
     // The first update is taken, its text waits 300 ms in its batch, and the
     // next long poll is on its way.
@@ -43,7 +42,7 @@ describe.skipIf(process.platform !== 'linux')('the server\'s shutdown', () => {
   test('with Claude Code alive, a text message still waiting in its batch at shutdown reaches Claude Code', async () => {
     const dir = state()
     ownerWrites(dir, 'waiting in its batch')
-    const channel = start(dir, fixture.argv, LONG_POLL)
+    const channel = start(dir, fixture.argv)
     await channel.ready()
     await until(() => longPoll(dir, 2), 6000)
     channel.child.stdin.end()

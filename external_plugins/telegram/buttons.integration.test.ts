@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import { join } from 'path'
 import fixture from './fixtures/channel-argv.json'
 import { SENDS } from './fixtures/sends.ts'
-import { calls, cleanup, deliver, driveClock, EXIT_MS, start, state, until, wait, type Call, type Server } from './fixtures/harness.ts'
+import { calls, cleanup, deliver, driveClock, EXIT_MS, LONG_POLL_MS, start, state, until, wait, type Call, type Server } from './fixtures/harness.ts'
 import { PASSING_LABELS, REFUSED_LABELS } from './fixtures/labels.ts'
 import { CLOSED, lock, NOT_ON_MESSAGE, PRESS_AGAIN, RECORD_MAX, textSha } from './buttons.ts'
 import { appendPermit, permitFile, permitText } from './permit.ts'
@@ -261,8 +261,9 @@ describe.skipIf(process.platform !== 'linux')('answer buttons in the running ser
     await wait(100)
     expect(existsSync(join(dir, 'poll-heartbeat.json'))).toBe(false)
     await refused()
-    // A completed poll writes the heartbeat.
-    await until(() => existsSync(join(dir, 'poll-heartbeat.json')), 6000)
+    // A completed poll writes the heartbeat; an idle one completes at its
+    // timeout.
+    await until(() => existsSync(join(dir, 'poll-heartbeat.json')), LONG_POLL_MS + 6000)
     await wait(100)
     const m = await ask(srv)
     ok(await tool(srv, 'edit_message', { chat_id: '1', message_id: String(m), buttons: [] }))

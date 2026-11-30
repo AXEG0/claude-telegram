@@ -18,7 +18,6 @@ describe.skipIf(process.platform !== 'linux')('the limit on a message\'s file wo
   test('I9 a download held past the limit sends the note on at 300 s with the reason, then the text sent after it', async () => {
     const dir = state()
     const channel = start(dir, fixture.argv, {
-      TELEGRAM_TEST_LONG_POLL: '1',
       TELEGRAM_STT_OPENAI_KEY: 'test-key',
       TELEGRAM_TEST_FILES: JSON.stringify({ v1: { path: 'voice/file_1.oga', text: 'a long note' } }),
       TELEGRAM_TEST_RULES: JSON.stringify([{ method: 'download', holdMs: FILE_LIMIT_MS + 10_000 }]),
