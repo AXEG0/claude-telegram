@@ -179,6 +179,9 @@ export type Typing = {
   pause(): void
   resume(): void
   active(): string[]
+  // Drops a chat, in every topic: no further typing call, stuck notice or
+  // recovery for it, until it starts again.
+  forget(chatId: string): void
 }
 
 export function createTyping(opts: {
@@ -283,6 +286,11 @@ export function createTyping(opts: {
     },
     active() {
       return [...since.keys()]
+    },
+    forget(chatId) {
+      // A refusal of the chat holds for each of its topics.
+      for (const key of [...since.keys()]) if (placeOf(key).chat === chatId) since.delete(key)
+      for (const key of [...capped.keys()]) if (placeOf(key).chat === chatId) capped.delete(key)
     },
   }
 }

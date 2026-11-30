@@ -807,11 +807,25 @@ directory.
 
 Telegram shows "typing…" while Claude's turn runs: from an inbound message, and
 for a turn something else started (the terminal, a finished subagent, a
-scheduled task, the owner's own-words copy) in the private chat that last wrote to the bot since the server
-started. Telegram drops the indicator after a few seconds or when the bot sends,
-so the server re-sends it while the turn runs. In a chat with topics it types
-in the topic the message came from, each topic on its own, and a turn something
-else started types in the topic the private chat last wrote from.
+scheduled task, the owner's own-words copy) in the private chat that last wrote
+to the bot, before or after a restart. Telegram drops the indicator after a few
+seconds or when the bot sends, so the server re-sends it while the turn runs.
+In a chat with topics it types in the topic the message came from, each topic
+on its own, and a turn something else started types in the topic the private
+chat last wrote from.
+The server that polls the bot keeps that chat, the topic it last wrote from,
+whether it is another bot's and which bot it wrote to, in `last-chat.json` in
+the state directory. A new server
+starts with it once Telegram names the bot as the same one and while
+`access.json` still lets that chat in, so a scheduled task's turn after a
+restart types there, in that topic, before anyone writes; a server in a
+session that did not load the channel types nowhere for such a turn. The first
+server after an update from a release that kept no chat waits for a private
+chat to write, as before, and one that kept no topic types in the chat with no
+topic. If Telegram refuses a kept person's chat, as it does once they have
+blocked the bot or when it no longer knows the chat, while it is still the chat
+served and before it writes again, the server stops typing there, in every
+topic, and removes the file, so the next restart starts with no chat.
 
 The plugin's hooks mark the session busy at the start and the end of each of
 Claude's tool calls but `owner_words_due` and on each prompt ([hooks/busy.ts](./hooks/busy.ts)), and
@@ -1108,8 +1122,9 @@ Code runs no hook when a shell ends; it appends `[exited with code N]` or
 that line. A successful `TaskStop` of a shell also ends its row.
 
 The message goes, without a notification, to the private chat that last wrote
-to the bot since the server started, or to `TELEGRAM_ALERT_CHAT` when that chat
-is [another bot's](#other-bots). Agents stay in the chat where they first
+to the bot, kept across restarts as [Typing](#typing) says, or to
+`TELEGRAM_ALERT_CHAT` when that chat is [another bot's](#other-bots). Agents
+stay in the chat where they first
 appeared. The stream checks every three seconds and sends or edits the message
 into a chat at most once every 12 seconds: 300 times an hour and 7,200 a day,
 below the roughly 10,800 sends and edits into a chat in 24 hours after which
