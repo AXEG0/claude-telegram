@@ -390,7 +390,6 @@ const taken = POLLING ? createTaken({
         if (seed.line === 'late') arrivals.write({ ...seed, outcome: 'not admitted' })
         else arrivals.replayed(seed.update_id)
       }
-      process.stderr.write(`telegram channel: a copy of update ${(item.done ?? []).map(s => s.update_id).join(',')} not sent: its sender is no longer let in\n`)
       return false
     }
     batcher.handOn(`resend:${item.meta.chat_id}`, item.meta.chat_id ?? '', item, undefined, true)
@@ -398,7 +397,8 @@ const taken = POLLING ? createTaken({
   },
   // An earlier server's event goes through its handler, as the start-up
   // replay hands one, save one of an entry whose file work ran past its
-  // hand-on, rebuilt from the record.
+  // hand-on, rebuilt from the record, which answers false when the access
+  // check refused it.
   replay: line => {
     if (line.retried) return rebuildCopy(line)
     const entry: ReplayEntry = { ...line.start, ...(line.result ? { result: line.result } : {}) }
@@ -2861,7 +2861,9 @@ async function handleInbound(
 // line, outcome not admitted. Only the server that polled the owner's note
 // passes own, so a resumed late transcript is never his own words. While the
 // server shuts down nothing is written or handed on: the entry stays owed.
-function handLate(ctx: Context, f: FileOf, arrived: number, end: Made, own: boolean): void {
+// False when the access check refused it, for a copy rebuilt from the record,
+// whose tracker lets it go.
+function handLate(ctx: Context, f: FileOf, arrived: number, end: Made, own: boolean): boolean | void {
   if (shuttingDown) return
   const msg = ctx.message!
   const chat_id = String(msg.chat.id)
@@ -2879,7 +2881,7 @@ function handLate(ctx: Context, f: FileOf, arrived: number, end: Made, own: bool
   }
   if (!admitted(loadAccess(), ctx)) {
     arrivals.write({ ...seed, outcome: 'not admitted' })
-    return
+    return false
   }
   const content = got && !photo ? `[transcript] ${end.text}` : f.label
   const item = {
@@ -2985,7 +2987,8 @@ async function replayArrivals(): Promise<void> {
 // server ran, or a recording with speech to text off, the give-up goes out at
 // once, however old the message; otherwise the work runs again from getFile
 // until the stored window's end. One server log line names what it does.
-async function resumeOwed(entry: OwedEntry): Promise<void> {
+// It answers what its late event's hand-on answers, which no caller reads.
+async function resumeOwed(entry: OwedEntry): Promise<boolean | void> {
   const id = entry.start.update_id
   const ctx = new Context(entry.start.update as Update, bot.api, bot.botInfo)
   const msg = ctx.message
@@ -3057,7 +3060,9 @@ function madeOfResult(f: FileOf, r: ResultLine): Made {
 //   with retrying_ids and retrying_until, on the event and on its done line.
 //   Its sender passes the access check first; a refusal writes a replayed
 //   line at once, outside any notification's then.
-function rebuildCopy(line: AwaitingLine): void {
+// False when the access check refused either event, which the tracker logs
+// and lets go.
+function rebuildCopy(line: AwaitingLine): boolean | void {
   if (shuttingDown) return
   const ctx = new Context(line.start.update as Update, bot.api, bot.botInfo)
   const msg = ctx.message
@@ -3078,8 +3083,7 @@ function rebuildCopy(line: AwaitingLine): void {
   // longer admitted gets nothing, and a replayed line ends its wait.
   if (!admitted(loadAccess(), ctx)) {
     arrivals.replayed(line.update_id)
-    process.stderr.write(`telegram channel: a copy of update ${line.update_id} rebuilt from the record not sent: its sender is no longer let in\n`)
-    return
+    return false
   }
   const chat_id = String(msg.chat.id)
   const from = msg.from

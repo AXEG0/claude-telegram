@@ -110,18 +110,21 @@ async function refusedFirst(s: Server, dir: string, id: number) {
   const handed = s.inbound().length
   expect(linesOf(dir, id).filter(l => l.line === 'done').map(l => Array.isArray(l.key))).toEqual([true])
   await report(s, [])
-  await idleCopy(s, id)
+  await idleCopy(s, id, 'refused')
   expect(s.inbound().length).toBe(handed)
   await until(() => linesOf(dir, id).some(l => l.line === 'replayed'), 2000)
   expect(linesOf(dir, id).map(l => l.line)).toEqual(['start', 'done', 'replayed'])
-  expect(s.stderr()).toContain(`a copy of update ${id} not sent: its sender is no longer let in`)
 }
-// The idle rule's 30 s, its copy of the event sent, and a second for a copy
-// that went to reach Claude.
-async function idleCopy(s: Server, id: number) {
+// The idle rule's 30 s and its copy of the event, logged as sent again or, its
+// sender refused, as not sent in place of that line; then a second for a
+// copy that went to reach Claude.
+async function idleCopy(s: Server, id: number, how: 'sent' | 'refused') {
+  const sent = new RegExp(`telegram channel: sent again by the idle rule [^\\n]*: update ${id} `)
+  const refused = new RegExp(`telegram channel: not sent again by the idle rule: update ${id} chat -?\\d+ message \\d+: its sender is no longer let in\\n`)
   await wait(IDLE_MS + STEP_MS)
-  await until(() => new RegExp(`sent again by the idle rule [^\\n]*: update ${id} `).test(s.stderr()), 2000)
+  await until(() => (how === 'sent' ? sent : refused).test(s.stderr()), 2000)
   await wait(1000)
+  expect(sent.test(s.stderr())).toBe(how === 'sent')
 }
 
 describe.skipIf(process.platform !== 'linux')('a copy sent again goes only to a sender still admitted', () => {
@@ -200,7 +203,7 @@ describe.skipIf(process.platform !== 'linux')('a copy sent again goes only to a 
     deliver(dir, [textIn(2, SENDER, GROUP, 'still let in')])
     await until(() => s.inbound().length === 2, 6000)
     await report(s, [])
-    await idleCopy(s, 2)
+    await idleCopy(s, 2, 'sent')
     expect(s.inbound().map(n => [n.content, n.meta.chat_id, n.meta.user_id])).toEqual([['before', '2', '2'], ['still let in', '-100', '1'], ['still let in', '-100', '1']])
     expect(linesOf(dir, 2).map(l => l.line)).toEqual(['start', 'done', 'done'])
     await s.close()
@@ -226,12 +229,11 @@ describe.skipIf(process.platform !== 'linux')('a copy sent again goes only to a 
     const handed = s.inbound().length
     setAccess(dir, { dmPolicy: 'allowlist', allowFrom: ['2'] })
     await report(s, [])
-    await idleCopy(s, 2)
+    await idleCopy(s, 2, 'refused')
     expect(s.inbound().length).toBe(handed)
     await until(() => linesOf(dir, 2).filter(l => l.line === 'late').length === 2, 2000)
     const late = linesOf(dir, 2).filter(l => l.line === 'late')
     expect(late.map(l => [l.outcome === 'not admitted', Array.isArray(l.key)])).toEqual([[false, true], [true, false]])
-    expect(s.stderr()).toContain('a copy of update 2 not sent: its sender is no longer let in')
     await s.close()
     await keepsNothing(dir)
   }, 90000)
@@ -257,11 +259,10 @@ describe.skipIf(process.platform !== 'linux')('a copy sent again goes only to a 
     const s = await server(dir)
     expect(s.stderr()).toContain('kept 1 event an earlier server handed')
     await report(s, [])
-    await idleCopy(s, 1)
+    await idleCopy(s, 1, 'refused')
     expect(s.inbound()).toEqual([])
     await until(() => linesOf(dir, 1).some(l => l.line === 'replayed'), 2000)
     expect(linesOf(dir, 1).map(l => l.line)).toEqual(['start', 'done', 'result', 'late', 'taken', 'replayed'])
-    expect(s.stderr()).toContain('a copy of update 1 rebuilt from the record not sent: its sender is no longer let in')
     expect(serverLog(dir)).not.toContain(WORDS)
     await s.close()
     await settled(dir, 5)
@@ -278,7 +279,7 @@ describe.skipIf(process.platform !== 'linux')('a copy sent again goes only to a 
     expect(s.stderr()).toContain('kept 1 event an earlier server handed')
     setAccess(dir, { dmPolicy: 'allowlist', allowFrom: ['2'] })
     await report(s, [])
-    await idleCopy(s, 1)
+    await idleCopy(s, 1, 'refused')
     expect(s.inbound()).toEqual([])
     await until(() => linesOf(dir, 1).some(l => l.line === 'replayed'), 2000)
     await s.close()
@@ -293,6 +294,49 @@ describe.skipIf(process.platform !== 'linux')('a copy sent again goes only to a 
     await s3.close()
   }, 60000)
 
+  test('departure 3. a refused copy starts no guard: with no key reported yet, a text whose sender was taken off allowFrom is refused, and a later text from a sender still let in, never reported, is still sent again after 30 s of idle', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1', '2'] })
+    const s = await server(dir)
+    await report(s, [])
+    deliver(dir, [textIn(1, SENDER, DM, WORDS)])
+    await until(() => s.inbound().length === 1, 6000)
+    setAccess(dir, { dmPolicy: 'allowlist', allowFrom: ['2'] })
+    await idleCopy(s, 1, 'refused')
+    deliver(dir, [textIn(2, OTHER, { id: 2, type: 'private' }, 'still let in')])
+    await until(() => s.inbound().length === 2, 6000)
+    await idleCopy(s, 2, 'sent')
+    expect(s.inbound().map(n => n.meta.user_id)).toEqual(['1', '2', '2'])
+    expect(s.stderr()).not.toContain('the idle rule stops')
+    await s.close()
+  }, 60000)
+
+  test('departure 3. a refused rebuilt copy leaves no copy on its way: an owed note\'s first event refused when rebuilt, its sender let back in while the resume still runs, the late event goes as this server\'s own, unmarked, and with the session idle and no report it is sent again', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1', '2'] })
+    const u = voice(1)
+    writeRecord(dir, [startLine(u), firstDone(u, Date.now() + 30 * MINUTE)])
+    // The resume's file work runs again at start, held there a while.
+    const slow = { method: 'getFile', has: '"file_id":"v1"', holdMs: 120_000, error: { error_code: 504, description: 'Gateway Timeout' }, times: 3 }
+    const s = await server(dir, [slow])
+    expect(s.stderr()).toContain('kept 1 event an earlier server handed')
+    setAccess(dir, { dmPolicy: 'allowlist', allowFrom: ['2'] })
+    await report(s, [])
+    await idleCopy(s, 1, 'refused')
+    expect(s.inbound()).toEqual([])
+    setAccess(dir, { dmPolicy: 'allowlist', allowFrom: ['1', '2'] })
+    // The module's minute calls, a turn running all the while, until the
+    // note's late event has come.
+    for (let n = 0; n < 9 && !s.inbound().some(x => x.meta.late === 'true'); n++) {
+      await wait(MINUTE)
+      await report(s, [], 'running')
+    }
+    await until(() => s.inbound().some(n => n.meta.late === 'true'), 4000)
+    expect(s.inbound().map(n => [n.meta.late, n.meta.sent_again])).toEqual([['true', undefined]])
+    await report(s, [])
+    await idleCopy(s, 1, 'sent')
+    expect(s.inbound().map(n => n.meta.late)).toEqual(['true', 'true'])
+    await s.close()
+  }, 90000)
+
   test('departure 4. a late event rebuilt from the record whose sender was taken off allowFrom: the second server is refused once and writes a not admitted late line, and the third keeps nothing and writes no further not admitted line', async () => {
     const dir = state({ dmPolicy: 'allowlist', allowFrom: ['2'] })
     const u = voice(1)
@@ -301,7 +345,7 @@ describe.skipIf(process.platform !== 'linux')('a copy sent again goes only to a 
     const s = await server(dir)
     expect(s.stderr()).toContain('kept 1 event an earlier server handed')
     await report(s, [])
-    await wait(IDLE_MS + STEP_MS)
+    await idleCopy(s, 1, 'refused')
     await until(() => notAdmitted() === 1, 2000)
     expect(s.inbound()).toEqual([])
     await s.close()

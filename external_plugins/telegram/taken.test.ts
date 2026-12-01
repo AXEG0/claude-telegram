@@ -38,7 +38,9 @@ function recordEvent(k: Key, members: { update_id: number; message_id: string }[
   return { key: arr(k), keyId: keyId(k), lines }
 }
 
-function setup(o: { record?: AwaitingEvent[]; awaiting?: () => AwaitingEvent[]; takenLine?: (id: number, k: KeyArray) => void; lateGone?: (id: number) => boolean } = {}) {
+// refuse plays the server's access check on a copy: a refused one hands
+// nothing on and answers false.
+function setup(o: { record?: AwaitingEvent[]; awaiting?: () => AwaitingEvent[]; takenLine?: (id: number, k: KeyArray) => void; lateGone?: (id: number) => boolean; refuse?: (copy: Inbound | AwaitingLine) => boolean } = {}) {
   let t = T0
   const logs: string[] = []
   const lines: [number, KeyArray][] = []
@@ -51,8 +53,8 @@ function setup(o: { record?: AwaitingEvent[]; awaiting?: () => AwaitingEvent[]; 
     now: () => t, log: l => logs.push(l),
     taken: (id, k) => { lines.push([id, k]); o.takenLine?.(id, k) },
     awaiting: o.awaiting ?? (() => []),
-    resend: i => resent.push(i),
-    replay: l => replayed.push(l),
+    resend: i => { if (o.refuse?.(i)) return false; resent.push(i) },
+    replay: l => { if (o.refuse?.(l)) return false; replayed.push(l) },
     ...(o.lateGone ? { lateGone: o.lateGone } : {}),
     timer: {
       set: (fn, ms) => { arms++; armed = { at: t + ms, fn }; return armed },
@@ -270,6 +272,50 @@ describe('the gate and the guard', () => {
     expect(s.logs.some(l => l.includes('the idle rule is on again'))).toBe(true)
     s.pass(1000)
     expect(s.resent.map(i => i.meta.message_id)).toEqual(['1', '2'])
+  })
+
+  test('12. a copy the server refused sent nothing, so it starts no guard: with no report yet, a refused same-notification copy and a refused copy rebuilt from the record are each let go and logged as not sent in place of sent again, and a later event\'s idle copy still goes; a refused record member leaves no copy on its way, so a later hand-on of its update is this server\'s own event, sent again in its turn; a burst keeps the member that went', () => {
+    // The same notification.
+    const s = setup({ refuse: c => 'meta' in c && c.meta.user_id === '7' })
+    s.call([], 'idle')
+    s.hand(item('7', [1]))
+    s.pass(IDLE_MS)
+    expect(s.resent).toEqual([])
+    expect(s.tr.kept()).toEqual([])
+    expect(s.logs.filter(l => l.includes('sent again'))).toEqual([expect.stringMatching(/^not sent again by the idle rule: update \d+ chat 7 message 1: its sender is no longer let in$/)])
+    s.hand(item('5', [2]))
+    s.pass(IDLE_MS)
+    expect(s.resent.map(i => i.meta.message_id)).toEqual(['2'])
+    expect(s.logs.some(l => l.includes('the idle rule stops'))).toBe(false)
+
+    // Rebuilt from the record, its sender later let back in.
+    let shut = true
+    const r = setup({ record: [recordEvent(key('7', 3), [{ update_id: 900, message_id: '3' }])], refuse: c => shut && 'update_id' in c && c.update_id === 900 })
+    r.call([], 'idle')
+    r.pass(IDLE_MS)
+    expect(r.replayed).toEqual([])
+    expect(r.tr.kept()).toEqual([])
+    expect(r.logs.filter(l => l.includes('sent again'))).toEqual(['not sent again by the idle rule: update 900 chat 7 message 3: its sender is no longer let in'])
+    shut = false
+    const late: Inbound = {
+      ...item('7', [3], {}, { late: 'true' }),
+      done: [{ line: 'late', update_id: 900, chat_id: '7', message_id: '3', kind: 'voice', arrived: T0, queued: 0, handed: T0, outcome: 'transcribed' }],
+    }
+    r.hand(late)
+    expect(r.tr.kept().map(k => [k.updateIds, k.sentAgain, k.own])).toEqual([[[900], false, true]])
+    r.pass(IDLE_MS)
+    expect(r.resent.map(i => [i.meta.message_id, i.meta.late])).toEqual([['3', 'true']])
+
+    // A burst of two, its first member refused.
+    const b = setup({ record: [recordEvent(key('7', 5), [{ update_id: 950, message_id: '4' }, { update_id: 951, message_id: '5' }])], refuse: c => 'update_id' in c && c.update_id === 950 })
+    b.call([], 'idle')
+    b.pass(IDLE_MS)
+    expect(b.replayed.map(l => l.update_id)).toEqual([951])
+    expect(b.logs.filter(l => l.includes('sent again'))).toEqual([
+      'not sent again by the idle rule: update 950 chat 7 message 5: its sender is no longer let in',
+      'sent again by the idle rule through its handler: update 951 chat 7 message 5',
+    ])
+    expect(b.tr.kept().map(k => k.updateIds)).toEqual([[951]])
   })
 })
 

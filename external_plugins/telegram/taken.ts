@@ -39,7 +39,11 @@
 // joining that entry. A first event's copy promises its late event in
 // retrying_ids only while that event has not gone. Every copy, by any path,
 // goes only to a sender still admitted: a refused one hands nothing on, and
-// the record gains the line that ends its wait. A copy is never a
+// the record gains the line that ends its wait. A copy the server refuses as
+// it is sent, as the same notification or rebuilt from the record, is let go
+// at once, logged as not sent, and starts no guard, since nothing went; one
+// the gate refuses after its handler runs is known only by its record line,
+// so it counts as sent. A copy is never a
 // second kept event: it takes the place of the event it copies, already
 // counted as sent again. One that goes after a newer event of its chat
 // already reached the session carries sent_again, naming those events.
@@ -136,8 +140,9 @@ export function createTaken(opts: {
   resend: (item: Inbound) => boolean | void
   // Sends an earlier server's event through its handler, from its stored
   // update and newest result line, or rebuilds it from the record when its
-  // entry's file work ran past its hand-on.
-  replay: (line: AwaitingLine) => void
+  // entry's file work ran past its hand-on; false when the access check
+  // refused a rebuilt copy, which hands nothing on.
+  replay: (line: AwaitingLine) => boolean | void
   // Whether a message's late event has gone, read as a copy is built: this
   // server handed it, or the record holds its entry's late line.
   lateGone?: (update_id: number) => boolean
@@ -204,9 +209,16 @@ export function createTaken(opts: {
     return newer.length ? sentAgainText(newer) : undefined
   }
 
+  // A copy that went starts the guard while no key has been reported; one the
+  // server refused sent nothing, so no report could follow it.
+  function went(rule: Rule): void {
+    if (!reportedHere && rule === 'idle' && guardSince === undefined) guardSince = now()
+  }
+  const refusedText = (rule: Rule, ids: number[], ev: Kept) =>
+    `not sent again by the ${rule} rule: update ${ids.join(',')} chat ${ev.chat} message ${ev.key.message_id}: its sender is no longer let in`
+
   function sendAgain(ev: Kept, rule: Rule): void {
     ev.sentAgain = true
-    if (!reportedHere && rule === 'idle' && guardSince === undefined) guardSince = now()
     const mark = markFor(ev)
     if (ev.item) {
       const t = now()
@@ -230,17 +242,39 @@ export function createTaken(opts: {
         }
       }
       const copy: Inbound = { ...ev.item, meta, done, resend: ev.serial }
-      opts.log(`sent again by the ${rule} rule as the same notification: update ${ev.updateIds.join(',')} chat ${ev.chat} message ${ev.key.message_id}${mark ? ', marked sent_again' : ''}`)
       // Its sender no longer admitted: nothing went, and it waits no more.
-      if (opts.resend(copy) === false) kept.delete(ev.serial)
+      if (opts.resend(copy) === false) {
+        kept.delete(ev.serial)
+        opts.log(refusedText(rule, ev.updateIds, ev))
+        return
+      }
+      went(rule)
+      opts.log(`sent again by the ${rule} rule as the same notification: update ${ev.updateIds.join(',')} chat ${ev.chat} message ${ev.key.message_id}${mark ? ', marked sent_again' : ''}`)
       return
     }
     ev.mark = mark
-    opts.log(`sent again by the ${rule} rule through its handler: update ${ev.updateIds.join(',')} chat ${ev.chat} message ${ev.key.message_id}${mark ? ', marked sent_again' : ''}`)
+    // Each member goes on its own; one rebuilt from the record whose sender
+    // is no longer admitted hands nothing on, so no copy of it is on its way,
+    // and it waits no more.
+    const refused: number[] = []
     for (const line of ev.record ?? []) {
       copying.add(line.update_id)
-      opts.replay(line)
+      if (opts.replay(line) === false) {
+        copying.delete(line.update_id)
+        refused.push(line.update_id)
+      }
     }
+    if (refused.length > 0) {
+      ev.updateIds = ev.updateIds.filter(id => !refused.includes(id))
+      ev.record = ev.record?.filter(l => !refused.includes(l.update_id))
+      opts.log(refusedText(rule, refused, ev))
+      if (ev.updateIds.length === 0) {
+        kept.delete(ev.serial)
+        return
+      }
+    }
+    went(rule)
+    opts.log(`sent again by the ${rule} rule through its handler: update ${ev.updateIds.join(',')} chat ${ev.chat} message ${ev.key.message_id}${mark ? ', marked sent_again' : ''}`)
   }
 
   // The moment the next read falls due, or none: an event's 24 hours, the
