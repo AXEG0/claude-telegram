@@ -1633,8 +1633,8 @@ Code took the event; on a `late` line, every outcome but `not admitted`, which
 says the follow-up never went out since its sender is no longer let in; and a
 `taken` line that the session kept it; a `replayed` line, which has no outcome,
 closes an entry whose event never reached that pipe, or, after a `done` line
-that handed the event on, records a copy sent again whose handler handed
-nothing on, as when its sender is no longer let in. An entry awaits the
+that handed the event on, records a copy sent again that handed nothing on, as
+when its sender is no longer let in. An entry awaits the
 session for each of its events: its first event while its newest `done` line
 outside `not replayed` and `not delivered` carries a `key` that no later
 `taken` line names, and its follow-up while its newest `late` line outside
