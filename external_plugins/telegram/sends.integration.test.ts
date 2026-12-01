@@ -374,7 +374,6 @@ describe.skipIf(process.platform !== 'linux')('what a refused or unanswered edit
 })
 
 describe.skipIf(process.platform !== 'linux')('calls after an update run beside polling', () => {
-  const LONG_POLL = { TELEGRAM_TEST_LONG_POLL: '1' }
   const polls = (dir: string) => calls(dir).filter(c => c.method === 'getUpdates' && c.payload.timeout !== undefined)
   // The poll that asks past update id, which confirms it to Telegram.
   const confirming = (dir: string, id: number) => polls(dir).find(c => (c.payload.offset ?? 0) > id)
@@ -392,7 +391,7 @@ describe.skipIf(process.platform !== 'linux')('calls after an update run beside 
 
   test('a press whose answer and swap Telegram never answers leaves polling running, recorded before the next poll confirms it', async () => {
     const dir = state()
-    const srv = await server(dir, { env: LONG_POLL, rules: [
+    const srv = await server(dir, { rules: [
       { method: 'answerCallbackQuery', hang: true },
       { method: 'editMessageReplyMarkup', has: 'disabled', hang: true },
     ] })
@@ -415,7 +414,7 @@ describe.skipIf(process.platform !== 'linux')('calls after an update run beside 
 
   test('a command reply Telegram never answers leaves polling running', async () => {
     const dir = state()
-    const srv = await server(dir, { env: LONG_POLL, rules: [{ method: 'sendMessage', has: 'bridges Telegram', hang: true }] })
+    const srv = await server(dir, { rules: [{ method: 'sendMessage', has: 'bridges Telegram', hang: true }] })
     await stillPolling(srv, dir, [dm(1, OWNER, '/start', { entities: [{ type: 'bot_command', offset: 0, length: 6 }] })], 1)
     expect(sends(dir).some(c => String(c.payload.text).includes('bridges Telegram'))).toBe(true)
     await srv.close()
@@ -423,7 +422,7 @@ describe.skipIf(process.platform !== 'linux')('calls after an update run beside 
 
   test('a pairing reply Telegram never answers leaves polling running', async () => {
     const dir = state({ dmPolicy: 'pairing', allowFrom: ['1'], groups: {}, pending: {} })
-    const srv = await server(dir, { env: { ...LONG_POLL, TELEGRAM_ACCESS_MODE: '' }, rules: [{ method: 'sendMessage', has: 'Pairing required', hang: true }] })
+    const srv = await server(dir, { env: { TELEGRAM_ACCESS_MODE: '' }, rules: [{ method: 'sendMessage', has: 'Pairing required', hang: true }] })
     await stillPolling(srv, dir, [dm(1, STRANGER, 'let me in')], 1)
     expect(sends(dir).some(c => String(c.payload.text).startsWith('Pairing required'))).toBe(true)
     await srv.close()
@@ -431,7 +430,7 @@ describe.skipIf(process.platform !== 'linux')('calls after an update run beside 
 
   test('See more then Allow: the two edits of one permission message reach Telegram in the order of their presses, while the answers and the decision wait for neither', async () => {
     const dir = state()
-    const srv = await server(dir, { env: { ...LONG_POLL, TELEGRAM_ALERT_CHAT: '1' }, rules: [{ method: 'editMessageText', has: 'input_preview', holdMs: 3000 }] })
+    const srv = await server(dir, { env: { TELEGRAM_ALERT_CHAT: '1' }, rules: [{ method: 'editMessageText', has: 'input_preview', holdMs: 3000 }] })
     srv.notify('notifications/claude/channel/permission_request', { request_id: 'abcde', tool_name: 'Write', description: 'Write a file', input_preview: '{"file_path":"/w/a.txt"}' })
     await until(() => sends(dir).some(c => c.payload.text === '🔐 Permission: Write'))
     const prompt = sends(dir).find(c => c.payload.text === '🔐 Permission: Write')!

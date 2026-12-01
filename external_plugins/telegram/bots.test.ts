@@ -1385,3 +1385,48 @@ describe('chunk', () => {
     }
   })
 })
+
+describe('a chat\'s kind recalled from before the server started', () => {
+  test('a recalled bot reads as a bot to isBot, while botUsername, kept, target and botChat answer as for a chat never heard from, target asking the lookup', async () => {
+    const renamed = 'renamed_peer_bot'
+    const { p, lookups } = peers({ [String(OTHER_BOT.id)]: { is_bot: true, username: renamed } })
+    const id = String(OTHER_BOT.id)
+    p.recall(id, true)
+    expect(p.isBot(id)).toBe(true)
+    expect(noticeChat(id, p, '3141592')).toBe('3141592')
+    expect(p.botUsername(id)).toBeUndefined()
+    expect(p.kept(id)).toBeUndefined()
+    expect(lookups).toEqual([])
+    // The reply goes by the username Telegram gives now.
+    expect(await p.target(id)).toBe(`@${renamed}`)
+    expect(lookups).toEqual([id])
+    expect(p.isBot(id)).toBe(true)
+    // botChat asks Telegram for a chat it has nothing on, the recalled kind
+    // left out.
+    const fresh = peers({ '6': { is_bot: false } })
+    fresh.p.recall('6', true)
+    expect(await fresh.p.botChat('6')).toBe(false)
+    expect(fresh.lookups).toEqual(['6'])
+    // A person recalled as a person reads as one.
+    const person = peers()
+    person.p.recall('5', false)
+    expect(person.p.isBot('5')).toBe(false)
+    expect(noticeChat('5', person.p, '3141592')).toBe('5')
+  })
+
+  test('a message from a recalled chat replaces its recalled kind', () => {
+    const { p, lookups } = peers()
+    p.recall('5', true)
+    p.learn({ id: 5, is_bot: false, username: 'manager' })
+    expect(p.isBot('5')).toBe(false)
+    expect(noticeChat('5', p, '3141592')).toBe('5')
+    // A forget keeps the heard sender's entry, never the recalled kind.
+    p.forget('5')
+    expect(p.isBot('5')).toBe(false)
+    p.recall(String(OTHER_BOT.id), false)
+    p.learn({ ...OTHER_BOT, is_bot: true })
+    expect(p.isBot(String(OTHER_BOT.id))).toBe(true)
+    expect(p.botUsername(String(OTHER_BOT.id))).toBe(OTHER_BOT.username)
+    expect(lookups).toEqual([])
+  })
+})

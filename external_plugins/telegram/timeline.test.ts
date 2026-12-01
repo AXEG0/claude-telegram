@@ -148,6 +148,40 @@ describe('the window', () => {
   })
 })
 
+describe('a message still being tried', () => {
+  test('T12: an owed entry shows as on its way in every window after it came, its late line with its time and outcome, a not admitted one listed as not handed and never counted as taken, and an owed entry carried by a compaction counted once', () => {
+    const dir = folder()
+    const voice = (id: number, sent: number) => ({ message: { message_id: id, chat: { id: 1, type: 'private' }, date: sent / 1000, from: { id: 1, is_bot: false, first_name: 'Someone' }, voice: { file_id: 'f', duration: 1 } } })
+    const owedDone = (id: number, t: number) => done(id, t, { kind: 'voice', outcome: 'untranscribed', reason: 'getFile: 504', retrying_until: t + 55 * M })
+    const late = (id: number, t: number, outcome: string) => JSON.stringify({ line: 'late', update_id: id, at: t, chat_id: '1', kind: 'voice', outcome })
+    // 1: owed since before the window, carried by a compaction, so in the
+    // copy and the live file alike. 2: owed, its late line in the window. 3:
+    // its late line not admitted.
+    const one = [start(1, D - 30 * M, D - 30 * M, voice(501, D - 30 * M)), owedDone(1, D - 25 * M)]
+    put(dir, 'arrivals.jsonl.1', [...one, start(4, D - 40 * M, D - 40 * M, message(1, 504, D - 40 * M)), done(4, D - 40 * M + S)])
+    put(dir, 'arrivals.jsonl', [
+      ...one,
+      start(2, D - 10 * M, D - 10 * M, voice(502, D - 10 * M)), owedDone(2, D - 5 * M), late(2, D + 20 * M, 'transcribed'),
+      start(3, D + M, D + M, voice(503, D + M)), owedDone(3, D + 6 * M), late(3, D + 30 * M, 'not admitted'),
+    ])
+    const out = run(dir)
+    const s = summaryOf(out)
+    expect(s).toContain('arrivals: 3, 1 taken by the pipe to Claude Code (transcribed 1), 1 on their way, 1 not\n')
+    expect(s).toContain(`  update 1 chat 1 message 501 voice: on its way, a late event owed until ${at(D + 30 * M)}\n`)
+    expect(s).toContain('  update 3 chat 1 message 503 voice: late not admitted\n')
+    const rows = rowsOf(out)
+    const row = (id: number) => rows.filter(r => r.includes(` in   update ${id} `))
+    expect(row(1)).toEqual([`${at(D - 30 * M)} in   update 1 chat 1 message 501 voice: sent ${tg(D - 30 * M)}, delay 0.0 s; handed ${at(D - 25 * M)}, untranscribed: getFile: 504; on its way, a late event owed until ${at(D + 30 * M)}`])
+    expect(row(2)).toEqual([`${at(D - 10 * M)} in   update 2 chat 1 message 502 voice: sent ${tg(D - 10 * M)}, delay 0.0 s; handed ${at(D - 5 * M)}, untranscribed: getFile: 504; late ${at(D + 20 * M)}, transcribed`])
+    expect(row(3)).toEqual([`${at(D + M)} in   update 3 chat 1 message 503 voice: sent ${tg(D + M)}, delay 0.0 s; handed ${at(D + 6 * M)}, untranscribed: getFile: 504; late ${at(D + 30 * M)}, not admitted, not handed`])
+    // A window two hours on: the owed entry is still on its way, the closed
+    // ones have left.
+    const later = run(dir, { from: D + 2 * H, to: D + 3 * H, now: D + 3 * H })
+    expect(summaryOf(later)).toContain('arrivals: 1, 0 taken by the pipe to Claude Code, 1 on their way, 0 not\n')
+    expect(rowsOf(later).filter(r => r.includes(' in   update '))).toHaveLength(1)
+  })
+})
+
 describe("a bot's two names", () => {
   test('T3: tied by its own message, the opened chat line, a stall opened or closed line and one message seen under both, by a call or an arrival; a name nothing ties said so; refused, unanswered and group calls, and an arrival in a basic group, tie nothing; a write left unanswered listed under both names; the name a stall line gives read in lower case; --chat naming the chat by both in the window line and the calls heading; a bot renamed joined by both names; a name given to --chat that nothing ties said so; the opened chat line marked in its row', () => {
     const dir = folder()

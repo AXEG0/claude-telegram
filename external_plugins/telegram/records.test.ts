@@ -161,12 +161,12 @@ describe('the record of arrivals', () => {
       t += S
       ar.start(update(id), t, t)
       t += S
-      ar.done({ update_id: id, chat_id: '1', kind: 'text', arrived: t, queued: 0, handed: t, outcome: 'delivered' })
+      ar.write({ line: 'done', update_id: id, chat_id: '1', kind: 'text', arrived: t, queued: 0, handed: t, outcome: 'delivered' })
     }
     const copy = readFileSync(join(dir, 'arrivals.jsonl.1'), 'utf8')
     expect(copy).toContain('"update_id":1,')
     t += S
-    ar.done({ update_id: 1, chat_id: '1', kind: 'text', arrived: D, queued: 0, handed: t, outcome: 'delivered' })
+    ar.write({ line: 'done', update_id: 1, chat_id: '1', kind: 'text', arrived: D, queued: 0, handed: t, outcome: 'delivered' })
     const a = readArrivals(dir)
     const one = a.entries.filter(e => e.update_id === 1)
     expect(one).toHaveLength(1)
@@ -230,7 +230,7 @@ describe('each pair as it stood at one moment', () => {
       id++
       t += S
       ar.start(update(id), t, t)
-      ar.done({ update_id: id, chat_id: '1', kind: 'text', arrived: t, queued: 0, handed: t, outcome: 'delivered' })
+      ar.write({ line: 'done', update_id: id, chat_id: '1', kind: 'text', arrived: t, queued: 0, handed: t, outcome: 'delivered' })
     }
     const copy = () => { try { return readFileSync(join(dir, 'arrivals.jsonl.1'), 'utf8') } catch { return '' } }
     ar.start(update(100), t, t)

@@ -18,22 +18,37 @@
 //   not delivered, and the reason: nothing was handed on.
 // - A replayed line closes an entry the replay handed in when its handler
 //   wrote nothing of its own, such as a sender no longer admitted.
+// - A done line with retrying_until says the message went on while its file
+//   work still ran: its first event reached Claude, and a late event is owed
+//   until that time, its window's end in epoch ms. Such an entry is owed.
+// - A late line closes an owed entry once its late event has reached Claude,
+//   with the done line's fields, or once the access check found its sender no
+//   longer admitted, outcome not admitted, nothing handed on.
 // - A taken line says the session kept the event: the plugin's hooks module
 //   saw its tag in a row the conversation kept, a turn-starting row or a fold
 //   into a running turn, before the row was stored, and reported its key.
 //   One per update id the reported event covers, written by the server alone
 //   on the module's report. It finishes the entry it joins and opens none.
 //
-// Once the module's reports are shown to work, a done line also carries the
-// event's key, as the server writes the key (see tags.ts): the event then
-// awaits the session's word. An entry awaits the session while its newest
-// done line outside `not replayed` and `not delivered` carries a key that no
-// later taken line names, and no replayed line follows it: a replayed line
-// there says the event's handler, run again for a copy, handed nothing on, as
-// for a sender no longer admitted. The next polling server keeps such an entry, and
-// sends it again only when the session shows it never got it (see taken.ts).
+// Once the module's reports are shown to work, a done line, and a late line
+// save its not admitted one, also carries the event's key, as the server
+// writes the key (see tags.ts): the event then awaits the session's word. An
+// entry awaits the session for each of its events: its first event while its
+// newest done line outside `not replayed` and `not delivered` carries a key
+// that no later taken line names, and no replayed line follows it: a replayed
+// line there says the event's handler, run again for a copy, handed nothing
+// on, as for a sender no longer admitted; its late event while its newest
+// late line outside `not admitted` carries a key that no later taken line
+// names. The next polling server keeps such an entry, and sends it again only
+// when the session shows it never got it (see taken.ts).
 //
-// A done or replayed line finishes an entry. Any other entry with a start line
+// The result line of a work that ran past its message's hand-on is written as
+// the work ends, before its late event. At start the polling server resumes
+// each owed entry, never replays it: from its newest result line written
+// after its newest start line, or by running the work again until its window's
+// end, or with a give-up once the window has passed.
+//
+// A done or replayed line finishes an entry, and so does a late line. Any other entry with a start line
 // in the file is unfinished, whatever result lines it holds, and the next
 // polling server replays it, with its newest result line beside it, so a
 // transcript or a saved photo made before a crash or a restart is handed in
@@ -48,11 +63,13 @@
 // on a fresh line, so a line cut short never swallows the next. Once an append
 // leaves the file over the bound, the file is copied to arrivals.jsonl.1 and
 // replaced, through a temp file and a rename, by each unfinished entry's newest
-// start line and newest result line, and by every line but the older result
-// lines of each entry under 24 hours old that awaits the session, in the
-// file's order, so it holds every unfinished start line and every awaiting
-// event at every moment; any other entry's lines, its result line included,
-// stay in the copy alone. Every
+// start line and newest result line, by every line but the older result
+// lines of each entry under 24 hours old that awaits the session, and by each
+// other owed entry's newest start line, its done line, its newest result line
+// after that start line and each taken line after that done line, in the
+// file's order, so it holds every unfinished, owed and awaiting entry at every
+// moment; a finished or closed entry's lines, its result line included, stay
+// in the copy alone. Every
 // read and write catches its own failure: it goes to stderr, and the event
 // carries on to Claude as if the record were not there.
 
@@ -87,8 +104,13 @@ export type StartLine = {
   update: unknown
 }
 
-// What a done line says about one message, carried with it to its delivery.
+// Each file step's count of tries, when any step ran more than once.
+export type Tries = { getFile?: number; download?: number; transcribe?: number }
+
+// What a closing line says about one message, carried with it to its
+// delivery: a done line, or for a late event, a late line, as line names.
 export type DoneSeed = {
+  line: 'done' | 'late'
   update_id: number
   chat_id: string
   message_id?: string
@@ -106,6 +128,10 @@ export type DoneSeed = {
   reason?: string
   // The event's key, when the server awaits the session's word for it.
   key?: KeyArray
+  // A message handed on while its file work still runs: its window's end, in
+  // epoch ms, on its done line.
+  retrying_until?: number
+  tries?: Tries
 }
 
 // What a message's file work made, for its result line.
@@ -123,11 +149,16 @@ export type ResultSeed = {
   transcribed_by?: string
   // Why the work failed, whole.
   reason?: string
+  tries?: Tries
 }
 export type ResultLine = ResultSeed & { line: 'result'; at: number }
 // An unfinished entry the replay hands in: its newest start line, with its
 // newest result line beside it when it has one.
 export type ReplayEntry = StartLine & { result?: ResultLine }
+// An owed entry the polling server resumes at start: its newest start line,
+// its done line, and its newest result line written after that start line,
+// which only this message's own work writes.
+export type OwedEntry = { start: StartLine; done: Record<string, unknown>; result?: ResultLine }
 
 export type ArrivalsIo = {
   append: (file: string, data: string) => void
@@ -150,14 +181,19 @@ const realIo: ArrivalsIo = {
 // One line of the file as read: its kind, its update, its text as written and
 // its parsed object, a start or result line's also under its own kind.
 export type ArrivalLine = {
-  line: 'start' | 'result' | 'done' | 'replayed' | 'taken'; update_id: number; sent?: number; text: string
+  line: 'start' | 'result' | 'done' | 'replayed' | 'late' | 'taken'; update_id: number; sent?: number; text: string
   rec: Record<string, unknown>; start?: StartLine; result?: ResultLine
 }
 type Line = ArrivalLine
 // One message under one update id, its lines read together: every line, in
-// order, its newest start and result lines, and whether a done or replayed
-// line finished it.
-export type ArrivalEntry = { update_id: number; lines: ArrivalLine[]; start?: ArrivalLine; result?: ArrivalLine; finished: boolean }
+// order, its newest start and result lines, and whether a done, replayed or
+// late line finished it. closer is the line that finished it, late its late
+// line, and owed says a done line with retrying_until finished it and no late
+// line closed it since.
+export type ArrivalEntry = {
+  update_id: number; lines: ArrivalLine[]; start?: ArrivalLine; result?: ArrivalLine; finished: boolean
+  closer?: ArrivalLine; late?: ArrivalLine; owed: boolean
+}
 type Entry = ArrivalEntry
 
 const missing = (err: unknown) => (err as NodeJS.ErrnoException)?.code === 'ENOENT'
@@ -174,7 +210,7 @@ export function parseArrivals(text: string, name: string, log: (line: string) =>
     try { rec = JSON.parse(raw) } catch {}
     const kind = rec?.line
     const ok = rec && typeof rec === 'object' && typeof rec.update_id === 'number'
-      && (kind === 'done' || kind === 'replayed' || kind === 'result' || (kind === 'taken' && Array.isArray(rec.key)) || (kind === 'start' && typeof rec.sent === 'number'))
+      && (kind === 'done' || kind === 'replayed' || kind === 'result' || kind === 'late' || (kind === 'taken' && Array.isArray(rec.key)) || (kind === 'start' && typeof rec.sent === 'number'))
     if (!ok) {
       log(`${name} line ${i + 1} does not parse; skipped`)
       return
@@ -189,9 +225,11 @@ export function parseArrivals(text: string, name: string, log: (line: string) =>
 }
 
 // Every entry, in the order each first line comes, with all its lines. A
-// start line after a done or replayed line of its id opens a new entry, which
-// holds no line from before it: Telegram can give a new update an old id. A
-// taken line joins its id's entry and finishes it, and opens none.
+// start line after a done, replayed or late line of its id opens a new entry,
+// which holds no line from before it: Telegram can give a new update an old
+// id. An entry holding a late line is closed; one finished by a done line with
+// retrying_until and holding no late line is owed. A taken line joins its id's
+// entry and finishes it, and opens none.
 export function arrivalEntries(lines: ArrivalLine[]): ArrivalEntry[] {
   const all: ArrivalEntry[] = []
   const current = new Map<number, ArrivalEntry>()
@@ -199,23 +237,31 @@ export function arrivalEntries(lines: ArrivalLine[]): ArrivalEntry[] {
     let e = current.get(l.update_id)
     if (!e && l.line === 'taken') continue
     if (!e || (l.line === 'start' && e.finished)) {
-      current.set(l.update_id, e = { update_id: l.update_id, lines: [], finished: false })
+      current.set(l.update_id, e = { update_id: l.update_id, lines: [], finished: false, owed: false })
       all.push(e)
     }
     e.lines.push(l)
     if (l.line === 'start') e.start = l
     else if (l.line === 'result') e.result = l
-    else e.finished = true
+    else {
+      if (!e.finished) e.closer = l
+      if (l.line === 'late') e.late = l
+      e.finished = true
+    }
   }
+  for (const e of all) e.owed = e.closer?.line === 'done' && typeof e.closer.rec.retrying_until === 'number' && !e.late
   return all
 }
 
 // One event of an entry that awaits the session's word: its key, the
 // message its hand-on line names, the entry's update id, newest start line
-// and newest result line.
+// and newest result line, whether it is the entry's late event, and whether
+// the entry is one whose file work ran past its hand-on, holding a done line
+// with retrying_until or a late line: such an entry's events are rebuilt from
+// the record, never sent through a handler.
 export type AwaitingLine = {
   update_id: number; key: KeyArray; keyId: string; message_id?: string
-  start: StartLine; result?: ResultLine
+  start: StartLine; result?: ResultLine; late?: true; retried: boolean
 }
 // What the server keeps of an earlier server's record: one event, a burst's
 // several update ids among them, at the first one's place in the record.
@@ -223,25 +269,38 @@ export type AwaitingEvent = { key: KeyArray; keyId: string; lines: AwaitingLine[
 
 const isKey = (v: unknown): v is KeyArray => Array.isArray(v) && v.length === 7 && v.every(x => x === null || typeof x === 'string')
 
-// The events of an entry that await the session, read per event: its first
-// event while its newest done line outside `not replayed` and `not delivered`
-// carries a key that no later taken line names and no replayed line follows.
-export function awaitingEvents(entry: ArrivalEntry): { key: KeyArray; message_id?: string }[] {
+// Whether an entry's file work ran past its hand-on: it holds a done line
+// with retrying_until or a late line.
+export const retriedEntry = (entry: ArrivalEntry) =>
+  entry.lines.some(l => l.line === 'late' || (l.line === 'done' && typeof l.rec.retrying_until === 'number'))
+
+// The events of an entry that await the session, read per event, each by its
+// newest hand-on line whatever key that line carries: its first event while
+// its newest done line outside `not replayed` and `not delivered` carries a
+// key that no later taken line names and no replayed line follows; its late
+// event while its newest late line outside `not admitted` carries a key that
+// no later taken line names. The first event comes first.
+export function awaitingEvents(entry: ArrivalEntry): { key: KeyArray; message_id?: string; late?: true }[] {
   const lines = entry.lines
-  let at = -1
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const l = lines[i]!
-    if (l.line === 'done' && !NOT_HANDED.includes(String(l.rec.outcome))) { at = i; break }
+  const newest = (hands: (l: ArrivalLine) => boolean) => {
+    for (let i = lines.length - 1; i >= 0; i--) if (hands(lines[i]!)) return i
+    return -1
   }
-  if (at < 0) return []
-  const key = lines[at]!.rec.key
-  if (!isKey(key)) return []
-  const id = JSON.stringify(key)
-  if (lines.slice(at + 1).some(l => l.line === 'taken' && JSON.stringify(l.rec.key) === id)) return []
-  // The event's handler, run again for a copy, handed nothing on.
-  if (lines.slice(at + 1).some(l => l.line === 'replayed')) return []
-  const m = lines[at]!.rec.message_id
-  return [{ key, ...(typeof m === 'string' ? { message_id: m } : {}) }]
+  const read = (at: number, late: boolean): { key: KeyArray; message_id?: string; late?: true }[] => {
+    if (at < 0) return []
+    const key = lines[at]!.rec.key
+    if (!isKey(key)) return []
+    const id = JSON.stringify(key)
+    if (lines.slice(at + 1).some(l => l.line === 'taken' && JSON.stringify(l.rec.key) === id)) return []
+    // The event's handler, run again for a copy, handed nothing on.
+    if (!late && lines.slice(at + 1).some(l => l.line === 'replayed')) return []
+    const m = lines[at]!.rec.message_id
+    return [{ key, ...(typeof m === 'string' ? { message_id: m } : {}), ...(late ? { late: true as const } : {}) }]
+  }
+  return [
+    ...read(newest(l => l.line === 'done' && !NOT_HANDED.includes(String(l.rec.outcome))), false),
+    ...read(newest(l => l.line === 'late' && l.rec.outcome !== 'not admitted'), true),
+  ]
 }
 
 // The record's awaiting events, each update id's newest entry read, one under
@@ -257,8 +316,12 @@ export function awaitingOf(lines: ArrivalLine[], now: number): AwaitingEvent[] {
   for (const e of newest.values()) {
     const start = e.start?.start
     if (!start || now - start.sent >= KEPT_MS) continue
+    const retried = retriedEntry(e)
     for (const a of awaitingEvents(e)) {
-      found.push({ update_id: e.update_id, key: a.key, keyId: JSON.stringify(a.key), ...(a.message_id !== undefined ? { message_id: a.message_id } : {}), start, ...(e.result?.result ? { result: e.result.result } : {}) })
+      found.push({
+        update_id: e.update_id, key: a.key, keyId: JSON.stringify(a.key), ...(a.message_id !== undefined ? { message_id: a.message_id } : {}),
+        start, ...(e.result?.result ? { result: e.result.result } : {}), ...(a.late ? { late: true as const } : {}), retried,
+      })
     }
   }
   const byKey = new Map<string, AwaitingLine[]>()
@@ -306,6 +369,11 @@ export function createArrivals(file: string, opts: {
   }
   // An entry the replay hands in: no done or replayed line, and a start line.
   const unfinished = (e: Entry) => !e.finished && e.start !== undefined
+  // An owed entry's newest result line written after its newest start line.
+  const ownResult = (e: Entry): Line | undefined => {
+    const from = e.start ? e.lines.lastIndexOf(e.start) : -1
+    return e.lines.slice(from + 1).filter(l => l.line === 'result').at(-1)
+  }
 
   function compact(size: number): void {
     try {
@@ -320,9 +388,18 @@ export function createArrivals(file: string, opts: {
           for (const l of e.lines) if (l.line !== 'result' || l === e.result) keep.add(l)
           continue
         }
-        if (!unfinished(e)) continue
-        keep.add(e.start!)
-        if (e.result) keep.add(e.result)
+        if (unfinished(e)) {
+          keep.add(e.start!)
+          if (e.result) keep.add(e.result)
+        } else if (e.owed) {
+          // The done line that finished it, never a newer one, and each taken
+          // line after it, so it reads owed and taken after, never awaiting.
+          if (e.start) keep.add(e.start)
+          keep.add(e.closer!)
+          const result = ownResult(e)
+          if (result) keep.add(result)
+          for (const l of e.lines.slice(e.lines.indexOf(e.closer!) + 1)) if (l.line === 'taken') keep.add(l)
+        }
       }
       const kept = lines.filter(l => keep.has(l))
       const tmp = `${file}.${process.pid}.tmp`
@@ -364,7 +441,9 @@ export function createArrivals(file: string, opts: {
   return {
     // The entries to replay, from the file alone: every update id whose newest
     // entry there has a start line and no done or replayed line, each with its
-    // newest result line when it has one. The ids to skip, from the file and
+    // newest result line when it has one. The entries owed a late event, from
+    // the file alone: every update id whose newest entry there is owed and has
+    // a start line, whatever its age. The ids to skip, from the file and
     // from arrivals.jsonl.1 alike: every update whose message is under 24 h old.
     // The messages that came in, from both files alike, for the reaction rule:
     // the chat id and message id, as "<chat>:<id>", of every start line whose
@@ -373,7 +452,7 @@ export function createArrivals(file: string, opts: {
     //
     // Beside them, the events an earlier server handed that await the
     // session's word, from the file alone, where compaction keeps them.
-    open(): { replay: ReplayEntry[]; skip: Set<number>; inbound: Set<string>; awaiting: AwaitingEvent[] } {
+    open(): { replay: ReplayEntry[]; owed: OwedEntry[]; skip: Set<number>; inbound: Set<string>; awaiting: AwaitingEvent[] } {
       let lines: Line[] = []
       try {
         const text = io.read(file)
@@ -394,6 +473,13 @@ export function createArrivals(file: string, opts: {
         .filter(unfinished)
         .map((e): ReplayEntry => ({ ...e.start!.start!, ...(e.result ? { result: e.result.result! } : {}) }))
         .sort((a, b) => a.update_id - b.update_id)
+      const owed = [...byUpdate(lines).values()]
+        .filter(e => e.owed && e.start !== undefined)
+        .map((e): OwedEntry => {
+          const result = ownResult(e)
+          return { start: e.start!.start!, done: e.closer!.rec, ...(result ? { result: result.result! } : {}) }
+        })
+        .sort((a, b) => a.start.update_id - b.start.update_id)
       const skip = new Set<number>()
       for (const l of [...older, ...lines]) if (l.line === 'start' && t - l.sent! < KEPT_MS) skip.add(l.update_id)
       const inbound = new Set<string>()
@@ -403,7 +489,7 @@ export function createArrivals(file: string, opts: {
         if (m && typeof m === 'object' && typeof m.message_id === 'number' && m.chat && typeof m.chat === 'object' && m.chat.id != null) inbound.add(`${String(m.chat.id)}:${m.message_id}`)
       }
       const awaiting = awaitingOf(lines, t)
-      return { replay, skip, inbound, awaiting }
+      return { replay, owed, skip, inbound, awaiting }
     },
 
     // The events awaiting the session as the live file holds them now, read
@@ -415,6 +501,18 @@ export function createArrivals(file: string, opts: {
       } catch (err) {
         if (!missing(err)) log(`arrivals.jsonl not read: ${err}`)
         return []
+      }
+    },
+
+    // An update's newest entry as the live file holds it now: for a copy
+    // rebuilt from the record, which reads whether its late event has gone
+    // as it is built.
+    entryOf(update_id: number): ArrivalEntry | undefined {
+      try {
+        return byUpdate(parse(io.read(file), 'arrivals.jsonl')).get(update_id)
+      } catch (err) {
+        if (!missing(err)) log(`arrivals.jsonl not read: ${err}`)
+        return undefined
       }
     },
 
@@ -430,31 +528,38 @@ export function createArrivals(file: string, opts: {
 
     // What a message's file work made, as the work ends.
     result(seed: ResultSeed): void {
-      const { update_id, outcome, text, path, transcribed_by, reason } = seed
+      const { update_id, outcome, text, path, transcribed_by, reason, tries } = seed
       append({
         line: 'result', update_id, at: now(), outcome,
         ...(text !== undefined ? { text } : {}),
         ...(path !== undefined ? { path } : {}),
         ...(transcribed_by !== undefined ? { transcribed_by } : {}),
         ...(reason !== undefined ? { reason } : {}),
+        ...(tries !== undefined ? { tries } : {}),
       })
     },
 
-    done(seed: DoneSeed): void {
+    // The one writer of a seed's closing line, the kind its line names: a
+    // done line, with retrying_until for a message handed on while its file
+    // work still runs, or a late line, whose ms holds the steps that ran and
+    // the total.
+    write(seed: DoneSeed): void {
       const t = now()
-      const { update_id, chat_id, message_id, kind, size, outcome, reason } = seed
+      const { update_id, chat_id, message_id, kind, size, outcome, reason, retrying_until, tries } = seed
+      const steps = {
+        ...(seed.getFile !== undefined ? { getFile: seed.getFile } : {}),
+        ...(seed.download !== undefined ? { download: seed.download } : {}),
+        ...(seed.transcribe !== undefined ? { transcribe: seed.transcribe } : {}),
+      }
       append({
-        line: 'done', update_id, at: t, chat_id, message_id, kind, size,
-        ms: {
-          queued: seed.queued,
-          ...(seed.getFile !== undefined ? { getFile: seed.getFile } : {}),
-          ...(seed.download !== undefined ? { download: seed.download } : {}),
-          ...(seed.transcribe !== undefined ? { transcribe: seed.transcribe } : {}),
-          batched: t - seed.handed,
-          total: t - seed.arrived,
-        },
+        line: seed.line, update_id, at: t, chat_id, message_id, kind, size,
+        ms: seed.line === 'late'
+          ? { ...steps, total: t - seed.arrived }
+          : { queued: seed.queued, ...steps, batched: t - seed.handed, total: t - seed.arrived },
         outcome,
         ...(reason !== undefined ? { reason } : {}),
+        ...(seed.line === 'done' && retrying_until !== undefined ? { retrying_until } : {}),
+        ...(tries !== undefined ? { tries } : {}),
         ...(seed.key !== undefined ? { key: seed.key } : {}),
       })
     },

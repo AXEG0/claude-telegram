@@ -171,6 +171,9 @@ export type Typing = {
   pause(): void
   resume(): void
   active(): string[]
+  // Drops a chat: no further typing call, stuck notice or recovery for it,
+  // until it starts again.
+  forget(chatId: string): void
 }
 
 export function createTyping(opts: {
@@ -266,6 +269,10 @@ export function createTyping(opts: {
     },
     active() {
       return [...since.keys()]
+    },
+    forget(chatId) {
+      since.delete(chatId)
+      capped.delete(chatId)
     },
   }
 }

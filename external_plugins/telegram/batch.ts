@@ -52,7 +52,8 @@ const ATTACHMENT_KEYS = ['attachment_kind', 'attachment_file_id', 'attachment_si
 // Its attachment_* keys are the first file's; with two or more files, every
 // file's id is in attachment_file_ids and every file's name, empty where
 // Telegram gives none, in attachment_names, both in message order. It holds
-// words when any of its messages does.
+// words when any of its messages does. retrying_ids joins every message's, and
+// retrying_until is the latest.
 export function mergeInbound(items: Inbound[]): Inbound {
   if (items.length === 1) return items[0]!
   let content = ''
@@ -73,6 +74,15 @@ export function mergeInbound(items: Inbound[]): Inbound {
   const files = items.filter(item => item.meta.attachment_file_id)
   if (files.length > 0) for (const k of ATTACHMENT_KEYS) if (files[0]!.meta[k] !== undefined) meta[k] = files[0]!.meta[k]
   if (files.length > 1) Object.assign(meta, fileListMeta(files.map(item => ({ file_id: item.meta.attachment_file_id!, name: item.meta.attachment_name }))))
+  // Every message still being tried, from every item, and the latest end of
+  // their windows.
+  delete meta.retrying_ids
+  delete meta.retrying_until
+  const retrying = items.flatMap(item => item.meta.retrying_ids?.split(',').filter(Boolean) ?? [])
+  if (retrying.length > 0) {
+    meta.retrying_ids = retrying.join(',')
+    meta.retrying_until = items.map(item => item.meta.retrying_until).filter((t): t is string => Boolean(t)).sort().at(-1)!
+  }
   const done = items.flatMap(item => item.done ?? [])
   const merged: Inbound = done.length > 0 ? { content, meta, done } : { content, meta }
   const own = joinOwnWords(items)

@@ -24,7 +24,7 @@ function item(chat: string, ids: number[], extra: Partial<Inbound> = {}, meta: R
   return {
     content: ids.map(i => `words ${i}`).join('\n'),
     meta: { chat_id: chat, message_id: String(last), user: 'someone', user_id: chat, ts: ts(last), ...(ids.length > 1 ? { message_ids: ids.join(',') } : {}), ...meta },
-    done: ids.map(i => ({ update_id: ++updates, chat_id: chat, message_id: String(i), kind: 'text', arrived: T0, queued: 0, handed: T0, outcome: 'delivered' } satisfies DoneSeed)),
+    done: ids.map(i => ({ line: 'done', update_id: ++updates, chat_id: chat, message_id: String(i), kind: 'text', arrived: T0, queued: 0, handed: T0, outcome: 'delivered' } satisfies DoneSeed)),
     ...extra,
   }
 }
@@ -204,7 +204,7 @@ describe('the mark', () => {
     e.call([key('5', 41), key('5', 43)])
     expect(e.replayed.map(l => l.update_id)).toEqual([80])
     // The copy through its handler carries the mark deliver adds.
-    const plan = e.tr.plan({ ...item('5', [40]), done: [{ update_id: 80, chat_id: '5', message_id: '40', kind: 'text', arrived: T0, queued: 0, handed: T0, outcome: 'delivered' }] })
+    const plan = e.tr.plan({ ...item('5', [40]), done: [{ line: 'done', update_id: 80, chat_id: '5', message_id: '40', kind: 'text', arrived: T0, queued: 0, handed: T0, outcome: 'delivered' }] })
     expect(plan).toEqual(expect.objectContaining({ kind: 'handler', mark: sentAgainText([key('5', 41), key('5', 43)]) }))
   })
 })
@@ -357,7 +357,7 @@ describe('a copy takes the place of what it copies', () => {
     h.call([], 'idle')
     h.pass(IDLE_MS)
     expect(h.replayed.map(l => l.update_id)).toEqual([90, 91])
-    const copyOf = (update_id: number, id: number) => ({ ...item('5', [id]), done: [{ update_id, chat_id: '5', message_id: String(id), kind: 'text', arrived: T0, queued: 0, handed: T0, outcome: 'delivered' }] })
+    const copyOf = (update_id: number, id: number) => ({ ...item('5', [id]), done: [{ line: 'done', update_id, chat_id: '5', message_id: String(id), kind: 'text', arrived: T0, queued: 0, handed: T0, outcome: 'delivered' }] })
     // This server's own event, handed after the burst and before its copies.
     h.hand(item('5', [30]))
     expect(h.hand(copyOf(90, 20))).toEqual([arr(key('5', 20))])
@@ -390,7 +390,7 @@ describe('a copy takes the place of what it copies', () => {
     const handWritten = (i: Inbound) => {
       for (const d of i.done!) record.start({ update_id: d.update_id }, T0, T0)
       const keys = s.hand(i)
-      i.done!.forEach((d, n) => record.done({ ...d, ...(keys[n] ? { key: keys[n] } : {}) }))
+      i.done!.forEach((d, n) => record.write({ ...d, ...(keys[n] ? { key: keys[n] } : {}) }))
     }
     const edit = (words: string) => item('5', [7], { content: words }, { edited: 'true' })
     const older = edit('v1'), newer = edit('v2')
