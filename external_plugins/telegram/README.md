@@ -856,7 +856,12 @@ once, by either of two rules:
 An event goes again the way it first went: the same notification, its words
 in a fresh `text_path`, or, for one an earlier server handed that the record
 still shows awaiting the session, through its handler as the start-up replay
-hands it, alone, never joined into a burst. One that goes after a newer event
+hands it, alone, never joined into a burst. A note or photo still being tried
+when it first went, or its late event, goes again rebuilt from the record,
+with no new lookup, download or transcription, its first event carrying
+`retrying_ids` and `retrying_until` only while its late event has not gone,
+and its late event the transcript, the picture or the reason the record holds.
+One that goes after a newer event
 of its chat already reached the session carries `sent_again`, naming those
 newer events and saying the plugin sent it again because it saw no sign the
 session got it, never that the session lacked it. A repeat the conversation
@@ -1631,9 +1636,9 @@ closes an entry whose event never reached that pipe. An entry awaits the
 session for each of its events: its first event while its newest `done` line
 outside `not replayed` and `not delivered` carries a `key` that no later
 `taken` line names, and its follow-up while its newest `late` line outside
-`not admitted` does; an event sent again as the same notification adds its own
-closing line to the entry, and one sent again through its handler opens an
-entry of its own. A compaction starts the new file with each unfinished
+`not admitted` does; an event sent again as the same notification or rebuilt
+from the record adds its own closing line to the entry, and one sent again
+through its handler opens an entry of its own. A compaction starts the new file with each unfinished
 entry's newest first line and result line, each owed entry's newest first
 line, the closing line that finished it, its newest result line after that
 first line and each `taken` line after that closing line, and every line of

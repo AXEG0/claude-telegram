@@ -33,7 +33,11 @@
 // A copy goes the way its event first went: an event this server handed, as
 // the same notification; an earlier server's event the record still shows
 // awaiting the session, through its handler, from its stored update and
-// newest result line, as the start-up replay hands one. A copy is never a
+// newest result line, as the start-up replay hands one, save an event of an
+// entry whose file work ran past its hand-on, its first or its late event,
+// which is rebuilt from the record with no file work, its closing line
+// joining that entry. A first event's copy promises its late event in
+// retrying_ids only while that event has not gone. A copy is never a
 // second kept event: it takes the place of the event it copies, already
 // counted as sent again. One that goes after a newer event of its chat
 // already reached the session carries sent_again, naming those events.
@@ -128,8 +132,12 @@ export function createTaken(opts: {
   // its chat.
   resend: (item: Inbound) => void
   // Sends an earlier server's event through its handler, from its stored
-  // update and newest result line.
+  // update and newest result line, or rebuilds it from the record when its
+  // entry's file work ran past its hand-on.
   replay: (line: AwaitingLine) => void
+  // Whether a message's late event has gone, read as a copy is built: this
+  // server handed it, or the record holds its entry's late line.
+  lateGone?: (update_id: number) => boolean
   // The timer the tracker arms for the moment its next read falls due. With
   // none, the caller reads it by tick().
   timer?: { set: (fn: () => void, ms: number) => unknown; clear: (handle: unknown) => void }
@@ -201,7 +209,24 @@ export function createTaken(opts: {
       const t = now()
       const meta = { ...ev.item.meta }
       if (mark) meta.sent_again = mark
-      const copy: Inbound = { ...ev.item, meta, done: (ev.item.done ?? []).map(s => ({ ...s, handed: t })), resend: ev.serial }
+      // A first event handed while its file work still ran promises a late
+      // event in retrying_ids only for the messages whose late event has not
+      // gone, read now, each member's line keeping retrying_until only then.
+      const done = (ev.item.done ?? []).map(s => {
+        if (s.retrying_until === undefined || !opts.lateGone?.(s.update_id)) return { ...s, handed: t }
+        const { retrying_until: _, ...rest } = s
+        return { ...rest, handed: t }
+      })
+      if (meta.retrying_ids !== undefined) {
+        const still = done.filter(s => s.retrying_until !== undefined && s.message_id !== undefined)
+        delete meta.retrying_ids
+        delete meta.retrying_until
+        if (still.length > 0) {
+          meta.retrying_ids = still.map(s => s.message_id!).join(',')
+          meta.retrying_until = new Date(Math.max(...still.map(s => s.retrying_until!))).toISOString()
+        }
+      }
+      const copy: Inbound = { ...ev.item, meta, done, resend: ev.serial }
       opts.log(`sent again by the ${rule} rule as the same notification: update ${ev.updateIds.join(',')} chat ${ev.chat} message ${ev.key.message_id}${mark ? ', marked sent_again' : ''}`)
       opts.resend(copy)
       return

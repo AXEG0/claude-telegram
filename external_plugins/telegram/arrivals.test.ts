@@ -602,4 +602,53 @@ describe('what the session kept', () => {
     expect(lines(path)[1]).toMatchObject(words(1))
     expect(rec.open().awaiting.map(a => a.lines[0]!.update_id)).toEqual([1])
   })
+
+  // An entry whose file work ran past its hand-on: a first done line with
+  // retrying_until, a result line and a late line, each event with its key.
+  const LATE = (id: number) => [...K(id).slice(0, 4), 'true', null, null]
+  const retried = (id: number, rest: object = {}) => keyedDone(id, K(id), { retrying_until: T + 60_000, ...rest })
+  const lateRec = (id: number, rest: object = {}) => ({ line: 'late', update_id: id, at: T, chat_id: '1', message_id: String(id), outcome: 'transcribed', key: LATE(id), ...rest })
+
+  test('17. an entry whose file work ran past its hand-on is read per event: it awaits its first event\'s key after its late key\'s taken line, none with both taken, its late key alone after its first key\'s, and nothing for a not admitted late line; each event comes back with its key, whether it is the late one, that its entry is such an entry, its own message_id and the newest result line; a done line rebuilt after the late line still makes the entry such an entry; a burst member\'s copy under its own key, taken, leaves nothing awaiting', () => {
+    const lines = parseArrivals([
+      startRec(1), retried(1), resultRec(1, words(1)), lateRec(1), takenRec(1, LATE(1)),
+      startRec(2), retried(2), resultRec(2, words(2)), lateRec(2), takenRec(2, LATE(2)), takenRec(2),
+      startRec(3), retried(3), takenRec(3), lateRec(3),
+      startRec(4), retried(4), { ...lateRec(4, { outcome: 'not admitted' }), key: undefined },
+      startRec(5), retried(5), takenRec(5), lateRec(5), takenRec(5, LATE(5)), keyedDone(5, K(5)),
+      startRec(6), retried(6, { key: K(60) }), keyedDone(6, K(61)), takenRec(6, K(61)),
+      startRec(7), keyedDone(7),
+    ].map(r => JSON.stringify(r)).join('\n'), 'x', () => {})
+    const found = awaitingOf(lines, T)
+    expect(found.map(a => [a.lines[0]!.update_id, a.key[4], a.lines[0]!.late ?? false, a.lines[0]!.retried])).toEqual([
+      [1, null, false, true], [3, 'true', true, true], [4, null, false, true], [5, null, false, true], [7, null, false, false],
+    ])
+    expect(found[0]!.lines[0]).toMatchObject({ key: K(1), message_id: '1', result: words(1) })
+  })
+
+  test('18. a compaction keeps an entry that awaits its first event after its late key\'s taken line whole but for its older result lines, and after it the entry reads closed, not owed, with its first event awaited', () => {
+    const path = file()
+    const rec = createArrivals(path, { now: () => T, log: () => {}, bound: 1 })
+    build(path, [startRec(1), resultRec(1, unheard(1)), retried(1), resultRec(1, words(1)), lateRec(1), takenRec(1, LATE(1))])
+    start(rec, 4)
+    expect(kinds(path)).toEqual(['start:1', 'done:1', 'result:1', 'late:1', 'taken:1', 'start:4'])
+    const opened = rec.open()
+    expect(opened.owed).toEqual([])
+    expect(opened.awaiting.map(a => [a.lines[0]!.update_id, a.key])).toEqual([[1, K(1)]])
+  })
+
+  test('37. an owed entry whose first event\'s key was taken, with no late line, reads owed and is returned for its resume before and after a compaction; so is one whose later done line with retrying_until and no key, a same-notification copy\'s written after the report, follows its taken line, which the compaction leaves in the copy', () => {
+    const path = file()
+    const rec = createArrivals(path, { now: () => T, log: () => {}, bound: 1 })
+    build(path, [
+      startRec(1), retried(1), takenRec(1),
+      startRec(2), resultRec(2, unheard(2)), retried(2), takenRec(2), { ...doneRec(2), chat_id: '1', message_id: '2', retrying_until: T + 60_000 },
+    ])
+    expect(rec.open().owed.map(o => o.start.update_id)).toEqual([1, 2])
+    expect(rec.open().awaiting).toEqual([])
+    start(rec, 4)
+    expect(kinds(path)).toEqual(['start:1', 'done:1', 'taken:1', 'start:2', 'result:2', 'done:2', 'taken:2', 'start:4'])
+    expect(lines(path)[5]).toMatchObject({ key: K(2) })
+    expect(rec.open().owed.map(o => [o.start.update_id, o.done.key])).toEqual([[1, K(1)], [2, K(2)]])
+  })
 })

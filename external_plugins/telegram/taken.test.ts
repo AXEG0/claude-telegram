@@ -32,13 +32,13 @@ function item(chat: string, ids: number[], extra: Partial<Inbound> = {}, meta: R
 // An earlier server's awaiting event as the record reads it.
 function recordEvent(k: Key, members: { update_id: number; message_id: string }[], sent = T0): AwaitingEvent {
   const lines: AwaitingLine[] = members.map(m => ({
-    update_id: m.update_id, key: arr(k), keyId: keyId(k), message_id: m.message_id,
+    update_id: m.update_id, key: arr(k), keyId: keyId(k), message_id: m.message_id, retried: false,
     start: { line: 'start', update_id: m.update_id, sent, arrived: sent, at: sent, update: { update_id: m.update_id, message: { message_id: Number(m.message_id), chat: { id: Number(k.chat_id) } } } },
   }))
   return { key: arr(k), keyId: keyId(k), lines }
 }
 
-function setup(o: { record?: AwaitingEvent[]; awaiting?: () => AwaitingEvent[]; takenLine?: (id: number, k: KeyArray) => void } = {}) {
+function setup(o: { record?: AwaitingEvent[]; awaiting?: () => AwaitingEvent[]; takenLine?: (id: number, k: KeyArray) => void; lateGone?: (id: number) => boolean } = {}) {
   let t = T0
   const logs: string[] = []
   const lines: [number, KeyArray][] = []
@@ -53,6 +53,7 @@ function setup(o: { record?: AwaitingEvent[]; awaiting?: () => AwaitingEvent[]; 
     awaiting: o.awaiting ?? (() => []),
     resend: i => resent.push(i),
     replay: l => replayed.push(l),
+    ...(o.lateGone ? { lateGone: o.lateGone } : {}),
     timer: {
       set: (fn, ms) => { arms++; armed = { at: t + ms, fn }; return armed },
       clear: h => { if (armed === h) armed = undefined },
@@ -375,6 +376,42 @@ describe('a copy takes the place of what it copies', () => {
     h.pass(3 * IDLE_MS)
     expect(h.replayed.length).toBe(2)
     expect(h.lines.map(l => [l[0], l[1][1]])).toEqual([[91, '21'], [90, '20']])
+  })
+
+  test('34. a same-notification copy of a first event handed while its file work still ran promises a late event only for the messages whose late event has not gone, read as the copy is built: a note whose late event went carries neither retrying_ids nor retrying_until, on the event or its line; of a burst of two photos still trying, one gone lists only the other, with its retrying_until, and both gone carry neither', () => {
+    const until = (s: number) => T0 + s * 1000
+    const trying = (chat: string, ids: number[], untils: number[]) => {
+      const i = item(chat, ids, {}, { retrying_ids: ids.join(','), retrying_until: new Date(Math.max(...untils)).toISOString() })
+      i.done = i.done!.map((d, n) => ({ ...d, kind: 'photo', outcome: 'photo missing', retrying_until: untils[n] }))
+      return i
+    }
+    const copyOf = (gone: Set<number>, it: Inbound) => {
+      const s = setup({ lateGone: id => gone.has(id) })
+      s.call([], 'idle')
+      s.hand(it)
+      s.call([key(it.meta.chat_id!, 99)])
+      s.pass(IDLE_MS)
+      return s.resent[0]!
+    }
+    const note = trying('5', [1], [until(3600)])
+    const noteId = note.done![0]!.update_id
+    const gone = copyOf(new Set([noteId]), note)
+    expect(gone.meta.retrying_ids).toBeUndefined()
+    expect(gone.meta.retrying_until).toBeUndefined()
+    expect(gone.done![0]!.retrying_until).toBeUndefined()
+    const still = copyOf(new Set(), trying('5', [1], [until(3600)]))
+    expect([still.meta.retrying_ids, still.meta.retrying_until, still.done![0]!.retrying_until]).toEqual(['1', new Date(until(3600)).toISOString(), until(3600)])
+
+    const burst = trying('6', [10, 11], [until(3000), until(3600)])
+    const [first, second] = burst.done!.map(d => d.update_id)
+    const one = copyOf(new Set([second!]), burst)
+    expect([one.meta.retrying_ids, one.meta.retrying_until]).toEqual(['10', new Date(until(3000)).toISOString()])
+    expect(one.done!.map(d => d.retrying_until)).toEqual([until(3000), undefined])
+    const again = trying('6', [10, 11], [until(3000), until(3600)])
+    const both = copyOf(new Set(again.done!.map(d => d.update_id)), again)
+    expect(first).not.toBe(again.done![0]!.update_id)
+    expect([both.meta.retrying_ids, both.meta.retrying_until]).toEqual([undefined, undefined])
+    expect(both.done!.map(d => d.retrying_until)).toEqual([undefined, undefined])
   })
 
   test('36. a report that matches no kept event closes the oldest awaiting event of the live record with its key, grouped as at start: the older of two edits alone, then the newer, and both entries of a burst', () => {

@@ -25,7 +25,7 @@ import { execFileSync } from 'child_process'
 import { basename, join, resolve } from 'path'
 import { ancestorPids, answerFiles, busyFiles, createTyping, markerFiles, readBusyAt, readTurnEnd, REFRESH_MS, subagentFiles } from './typing.ts'
 import { createDownloads, failedStep, fetchPhoto, gaveUp, inboxId, STT_KINDS, sttConfig, transcribeTelegramFile, type FileWork } from './stt.ts'
-import { createArrivals, PERMISSION_NOT_REPLAYED, type DoneSeed, type OwedEntry, type ReplayEntry, type ResultLine, type ResultSeed } from './arrivals.ts'
+import { createArrivals, PERMISSION_NOT_REPLAYED, type AwaitingLine, type DoneSeed, type OwedEntry, type ReplayEntry, type ResultLine, type ResultSeed } from './arrivals.ts'
 import { createLastChats, LAST_CHAT_FILE } from './last-chat.ts'
 import { AGENT_TICK_MS, agentEventFile, CHAT_GAP_MS, CLOSING_EDIT_MS, createAgentStream, createEventReader } from './agents.ts'
 import { createPanelStore } from './panels.ts'
@@ -209,6 +209,10 @@ const replaying = new WeakMap<object, ReplayEntry>()
 // having seen no sign the session got it: it is marked in replaying too, and
 // goes alone, after every batch waiting in its chat. See taken.ts.
 const resending = new WeakSet<object>()
+// The update ids whose late event this server handed on: a copy of such a
+// message's first event carries no retrying_ids, since the event they
+// promise already went. See taken.ts.
+const lateSent = new Set<number>()
 bot.api.config.use(async (prev, method, payload, signal) => {
   const res = await prev(method, payload, signal)
   if (method === 'getUpdates' && !res.ok && res.error_code === 409) conflicted = true
@@ -379,14 +383,17 @@ const taken = POLLING ? createTaken({
   // A copy goes alone, after every batch waiting in its chat.
   resend: item => { batcher.handOn(`resend:${item.meta.chat_id}`, item.meta.chat_id ?? '', item, undefined, true) },
   // An earlier server's event goes through its handler, as the start-up
-  // replay hands one.
+  // replay hands one, save one of an entry whose file work ran past its
+  // hand-on, rebuilt from the record.
   replay: line => {
+    if (line.retried) return rebuildCopy(line)
     const entry: ReplayEntry = { ...line.start, ...(line.result ? { result: line.result } : {}) }
     if (entry.update && typeof entry.update === 'object') resending.add(entry.update)
     void arrivals.replay([entry], handleStored).catch(err => {
       process.stderr.write(`telegram channel: an event sent again through its handler failed: ${err}\n`)
     })
   },
+  lateGone: update_id => lateSent.has(update_id) || arrivals.entryOf(update_id)?.late !== undefined,
   // One timer at the moment the next read falls due, none while nothing is.
   timer: {
     set: (fn, ms) => setTimeout(fn, ms).unref(),
@@ -2873,7 +2880,10 @@ function handLate(ctx: Context, f: FileOf, arrived: number, end: Made, own: bool
     done: [seed],
   }
   // Typing in the message's chat, as for any event; the remembered chat stays.
-  if (batcher.handOn(`${chat_id}:${from.id}`, chat_id, item, undefined, true)) typing.start(chat_id)
+  if (batcher.handOn(`${chat_id}:${from.id}`, chat_id, item, undefined, true)) {
+    lateSent.add(ctx.update.update_id)
+    typing.start(chat_id)
+  }
 }
 
 // Without this, any throw in a message handler stops polling permanently
@@ -2958,16 +2968,7 @@ async function resumeOwed(entry: OwedEntry): Promise<void> {
   const r = entry.result
   if (r) {
     say('sending its result line as the late event')
-    const str = (v: unknown) => (typeof v === 'string' ? v : undefined)
-    const ok = f.photo ? r.outcome === 'photo saved' : r.outcome === 'transcribed' && str(r.text) !== undefined
-    const end: Made = {
-      steps: {},
-      ...(str(r.path) !== undefined ? { path: r.path } : {}),
-      ...(ok && !f.photo ? { text: r.text, ...(str(r.transcribed_by) !== undefined ? { model: r.transcribed_by } : {}) } : {}),
-      ...(!ok ? { reason: str(r.reason) ?? 'unknown', failed: failedStep(r.tries, str(r.path) !== undefined) } : {}),
-      ...(r.tries ? { tries: r.tries } : {}),
-    }
-    return handLate(ctx, f, arrived, end, false)
+    return handLate(ctx, f, arrived, madeOfResult(f, r), false)
   }
   if (!(until > Date.now())) {
     say('its window ended while no server ran; sending the give-up')
@@ -2990,6 +2991,100 @@ async function resumeOwed(entry: OwedEntry): Promise<void> {
   if (shuttingDown) return
   arrivals.result(resultSeed(id, f.photo, end))
   handLate(ctx, f, arrived, end, false)
+}
+
+// What a result line holds, as the work's end a late event is built from:
+// the transcript or the saved photo, or the reason the work failed.
+function madeOfResult(f: FileOf, r: ResultLine): Made {
+  const str = (v: unknown) => (typeof v === 'string' ? v : undefined)
+  const ok = f.photo ? r.outcome === 'photo saved' : r.outcome === 'transcribed' && str(r.text) !== undefined
+  return {
+    steps: {},
+    ...(str(r.path) !== undefined ? { path: r.path } : {}),
+    ...(ok && !f.photo ? { text: r.text, ...(str(r.transcribed_by) !== undefined ? { model: r.transcribed_by } : {}) } : {}),
+    ...(!ok ? { reason: str(r.reason) ?? 'unknown', failed: failedStep(r.tries, str(r.path) !== undefined) } : {}),
+    ...(r.tries ? { tries: r.tries } : {}),
+  }
+}
+
+// A copy of an awaited event of an entry whose file work ran past its
+// hand-on, rebuilt from the record, never through its handler, so the
+// entry's resume stays the only owner of the work: no fresh start line, no
+// lookup, download or transcription. It goes alone, after every batch
+// waiting in its chat, as a late event goes; it passes no handler, so it
+// moves no chat and carries no owner's words. Its closing line joins the
+// entry it copies. See taken.ts.
+// - Its late event: from the entry's newest result line, or in its give-up
+//   form from its late line's reason, as the resume hands one.
+// - Its first event: the form it first went in, from the stored update, with
+//   no file to fetch; while the entry's late event has not gone, read now,
+//   with retrying_ids and retrying_until, on the event and on its done line.
+function rebuildCopy(line: AwaitingLine): void {
+  if (shuttingDown) return
+  const ctx = new Context(line.start.update as Update, bot.api, bot.botInfo)
+  const msg = ctx.message
+  const f = fileOf(msg)
+  if (!msg?.from || !f) {
+    process.stderr.write(`telegram channel: a copy of update ${line.update_id} rebuilt from the record: the stored update holds no file; nothing sent\n`)
+    return
+  }
+  const entry = arrivals.entryOf(line.update_id)
+  if (line.late) {
+    const result = line.result ?? entry?.result?.result
+    const lateReason = entry?.late?.rec.reason
+    const end: Made = result ? madeOfResult(f, result) : { reason: typeof lateReason === 'string' ? lateReason : 'unknown', steps: {} }
+    return handLate(ctx, f, line.start.arrived, end, false)
+  }
+  const chat_id = String(msg.chat.id)
+  const from = msg.from
+  const { attachment, photo } = f
+  const speaking = STT_KINDS.has(attachment.kind) && !photo
+  // The done line that finished the entry, where its window's end is.
+  const first = entry?.closer?.line === 'done' ? entry.closer.rec : undefined
+  const until = typeof first?.retrying_until === 'number' ? first.retrying_until : undefined
+  const gone = lateSent.has(line.update_id) || entry?.late !== undefined
+  const trying = until !== undefined && !gone
+  const reason = typeof first?.reason === 'string' ? first.reason : undefined
+  const saved = typeof (line.result ?? entry?.result?.result)?.path === 'string' ? String((line.result ?? entry?.result?.result)!.path) : undefined
+  const caption = msg.caption
+  const content = caption ?? f.label
+  const item = {
+    content,
+    ...(caption?.trim() ? { words: true } : {}),
+    meta: {
+      chat_id,
+      message_id: String(msg.message_id),
+      user: from.username ?? String(from.id),
+      user_id: String(from.id),
+      ts: new Date(msg.date * 1000).toISOString(),
+      ...originMeta(msg),
+      ...replyMeta(msg, botUsername),
+      attachment_kind: attachment.kind,
+      ...(attachment.size != null ? { attachment_size: String(attachment.size) } : {}),
+      ...(attachment.mime ? { attachment_mime: attachment.mime } : {}),
+      ...(attachment.name ? { attachment_name: attachment.name } : {}),
+      ...(trying ? { retrying_ids: String(msg.message_id), retrying_until: new Date(until!).toISOString() } : {}),
+      ...(speaking ? {
+        transcript_error: metaText(reason ?? 'the work still running', 300),
+        ...(saved !== undefined ? { audio_path: saved } : {}),
+      } : {}),
+    } as Record<string, string>,
+    done: [{
+      line: 'done',
+      update_id: line.update_id,
+      chat_id,
+      message_id: String(msg.message_id),
+      kind: attachment.kind,
+      ...(attachment.size != null ? { size: attachment.size } : {}),
+      arrived: line.start.arrived,
+      queued: 0,
+      handed: Date.now(),
+      outcome: typeof first?.outcome === 'string' ? first.outcome : photo ? 'photo missing' : 'untranscribed',
+      ...(reason !== undefined ? { reason } : {}),
+      ...(trying ? { retrying_until: until } : {}),
+    } satisfies DoneSeed],
+  }
+  if (batcher.handOn(`${chat_id}:${from.id}`, chat_id, item, undefined, true)) typing.start(chat_id)
 }
 
 // The chat last-chat.json kept, served from the first poll's start when the
