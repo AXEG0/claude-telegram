@@ -37,7 +37,9 @@
 // entry whose file work ran past its hand-on, its first or its late event,
 // which is rebuilt from the record with no file work, its closing line
 // joining that entry. A first event's copy promises its late event in
-// retrying_ids only while that event has not gone. A copy is never a
+// retrying_ids only while that event has not gone. Every copy, by any path,
+// goes only to a sender still admitted: a refused one hands nothing on, and
+// the record gains the line that ends its wait. A copy is never a
 // second kept event: it takes the place of the event it copies, already
 // counted as sent again. One that goes after a newer event of its chat
 // already reached the session carries sent_again, naming those events.
@@ -129,8 +131,9 @@ export function createTaken(opts: {
   taken: (update_id: number, key: KeyArray) => void
   awaiting: () => AwaitingEvent[]
   // Hands a same-notification copy on, alone, after every batch waiting in
-  // its chat.
-  resend: (item: Inbound) => void
+  // its chat, once its sender passes the access check; false when the check
+  // refused it, which hands nothing on and lets the kept event go.
+  resend: (item: Inbound) => boolean | void
   // Sends an earlier server's event through its handler, from its stored
   // update and newest result line, or rebuilds it from the record when its
   // entry's file work ran past its hand-on.
@@ -228,7 +231,8 @@ export function createTaken(opts: {
       }
       const copy: Inbound = { ...ev.item, meta, done, resend: ev.serial }
       opts.log(`sent again by the ${rule} rule as the same notification: update ${ev.updateIds.join(',')} chat ${ev.chat} message ${ev.key.message_id}${mark ? ', marked sent_again' : ''}`)
-      opts.resend(copy)
+      // Its sender no longer admitted: nothing went, and it waits no more.
+      if (opts.resend(copy) === false) kept.delete(ev.serial)
       return
     }
     ev.mark = mark

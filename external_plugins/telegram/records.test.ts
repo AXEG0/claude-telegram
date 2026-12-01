@@ -188,7 +188,7 @@ describe('the record of arrivals', () => {
     expect(readArrivals(dir).wholeFrom).toBe(D + 5 * S)
   })
 
-  test('19. where the hooks module reports, the copy is whole from its first taken line outside an owed entry; a keyed done line may be carried, and so may a keyless one of an update with a keyed one; with no key and no taken line, today\'s rule', () => {
+  test('19. where the hooks module reports, the copy is whole from its first taken line outside an owed entry; a keyed done line may be carried, and so may a keyless one or a replayed one of an update with a keyed one; with no key and no taken line, today\'s rule', () => {
     const dir = folder()
     const K = (id: number) => ['1', String(id), at(D), null, null, null, null]
     const taken = (id: number, t: number) => JSON.stringify({ line: 'taken', update_id: id, at: t, key: K(id) })
@@ -227,6 +227,13 @@ describe('the record of arrivals', () => {
     // A closed one with no key: its late line, as today.
     put(dir, 'arrivals.jsonl.1', [start(1, D), done(1, D + S, { retrying_until: D + M }), late(1, D + 2 * S), start(2, D + 3 * S)])
     expect(readArrivals(dir).wholeFrom).toBe(D + 2 * S)
+    // One kept whole while its late event awaits, whose first event's copy
+    // the access check refused, so a replayed line follows its keyed done
+    // line: that replayed line may be carried; then a fresh taken line of
+    // another update.
+    const replayed = (id: number, t: number) => JSON.stringify({ line: 'replayed', update_id: id, at: t })
+    put(dir, 'arrivals.jsonl.1', [start(1, D), done(1, D + S, { retrying_until: D + M, key: K(1) }), late(1, D + 2 * S, { key: LK(1) }), replayed(1, D + 3 * S), start(2, D + 4 * S), done(2, D + 5 * S, { key: K(2) }), taken(2, D + 6 * S)])
+    expect(readArrivals(dir).wholeFrom).toBe(D + 6 * S)
   })
 
   test('E5: both entries of an update id Telegram gave twice, while the server replays the second alone', () => {

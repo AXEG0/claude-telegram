@@ -380,8 +380,22 @@ const taken = POLLING ? createTaken({
   log: line => process.stderr.write(`telegram channel: ${line}\n`),
   taken: (update_id, key) => arrivals.taken(update_id, key),
   awaiting: () => arrivals.awaiting(),
-  // A copy goes alone, after every batch waiting in its chat.
-  resend: item => { batcher.handOn(`resend:${item.meta.chat_id}`, item.meta.chat_id ?? '', item, undefined, true) },
+  // A copy goes alone, after every batch waiting in its chat, once its sender
+  // passes the access check. A refusal hands nothing on and writes at once,
+  // for each update id it covers, the line that ends that event's wait: a
+  // replayed line for a first event, a not admitted late line for a late one.
+  resend: item => {
+    if (!copyAdmitted(loadAccess(), item.meta)) {
+      for (const seed of item.done ?? []) {
+        if (seed.line === 'late') arrivals.write({ ...seed, outcome: 'not admitted' })
+        else arrivals.replayed(seed.update_id)
+      }
+      process.stderr.write(`telegram channel: a copy of update ${(item.done ?? []).map(s => s.update_id).join(',')} not sent: its sender is no longer let in\n`)
+      return false
+    }
+    batcher.handOn(`resend:${item.meta.chat_id}`, item.meta.chat_id ?? '', item, undefined, true)
+    return true
+  },
   // An earlier server's event goes through its handler, as the start-up
   // replay hands one, save one of an entry whose file work ran past its
   // hand-on, rebuilt from the record.
@@ -714,6 +728,28 @@ function admitted(access: Access, ctx: Context, mention = true): boolean {
   }
 
   return false
+}
+
+// Whether the sender of a copy sent again as the same notification reaches
+// Claude from its chat now, read-only, by the rule admitted() applies, from
+// the chat and sender its meta names, with no mention needed, as for a press,
+// since the event passed the gate when it first came: none while the DM
+// policy is disabled; a private chat, where chat_id equals user_id, by
+// privateAdmitted; any other chat only by its entry in groups and that
+// entry's allowFrom. See taken.ts.
+function copyAdmitted(access: Access, meta: Record<string, string>): boolean {
+  if (access.dmPolicy === 'disabled') return false
+  const chat = meta.chat_id
+  const user = meta.user_id
+  if (!chat || !user) return false
+  if (chat === user) return privateAdmitted(access, user)
+  const policy = access.groups[chat]
+  if (!policy) return false
+  const groupAllowFrom: unknown = policy.allowFrom
+  // No list, or an empty one, admits every member; a list in any other
+  // shape admits nobody.
+  const anyMember = groupAllowFrom == null || (Array.isArray(groupAllowFrom) && groupAllowFrom.length === 0)
+  return anyMember || listed(groupAllowFrom, user)
 }
 
 function gate(ctx: Context): GateResult {
@@ -3019,6 +3055,8 @@ function madeOfResult(f: FileOf, r: ResultLine): Made {
 // - Its first event: the form it first went in, from the stored update, with
 //   no file to fetch; while the entry's late event has not gone, read now,
 //   with retrying_ids and retrying_until, on the event and on its done line.
+//   Its sender passes the access check first; a refusal writes a replayed
+//   line at once, outside any notification's then.
 function rebuildCopy(line: AwaitingLine): void {
   if (shuttingDown) return
   const ctx = new Context(line.start.update as Update, bot.api, bot.botInfo)
@@ -3034,6 +3072,14 @@ function rebuildCopy(line: AwaitingLine): void {
     const lateReason = entry?.late?.rec.reason
     const end: Made = result ? madeOfResult(f, result) : { reason: typeof lateReason === 'string' ? lateReason : 'unknown', steps: {} }
     return handLate(ctx, f, line.start.arrived, end, false)
+  }
+  // Its sender passes the read-only access check before anything is built,
+  // as the late event's does, since access can change within the day; one no
+  // longer admitted gets nothing, and a replayed line ends its wait.
+  if (!admitted(loadAccess(), ctx)) {
+    arrivals.replayed(line.update_id)
+    process.stderr.write(`telegram channel: a copy of update ${line.update_id} rebuilt from the record not sent: its sender is no longer let in\n`)
+    return
   }
   const chat_id = String(msg.chat.id)
   const from = msg.from

@@ -244,12 +244,13 @@ function readWhole(io: RecordsIo, path: string): { text?: string; id?: FileId; a
 const same = (a: FileId, b: FileId) => a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs
 
 // A line a compaction never carries over, read against the copy's own lines:
-// a replayed line; a done line with neither retrying_until nor key, or a late
+// a replayed line, a done line with neither retrying_until nor key, or a late
 // line without key, of an update none of whose done or late lines in the copy
 // carries key; or a taken line of an update none of whose done lines in the
 // copy carries retrying_until. Compaction keeps an entry that awaits the
 // session whole, so a line with key, or a keyless line beside one in its
-// update, may be carried; it carries a taken line only in an entry still owed
+// update, may be carried, a refused copy's replayed line while its late event
+// still awaits included; it carries a taken line only in an entry still owed
 // a late event, whose done line carries retrying_until.
 export function neverCarriedIn(lines: ArrivalLine[]): (l: ArrivalLine) => boolean {
   const owed = new Set<number>()
@@ -261,7 +262,7 @@ export function neverCarriedIn(lines: ArrivalLine[]): (l: ArrivalLine) => boolea
   }
   return l => {
     const kind = l.line as string
-    if (kind === 'replayed') return true
+    if (kind === 'replayed') return !keyed.has(l.update_id)
     if (kind === 'done') return l.rec.retrying_until === undefined && l.rec.key === undefined && !keyed.has(l.update_id)
     if (kind === 'late') return l.rec.key === undefined && !keyed.has(l.update_id)
     if (kind === 'taken') return !owed.has(l.update_id)

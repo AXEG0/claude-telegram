@@ -856,12 +856,15 @@ once, by either of two rules:
 An event goes again the way it first went: the same notification, its words
 in a fresh `text_path`, or, for one an earlier server handed that the record
 still shows awaiting the session, through its handler as the start-up replay
-hands it, alone, never joined into a burst. A note or photo still being tried
+hands it, alone, never joined into a burst. Every copy goes only to a sender
+still let in, as a new message does; for one no longer let in, nothing is
+sent and the plugin stops trying that event. A note or photo still being tried
 when it first went, or its late event, goes again rebuilt from the record,
 with no new lookup, download or transcription, its first event carrying
 `retrying_ids` and `retrying_until` only while its late event has not gone,
-and its late event the transcript, the picture or the reason the record holds.
-One that goes after a newer event
+and its late event the transcript, the picture or the reason the record holds;
+either goes only to a sender still let in, and for one no longer let in the
+plugin stops sending it. One that goes after a newer event
 of its chat already reached the session carries `sent_again`, naming those
 newer events and saying the plugin sent it again because it saw no sign the
 session got it, never that the session lacked it. A repeat the conversation
@@ -1595,7 +1598,7 @@ starts, whose buttons then stay live ([Button presses](#button-presses)). Read t
 `arrivals.jsonl.1` (below), the file lists every message, edit, reaction,
 button press and permission answer the server admitted since a given time,
 back to the first line of `arrivals.jsonl.1` that a compaction never carries
-over: a `replayed` line; a `done` line with neither `retrying_until` nor `key`,
+over: a `replayed` line, a `done` line with neither `retrying_until` nor `key`,
 or a `late` line without `key`, of an update none of whose `done` or `late`
 lines in that file carries `key`; or a `taken` line of an update none of whose
 `done` lines in that file carries `retrying_until`; or that file's last line
@@ -1625,7 +1628,7 @@ write `at` as UTC text:
 | `done` | `line`; `update_id`; `at`; `chat_id` (text); `message_id` (text: the message, or for a reaction or a press the bot's message); `kind` (text: the event's kind, such as `text`, `photo`, `edit` or `reaction`); `size` (number: a file's, when known); `ms` (object of numbers: `queued`, `getFile`, `download`, `transcribe`, `batched` and `total`, each step that ran); `outcome` (text); `reason` (text, when there is one); `retrying_until` (number: for a message handed on while its file was still being tried, the end of its hour); `tries` (object of numbers, as on `result`); `key` (array, as a `taken` line's: the server awaits the session's word for the event, written while the hooks module is there and has reported to that server, and always on a copy of an earlier server's awaiting event) |
 | `late` | the `done` line's fields, with `ms` holding the steps that ran and `total`, and `outcome` `transcribed`, `photo saved`, `untranscribed`, `photo missing` or `not admitted`: closes an owed entry; a `not admitted` one carries no `key` |
 | `done`, closing a line with nothing handed | `line`; `update_id`; `at`; `outcome` (`not replayed` or `not delivered`); `reason` |
-| `replayed` | `line`; `update_id`; `at`: the replay handed the update in and its handler wrote no line of its own |
+| `replayed` | `line`; `update_id`; `at`: the replay handed the update in and its handler wrote no line of its own, or a copy sent again found its sender no longer let in |
 | `taken` | `line`; `update_id`; `at`; `key` (array: `chat_id`, `message_id`, `ts`, `edited`, `late`, `reaction` and `button`, each mark `null` when absent): the plugin's hooks module saw the event's tag in a row the session's conversation kept, a turn-starting row or a fold into a running turn, before the row was stored; one per update id the event covers, written by the server on the module's report. It says the session kept the event, not that Claude read or acted on it |
 
 Every outcome but `not replayed` and `not delivered` means the pipe to Claude
@@ -1638,7 +1641,7 @@ when its sender is no longer let in. An entry awaits the
 session for each of its events: its first event while its newest `done` line
 outside `not replayed` and `not delivered` carries a `key` that no later
 `taken` line names, and its follow-up while its newest `late` line outside
-`not admitted` does; an event sent again as the same notification or rebuilt
+`not admitted` does and no `not admitted` `late` line follows it; an event sent again as the same notification or rebuilt
 from the record adds its own closing line to the entry, and one sent again
 through its handler opens an entry of its own. A compaction starts the new file with each unfinished
 entry's newest first line and result line, each owed entry's newest first

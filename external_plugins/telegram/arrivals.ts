@@ -279,7 +279,8 @@ export const retriedEntry = (entry: ArrivalEntry) =>
 // its newest done line outside `not replayed` and `not delivered` carries a
 // key that no later taken line names and no replayed line follows; its late
 // event while its newest late line outside `not admitted` carries a key that
-// no later taken line names. The first event comes first.
+// no later taken line names and no `not admitted` late line follows. The
+// first event comes first.
 export function awaitingEvents(entry: ArrivalEntry): { key: KeyArray; message_id?: string; late?: true }[] {
   const lines = entry.lines
   const newest = (hands: (l: ArrivalLine) => boolean) => {
@@ -292,8 +293,11 @@ export function awaitingEvents(entry: ArrivalEntry): { key: KeyArray; message_id
     if (!isKey(key)) return []
     const id = JSON.stringify(key)
     if (lines.slice(at + 1).some(l => l.line === 'taken' && JSON.stringify(l.rec.key) === id)) return []
-    // The event's handler, run again for a copy, handed nothing on.
+    // The event's handler, run again for a copy, handed nothing on, or the
+    // access check refused its copy.
     if (!late && lines.slice(at + 1).some(l => l.line === 'replayed')) return []
+    // The follow-up's sender can no longer see it.
+    if (late && lines.slice(at + 1).some(l => l.line === 'late' && l.rec.outcome === 'not admitted')) return []
     const m = lines[at]!.rec.message_id
     return [{ key, ...(typeof m === 'string' ? { message_id: m } : {}), ...(late ? { late: true as const } : {}) }]
   }
@@ -502,6 +506,13 @@ export function createArrivals(file: string, opts: {
         if (!missing(err)) log(`arrivals.jsonl not read: ${err}`)
         return []
       }
+    },
+
+    // A replayed line for a first event's copy, sent as the same notification
+    // or rebuilt from the record, that the access check refused: written at
+    // once, outside any notification's then, it ends that event's wait.
+    replayed(update_id: number): void {
+      append({ line: 'replayed', update_id, at: now() })
     },
 
     // An update's newest entry as the live file holds it now: for a copy

@@ -609,7 +609,7 @@ describe('what the session kept', () => {
   const retried = (id: number, rest: object = {}) => keyedDone(id, K(id), { retrying_until: T + 60_000, ...rest })
   const lateRec = (id: number, rest: object = {}) => ({ line: 'late', update_id: id, at: T, chat_id: '1', message_id: String(id), outcome: 'transcribed', key: LATE(id), ...rest })
 
-  test('17. an entry whose file work ran past its hand-on is read per event: it awaits its first event\'s key after its late key\'s taken line, none with both taken, its late key alone after its first key\'s, and nothing for a not admitted late line; each event comes back with its key, whether it is the late one, that its entry is such an entry, its own message_id and the newest result line; a done line rebuilt after the late line still makes the entry such an entry; a burst member\'s copy under its own key, taken, leaves nothing awaiting', () => {
+  test('17. an entry whose file work ran past its hand-on is read per event: it awaits its first event\'s key after its late key\'s taken line, none with both taken, its late key alone after its first key\'s, and nothing for a not admitted late line, for a keyed late line a not admitted one follows, or for a first event whose keyed done line a replayed line follows; each event comes back with its key, whether it is the late one, that its entry is such an entry, its own message_id and the newest result line; a done line rebuilt after the late line still makes the entry such an entry; a burst member\'s copy under its own key, taken, leaves nothing awaiting', () => {
     const lines = parseArrivals([
       startRec(1), retried(1), resultRec(1, words(1)), lateRec(1), takenRec(1, LATE(1)),
       startRec(2), retried(2), resultRec(2, words(2)), lateRec(2), takenRec(2, LATE(2)), takenRec(2),
@@ -622,12 +622,16 @@ describe('what the session kept', () => {
       // line: it awaits nothing.
       startRec(8), retried(8), takenRec(8), { ...lateRec(8, { outcome: 'not admitted' }), key: undefined },
       // A keyed late line, then a not admitted one, as a late copy for a
-      // sender taken off the allowlist leaves it: the keyed one still awaits.
+      // sender taken off the allowlist leaves it: the follow-up's sender can
+      // no longer see it, so it awaits nothing.
       startRec(9), retried(9), takenRec(9), lateRec(9), { ...lateRec(9, { outcome: 'not admitted' }), key: undefined },
+      // A keyed done line with retrying_until, then a replayed line, as a
+      // refused copy of its first event leaves it: it awaits nothing.
+      startRec(10), retried(10), { line: 'replayed', update_id: 10, at: T },
     ].map(r => JSON.stringify(r)).join('\n'), 'x', () => {})
     const found = awaitingOf(lines, T)
     expect(found.map(a => [a.lines[0]!.update_id, a.key[4], a.lines[0]!.late ?? false, a.lines[0]!.retried])).toEqual([
-      [1, null, false, true], [3, 'true', true, true], [4, null, false, true], [5, null, false, true], [7, null, false, false], [9, 'true', true, true],
+      [1, null, false, true], [3, 'true', true, true], [4, null, false, true], [5, null, false, true], [7, null, false, false],
     ])
     expect(found[0]!.lines[0]).toMatchObject({ key: K(1), message_id: '1', result: words(1) })
   })
