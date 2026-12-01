@@ -146,6 +146,32 @@ describe.skipIf(process.platform !== 'linux')('an event the session never got', 
     await s2.close()
   }, 30000)
 
+  test('22. a copy through its handler goes after every batch waiting in its chat: in a group, another sender\'s text still in its batch reaches Claude before the copy that a report sends at that moment', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: { '-100': { requireMention: false, allowFrom: [] } } })
+    const group = { id: -100, type: 'supergroup', title: 'g' }
+    const inGroup = (update_id: number, message_id: number, from: typeof SENDER, words: string) =>
+      ({ update_id, message: { message_id, date: now(), from, chat: group, text: words } })
+    const s1 = await server(dir)
+    deliver(dir, [inGroup(1, 10, SENDER, 'before')])
+    await until(() => s1.inbound().length === 1, 6000)
+    await report(s1, [keyOf(s1.inbound()[0]!.meta)])
+    deliver(dir, [inGroup(2, 11, SENDER, 'unheard')])
+    await until(() => s1.inbound().length === 2, 6000)
+    await until(() => lines(dir).some(l => l.line === 'done' && l.update_id === 2 && l.key))
+    await s1.close()
+    const s2 = await server(dir)
+    expect(s2.stderr()).toContain('kept 1 event an earlier server handed')
+    await report(s2, [])
+    deliver(dir, [inGroup(3, 12, OTHER, 'first')])
+    await until(() => s2.inbound().length === 1, 4000)
+    deliver(dir, [inGroup(4, 13, OTHER, 'waiting')])
+    await until(() => lines(dir).some(l => l.line === 'start' && l.update_id === 4), 4000)
+    await report(s2, [keyOf(s2.inbound()[0]!.meta)])
+    await until(() => s2.inbound().length === 3, 4000)
+    expect(s2.inbound().map(n => n.content)).toEqual(['first', 'waiting', 'unheard'])
+    await s2.close()
+  }, 60000)
+
   test('24. a copy that goes unreported too: a third server keeps both copies, each an event of its own', async () => {
     const dir = state()
     await burstLeftAwaiting(dir)

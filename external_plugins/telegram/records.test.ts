@@ -218,6 +218,12 @@ describe('the record of arrivals', () => {
     // late line, which carries no key.
     put(dir, 'arrivals.jsonl.1', [start(1, D), done(1, D + S, { retrying_until: D + M, key: K(1) }), late(1, D + 2 * S, { outcome: 'not admitted' }), start(2, D + 3 * S), done(2, D + 4 * S, { key: K(2) }), taken(2, D + 5 * S)])
     expect(readArrivals(dir).wholeFrom).toBe(D + 5 * S)
+    // One whose first event went before the reports worked, so its done line
+    // carries no key, and whose late line carries one: a copy of its first
+    // event reported before it was handed, with neither retrying_until nor
+    // key, may be carried beside it.
+    put(dir, 'arrivals.jsonl.1', [start(1, D), done(1, D + S, { retrying_until: D + M }), late(1, D + 2 * S, { key: LK(1) }), done(1, D + 3 * S), start(2, D + 4 * S), done(2, D + 5 * S, { key: K(2) }), taken(2, D + 6 * S)])
+    expect(readArrivals(dir).wholeFrom).toBe(D + 6 * S)
     // A closed one with no key: its late line, as today.
     put(dir, 'arrivals.jsonl.1', [start(1, D), done(1, D + S, { retrying_until: D + M }), late(1, D + 2 * S), start(2, D + 3 * S)])
     expect(readArrivals(dir).wholeFrom).toBe(D + 2 * S)
