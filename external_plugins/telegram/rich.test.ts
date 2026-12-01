@@ -5,7 +5,7 @@ import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { gfm } from 'micromark-extension-gfm'
 import { editRich, paragraphsText, plainFallback, RICH_INSTRUCTIONS, richEditParse, richEnabled, richMarkdown, richParts, richPartsAsync, richTextPlain, sendRich, type RawApi } from './rich.ts'
-import { BREAK_SHAPES, TIME } from './rich-breaks.ts'
+import { BREAK_SHAPES, passChanges, TIME } from './rich-breaks.ts'
 import { STALL_EVENT } from './stall.ts'
 import { OWNER_WORDS_INSTRUCTIONS } from './owner-words.ts'
 import { TOPIC_INSTRUCTIONS } from './topics.ts'
@@ -1021,7 +1021,6 @@ describe('line breaks', () => {
     ['list-item', '- a  \n  continued\n- b  \nclosing'],
     ['quote-lazy', '> a  \nb'],
     ['details', '<details><summary>S</summary>\n\nline a  \nline b\n\n</details>'],
-    ['footnote', 'Text[^1]\n\n[^1]: first  \nsecond'],
     ['bold', '**a  \nb**'],
     ['link-text', '[a  \nb](https://x.y)'],
     ['u-element', '<u>a  \nb</u>'],
@@ -1039,8 +1038,8 @@ describe('line breaks', () => {
     ['corpus-lone-cr', 'para  \n| a | b |\r\r|---|---|'],
   ]
 
-  test('every container gets the spaces: a list item and the line under a list, a quote\'s lazy line, <details>, a footnote, emphasis, link text, an inline element, a line after a tag or image in mid-line, a time written as an image, an escaped backslash', () => {
-    const changed = BREAK_SHAPES.filter(s => s.judge === 'breaks' && !s.edit && s.name !== 'reported' && s.name !== 'bare-link')
+  test('every container gets the spaces: a list item and the line under a list, a quote\'s lazy line, <details>, emphasis, link text, an inline element, a line after a tag or image in mid-line, a time written as an image, an escaped backslash', () => {
+    const changed = BREAK_SHAPES.filter(s => passChanges(s) && !s.edit && s.name !== 'reported' && s.name !== 'bare-link')
     expect(changed.map(s => s.name).sort()).toEqual(CHANGED.map(([name]) => name).sort())
     for (const [name, want] of CHANGED) {
       const md = BREAK_SHAPES.find(s => s.name === name)!.md
@@ -1098,6 +1097,18 @@ describe('line breaks', () => {
       const md = BREAK_SHAPES.find(s => s.name === name)!.md
       expect([name, LEFT.includes(md), richMarkdown(md)]).toEqual([name, true, md])
     }
+  })
+
+  // Telegram ends a footnote at its first line, so every line inside a
+  // footnote definition goes as written; its $ is still escaped, and the
+  // paragraph after it still gets its spaces.
+  test('guards: every line inside a footnote definition goes as written, a second line right under it and a second paragraph indented under it, its $ still escaped', () => {
+    for (const name of ['footnote', 'footnote-paragraph']) {
+      const md = BREAK_SHAPES.find(s => s.name === name)!.md
+      expect([name, richMarkdown(md)]).toEqual([name, md])
+    }
+    expect(richMarkdown('Text[^1]\n\n[^1]: costs $5\nmore')).toBe('Text[^1]\n\n[^1]: costs \\$5\nmore')
+    expect(richMarkdown('Text[^1]\n\n[^1]: first\n\nnext\nline')).toBe('Text[^1]\n\n[^1]: first\n\nnext  \nline')
   })
 
   test('a bare link at a line\'s end gets a break after it and keeps its address', () => {

@@ -12,7 +12,7 @@ import { join } from 'path'
 import { crc32 } from 'zlib'
 import { buildGif, CASES, CONTROL_BYTES, GIFS, judgeBreaks, MOVING_FRAMES, photoEdge, pictureBytes, PLUGIN_CAP, readingTexts, richBreaks, runCases, show, SIDE, sizePair, sizePng, squareFrame, TEXT_MAX, WEBP_BYTES, webpTwin, type EdgeRun, type Seen } from './live-check.ts'
 import { richMarkdown } from './rich.ts'
-import { BREAK_SHAPES } from './rich-breaks.ts'
+import { BREAK_SHAPES, passChanges } from './rich-breaks.ts'
 import { PHOTO_MAX_BYTES } from './photo.ts'
 import { SENDS } from './fixtures/sends.ts'
 import { withCounts } from './fixtures/uploads.ts'
@@ -514,9 +514,15 @@ test('the edge search takes --photo-edge bare, and a value after it is refused w
 // mode expects Telegram to: two spaces before a line ending, or a <br>, break
 // the line, any other line ending joins its lines with a space, and a formula
 // block or a picture on a line of its own between two lines stands as a block
-// of its own. Each test can change one reading (the read option).
-type Reading = { type: string; text?: string }[]
+// of its own; a <details> summary written across two lines comes back on one
+// line, its line endings and the spaces before them one space, as Telegram
+// shows every summary. Each test can change one reading (the read option).
+type Reading = { type: string; text?: string; summary?: string; blocks?: Reading }[]
+const SUMMARY = BREAK_SHAPES.find(s => s.name === 'summary-two-lines')!
+const details = (summary: string): Reading => [{ type: 'details', summary, blocks: [{ type: 'paragraph', text: 'body' }] }]
 function telegramLike(md: string): Reading {
+  const summary = /^<details><summary>([^<]*\n[^<]*)<\/summary>\n\nbody\n<\/details>$/.exec(md)
+  if (summary) return details(summary[1]!.replace(/ *\r?\n/g, ' '))
   const own = /^intro\n(<tg-math-block>.*<\/tg-math-block>|!\[\]\(.*\))\nafter$/.exec(md)
   if (own) return [{ type: 'paragraph', text: 'intro' }, { type: own[1]!.startsWith('<') ? 'mathematical_expression' : 'photo' }, { type: 'paragraph', text: 'after' }]
   return [{ type: 'paragraph', text: md.replace(/ {2}\r?\n|<br\/?>/g, '\u0000').replace(/\r?\n/g, ' ').replace(/\u0000/g, '\n') }]
@@ -555,12 +561,12 @@ test('line breaks: where Telegram reads each form as expected, every judged shap
   expect(await richBreaks(b.run)).toBe(0)
   expect(b.warned).toEqual([])
   expect(b.said.at(-1)).toBe(`${judged} of ${judged} judged shapes hold`)
-  expect(b.said.filter(l => l.startsWith('shown'))).toHaveLength(3)
+  expect(b.said.filter(l => l.startsWith('shown'))).toHaveLength(5)
   expect(b.said.filter(l => l.startsWith('DIFFERS'))).toEqual([])
   // Each shape the pass changes goes as before the pass and as the pass writes
   // it, the edit shape's second form as an edit; each shape it leaves once.
   const sent = b.calls.filter(c => c.method !== 'deleteMessage').map(c => [c.method, (c.payload.rich_message as { markdown: string }).markdown])
-  const want = BREAK_SHAPES.flatMap(s => s.judge !== 'breaks' ? [['sendRichMessage', richMarkdown(s.md)]]
+  const want = BREAK_SHAPES.flatMap(s => !passChanges(s) ? [['sendRichMessage', richMarkdown(s.md)]]
     : [['sendRichMessage', richMarkdown(s.md, false)], [s.edit ? 'editMessageText' : 'sendRichMessage', richMarkdown(s.md)]])
   expect(sent).toEqual(want)
   expect(b.calls.filter(c => c.method === 'sendRichMessage').every(c => c.payload.disable_notification === true)).toBe(true)
@@ -573,6 +579,8 @@ test.each([
   ['a <br> line with no break at the tag', 'br-end', (md: string) => md === 'a<br>\nb' ? [{ type: 'paragraph', text: 'a b' }] : undefined],
   ['a formula block that comes back inside its paragraph', 'math-block', (md: string) => md.includes('<tg-math-block>') ? [{ type: 'paragraph', text: 'intro x^2 after' }] : undefined],
   ['a picture that comes back inside its paragraph', 'photo', (md: string) => md.includes('![](') && md.startsWith('intro\n') ? [{ type: 'paragraph', text: 'intro after' }] : undefined],
+  ['a summary that comes back broken where the pass wrote its spaces', 'summary-two-lines', (md: string) => md === richMarkdown(SUMMARY.md) ? details('first\nsecond') : undefined],
+  ['a summary whose spaces from the pass show in it', 'summary-two-lines', (md: string) => md === richMarkdown(SUMMARY.md) ? details('first  second') : undefined],
 ] as [string, string, (md: string, method: string) => Reading | undefined][])('line breaks: %s differs, is named, and the mode returns 1', async (_, name, read) => {
   const b = breaksRun({ read: (md, method) => read(md, method) ?? telegramLike(md) })
   expect(await richBreaks(b.run)).toBe(1)
@@ -588,11 +596,11 @@ test('line breaks: the reading holds a details block\'s summary, a caption\'s te
     { type: 'table', caption: 'cap', cells: [] },
     { type: 'paragraph', text: ['a', { type: 'anchor', name: 'n' }, { type: 'reference', name: '1', text: 'first\nsecond' }] },
   ])).toEqual(['first\nsecond', 'body', 'under', 'by', 'cap', 'afirst\nsecond'])
-  // A summary written across two lines is judged by Telegram's reading of the summary.
-  const summary = BREAK_SHAPES.find(s => s.name === 'summary-two-lines')!
-  const details = (text: string) => [{ type: 'details', summary: text, blocks: [{ type: 'paragraph', text: 'body' }] }]
-  expect(judgeBreaks(summary, 1, details('first\nsecond'), details('first second')).ok).toBe(true)
-  expect(judgeBreaks(summary, 1, details('first second'), details('first second')).ok).toBe(false)
+  // A summary written across two lines is judged by Telegram's reading of the
+  // summary: the same one line in both forms.
+  expect(judgeBreaks(SUMMARY, 1, details('first second'), details('first second')).ok).toBe(true)
+  expect(judgeBreaks(SUMMARY, 1, details('first\nsecond'), details('first second')).ok).toBe(false)
+  expect(judgeBreaks(SUMMARY, 1, details('first  second'), details('first second')).ok).toBe(false)
 })
 
 test('line breaks: a shape that differs is printed with Telegram\'s reading of each form', async () => {

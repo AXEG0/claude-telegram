@@ -157,10 +157,12 @@ function parseLikeTelegram(md: string): { root: Root; tags: Tag[] } {
 // show. A tag Telegram does not render becomes &lt;.
 function collectEdits(md: string, root: Root, tags: Tag[], breaks = true): Map<number, Edit> {
   const edits = new Map<number, Edit>()
-  const walk = (node: Nodes, parent: Parents | undefined) => {
+  // inNote: inside a footnote definition, which Telegram ends at its first
+  // line, so its line endings stay as written (lineBreaks, below).
+  const walk = (node: Nodes, parent: Parents | undefined, inNote = false) => {
     switch (node.type) {
       case 'paragraph':
-        if (breaks) lineBreaks(md, node, tags, edits)
+        if (breaks && !inNote) lineBreaks(md, node, tags, edits)
         break
       case 'text':
         for (let i = startOf(node); i < endOf(node); i++) {
@@ -179,7 +181,7 @@ function collectEdits(md: string, root: Root, tags: Tag[], breaks = true): Map<n
         if (md[startOf(node)] === '<') return
         break
     }
-    if ('children' in node) for (const child of node.children as RootContent[]) walk(child, node as Parents)
+    if ('children' in node) for (const child of node.children as RootContent[]) walk(child, node as Parents, inNote || node.type === 'footnoteDefinition')
   }
   walk(root, undefined)
   tableGaps(md, root, tags, edits)
@@ -206,7 +208,11 @@ function collectEdits(md: string, root: Root, tags: Tag[], breaks = true): Map<n
 //   image at that edge; a custom emoji or a time written as an image is text;
 // - right above a line that opens with a <details> or <summary> tag, which the
 //   parse reads as an inert word, and inside such a tag;
-// - a lone CR, as tableGaps leaves it. A CRLF gets the spaces before its CR.
+// - a lone CR, as tableGaps leaves it. A CRLF gets the spaces before its CR;
+// - inside a footnote definition, at any depth: Telegram ends a footnote at
+//   its first line, so a line under it lands outside the footnote, and two
+//   spaces there would show as a stray space in the footnote or sit inside
+//   what Telegram shows as code (collectEdits).
 type Leaf = { from: number; to: number; kind: 'text' | 'br' | 'block' | 'media' | 'other'; tag?: { name: string; open: boolean; void: boolean } }
 const CONTENT_TAGS = new Set(['code', 'pre', 'tg-math', 'tg-math-block'])
 const INLINE_IMAGE = /^tg:\/\/(emoji|time)\b/i

@@ -32,8 +32,10 @@
 // once more as it went before the pass, and reads how Telegram parsed each
 // from its answer (richBreaks, below). It exits 0 when every line the pass
 // breaks comes back on its own line, each such shape as written before comes
-// back joined, and a shape the pass leaves because a <br> already breaks the
-// line or a formula or picture stands as a block there comes back that way;
+// back joined, a <details> summary written across two lines comes back as the
+// same one line in both forms, as Telegram shows every summary, and a shape
+// the pass leaves because a <br> already breaks the line or a formula or
+// picture stands as a block there comes back that way;
 // 1 when any differs, or, before any call, when the pass changes a shape it
 // should leave; and 2 when it could not run every shape or delete every
 // message. A shape that differs is printed with Telegram's reading of each
@@ -63,7 +65,7 @@ import { crc32, deflateSync } from 'zlib'
 import { botTextPieces, telegramClean, telegramTrim } from './bots.ts'
 import { PHOTO_MAX_BYTES } from './photo.ts'
 import { richMarkdown, richTextPlain } from './rich.ts'
-import { BREAK_SHAPES, type BreakShape } from './rich-breaks.ts'
+import { BREAK_SHAPES, passChanges, type BreakShape } from './rich-breaks.ts'
 
 type Method = 'sendMessage' | 'sendPhoto' | 'sendDocument' | 'sendMediaGroup' | 'sendAnimation' | 'editMessageText' | 'editMessageCaption'
 // A case sends its value as a text, a document's caption or the first
@@ -740,6 +742,13 @@ export function judgeBreaks(shape: BreakShape, added: number, pass: unknown, bef
     return { ok, line: `a block of its own between the two lines wanted; ${shown}` }
   }
   const beforeTexts = readingTexts(before)
+  // A shape Telegram shows on one line whatever is sent, a <details> summary:
+  // both forms read the same, character for character, so a space the pass
+  // adds there shows, and no line breaks.
+  if (shape.judge === 'one-line') {
+    const ok = texts.length > 0 && JSON.stringify(texts) === JSON.stringify(beforeTexts) && breaksIn(texts) === 0
+    return { ok, line: `the same one line in both forms wanted; with the pass ${texts.map(quote).join(' | ')}, before it ${beforeTexts.map(quote).join(' | ')}` }
+  }
   const got = breaksIn(texts) - breaksIn(beforeTexts)
   const same = seenAs(texts) === seenAs(beforeTexts)
   return {
@@ -778,9 +787,9 @@ export type BreakRun = Pick<Run, 'raw' | 'sendTo' | 'editIn' | 'pace'> & {
 // could not be deleted.
 export async function richBreaks(run: BreakRun): Promise<number> {
   const render = run.render ?? richMarkdown
-  const wrong = BREAK_SHAPES.filter(s => (render(s.md, true) === render(s.md, false)) === (s.judge === 'breaks'))
+  const wrong = BREAK_SHAPES.filter(s => (render(s.md, true) === render(s.md, false)) === passChanges(s))
   if (wrong.length) {
-    run.warn(`live-check: the pass ${wrong.map(s => s.judge === 'breaks' ? `leaves ${s.name}, which it should change` : `changes ${s.name}, which it should leave`).join('; ')}; nothing was sent`)
+    run.warn(`live-check: the pass ${wrong.map(s => passChanges(s) ? `leaves ${s.name}, which it should change` : `changes ${s.name}, which it should leave`).join('; ')}; nothing was sent`)
     return 1
   }
   const { ask, state } = asker({ raw: run.raw, pace: run.pace, note: run.say })
@@ -813,7 +822,7 @@ export async function richBreaks(run: BreakRun): Promise<number> {
       const added = (passed.length - before.length) / 2
       let pass: { blocks: unknown } | { refused: string }
       let earlier: { blocks: unknown } | { refused: string } | undefined
-      if (shape.judge !== 'breaks') pass = await send(passed)
+      if (!passChanges(shape)) pass = await send(passed)
       else if (shape.edit) {
         earlier = await send(before)
         const id = [...taken].at(-1)

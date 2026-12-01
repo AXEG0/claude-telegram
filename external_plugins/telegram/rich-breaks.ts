@@ -9,6 +9,9 @@
 // - 'breaks': the pass changes it; the pass's form comes back with a line
 //   break at each line ending it broke and no other change, and the form
 //   before the pass comes back with those lines joined.
+// - 'one-line': the pass changes it, yet Telegram shows it on one line
+//   whatever is sent, as it shows every <details> summary; both forms come
+//   back as the same reading, character for character, with no line break.
 // - 'br': the pass leaves it, as a <br> already breaks the line there; it
 //   comes back with one line break, at the tag.
 // - 'block': the pass leaves it, as a formula block or a picture stands as a
@@ -17,7 +20,9 @@
 //   judged.
 // edit sends the shape as an edit of a message just sent, through
 // editMessageText, in place of a new message.
-export type BreakShape = { name: string; md: string; judge: 'breaks' | 'br' | 'block' | 'shown'; edit?: true }
+export type BreakShape = { name: string; md: string; judge: 'breaks' | 'one-line' | 'br' | 'block' | 'shown'; edit?: true }
+// Whether the pass changes the shape, so it goes in both forms.
+export const passChanges = (shape: BreakShape): boolean => shape.judge === 'breaks' || shape.judge === 'one-line'
 
 const PHOTO = 'https://telegram.org/example/photo.jpg'
 // A time, in seconds since 1970, which Telegram shows in the reader's own zone.
@@ -31,10 +36,6 @@ export const BREAK_SHAPES: BreakShape[] = [
   { name: 'list-item', md: '- a\n  continued\n- b\nclosing', judge: 'breaks' },
   { name: 'quote-lazy', md: '> a\nb', judge: 'breaks' },
   { name: 'details', md: '<details><summary>S</summary>\n\nline a\nline b\n\n</details>', judge: 'breaks' },
-  // The footnote's second line as a lazy line of its definition: Telegram
-  // reads a line indented four spaces under a definition as a code block of
-  // its own, outside the footnote, where the plugin's parser keeps it in.
-  { name: 'footnote', md: 'Text[^1]\n\n[^1]: first\nsecond', judge: 'breaks' },
   { name: 'bare-link', md: 'see https://x.y/z\nnext', judge: 'breaks' },
   { name: 'bold', md: '**a\nb**', judge: 'breaks' },
   { name: 'link-text', md: '[a\nb](https://x.y)', judge: 'breaks' },
@@ -48,12 +49,12 @@ export const BREAK_SHAPES: BreakShape[] = [
   // alike, so that form reads nothing of the pass; the pass treats both forms
   // by one rule, any tg://time address.
   { name: 'time-image-format', md: `at ![12:37](tg://time?unix=${TIME}&format=t)\nnext`, judge: 'breaks' },
-  { name: 'summary-two-lines', md: '<details><summary>first\nsecond</summary>\n\nbody\n</details>', judge: 'breaks' },
+  { name: 'summary-two-lines', md: '<details><summary>first\nsecond</summary>\n\nbody\n</details>', judge: 'one-line' },
   { name: 'escaped-backslash', md: 'x\\\\\ny', judge: 'breaks' },
   { name: 'crlf', md: 'a\r\nb', judge: 'breaks' },
   { name: 'marks', md: '==a==\n==b==', judge: 'breaks' },
   // What the pass leaves: a <br> already breaking the line, a block standing
-  // on its own line, and three shapes whose reading is only printed.
+  // on its own line, and five shapes whose reading is only printed.
   { name: 'br-end', md: 'a<br>\nb', judge: 'br' },
   { name: 'br-start', md: 'a\n<br>b', judge: 'br' },
   { name: 'math-block', md: 'intro\n<tg-math-block>x^2</tg-math-block>\nafter', judge: 'block' },
@@ -61,6 +62,13 @@ export const BREAK_SHAPES: BreakShape[] = [
   { name: 'math-two-lines', md: 'a <tg-math>x +\ny</tg-math> b', judge: 'shown' },
   { name: 'code-two-lines', md: 'a <code>x\ny</code> b', judge: 'shown' },
   { name: 'above-details', md: 'intro\n<details><summary>S</summary>\n\nbody\n</details>', judge: 'shown' },
+  // Telegram ends a footnote at its first line: a second line written right
+  // under the definition comes back as a paragraph of its own, and one
+  // indented under it as a code block, each outside the footnote, so the pass
+  // leaves every line inside a footnote definition as written. The second
+  // shape, a paragraph indented under the definition, is the third form.
+  { name: 'footnote', md: 'Text[^1]\n\n[^1]: first\nsecond', judge: 'shown' },
+  { name: 'footnote-paragraph', md: 'Text[^1]\n\n[^1]: first\n\n    second\n    third', judge: 'shown' },
   // The existing tests' texts whose expected output the pass changes
   // (rich.test.ts, the table corpus), each once more.
   { name: 'corpus-two-lines', md: 'line one\nline two\n| a | b |\n|---|---|', judge: 'breaks' },
