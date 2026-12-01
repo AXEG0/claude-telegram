@@ -618,6 +618,9 @@ describe('what the session kept', () => {
       startRec(5), retried(5), takenRec(5), lateRec(5), takenRec(5, LATE(5)), keyedDone(5, K(5)),
       startRec(6), retried(6, { key: K(60) }), keyedDone(6, K(61)), takenRec(6, K(61)),
       startRec(7), keyedDone(7),
+      // Its newest line a not admitted late line after its first key's taken
+      // line: it awaits nothing.
+      startRec(8), retried(8), takenRec(8), { ...lateRec(8, { outcome: 'not admitted' }), key: undefined },
     ].map(r => JSON.stringify(r)).join('\n'), 'x', () => {})
     const found = awaitingOf(lines, T)
     expect(found.map(a => [a.lines[0]!.update_id, a.key[4], a.lines[0]!.late ?? false, a.lines[0]!.retried])).toEqual([

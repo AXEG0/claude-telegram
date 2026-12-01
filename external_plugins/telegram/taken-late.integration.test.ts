@@ -63,8 +63,8 @@ async function server(dir: string, rules: object[] = []): Promise<Server> {
   await until(() => s.stderr().includes('polling as '), 6000)
   return s
 }
-async function report(s: Server, keys: Record<string, string>[]) {
-  const r = await s.request('tools/call', { name: 'arrivals_taken', arguments: { keys, turn: 'idle' } })
+async function report(s: Server, keys: Record<string, string>[], turn: 'running' | 'idle' = 'idle') {
+  const r = await s.request('tools/call', { name: 'arrivals_taken', arguments: { keys, turn } })
   expect(r.result?.isError).not.toBe(true)
 }
 const fileCalls = (dir: string) => calls(dir).filter(c => c.method === 'getFile' || c.method === 'transcribe').length
@@ -83,7 +83,7 @@ async function settled(dir: string, laterId: number) {
   await wait(30_000 + STEP_MS)
   expect(s.inbound().map(n => n.content)).toEqual(['later'])
   expect(s.stderr()).not.toContain('resuming owed')
-  expect(s.stderr()).not.toContain('kept 1 event')
+  expect(s.stderr()).not.toContain('an earlier server handed that the session has not yet reported taken')
   expect(fileCalls(dir)).toBe(before)
   await s.close()
 }
@@ -296,12 +296,71 @@ describe.skipIf(process.platform !== 'linux')('an event of a message whose file 
     await settled(dir, 5)
   }, 90000)
 
+  test('33. the rebuilt copy\'s path: it goes after every batch waiting in its chat: in a group, another sender\'s text held in its batch behind a photo still downloading reaches Claude before the copy a report sends at that moment', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: { '-100': { requireMention: false, allowFrom: [] } } })
+    const group = { id: -100, type: 'supergroup', title: 'g' }
+    const other = { id: 2, is_bot: false, first_name: 'Other', username: 'other' }
+    const base = voice(1)
+    const u: Update = { ...base, message: { ...base.message, chat: group } }
+    const groupKey = (late = false) => ['-100', '101', new Date(u.message.date * 1000).toISOString(), null, late ? 'true' : null, null, null]
+    writeRecord(dir, [
+      startLine(u), { ...firstDone(u, Date.now() - MINUTE), chat_id: '-100', key: groupKey() },
+      { ...lateLine(u, 'untranscribed', 'getFile: Gateway Timeout'), chat_id: '-100', key: groupKey(true) },
+      { ...taken(u, true), key: groupKey(true) },
+    ])
+    FILES.p9 = { path: 'photos/file_9.jpg', text: 'jpeg 9' }
+    const held = { method: 'getFile', has: '"file_id":"p9"', holdMs: 120_000, error: { error_code: 504, description: 'Gateway Timeout' }, times: 3 }
+    const s = await server(dir, [held])
+    expect(s.stderr()).toContain('kept 1 event an earlier server handed')
+    await report(s, [])
+    const at = (update_id: number, extra: object) => ({ update_id, message: { message_id: 100 + update_id, date: seconds(), from: other, chat: group, ...extra } })
+    deliver(dir, [at(3, { text: 'first' })])
+    await until(() => s.inbound().length === 1, 4000)
+    deliver(dir, [at(4, { text: 'waiting' }), at(5, { photo: [{ file_id: 'p9', file_unique_id: 'u-p9', width: 1, height: 1, file_size: 10 }] })])
+    await until(() => calls(dir).some(c => c.method === 'getFile' && c.payload.file_id === 'p9'), 4000)
+    await report(s, [keyOf(s.inbound()[0]!.meta)])
+    await until(() => s.inbound().length === 3, 4000)
+    expect(s.inbound().map(n => n.content)).toEqual(['first', 'waiting', '(voice message)'])
+    delete FILES.p9
+    await s.close()
+  }, 60000)
+
+  test('34. in the running server, a same-notification copy of a note handed still being tried, sent again once its late event went, carries neither retrying_ids nor retrying_until, on the event or its line', async () => {
+    const dir = state()
+    const slow = { method: 'getFile', has: '"file_id":"v1"', holdMs: 120_000, error: { error_code: 504, description: 'Gateway Timeout' }, times: 3 }
+    const s = await server(dir, [slow])
+    await report(s, [], 'running')
+    const note = { update_id: 1, message: { message_id: 101, date: seconds(), from: OWNER, chat: { id: 1, type: 'private' }, voice: { file_id: 'v1', file_unique_id: 'u-v1', duration: 3, mime_type: 'audio/ogg', file_size: FILES.v1!.text.length } } }
+    deliver(dir, [note])
+    // The module's minute calls, a turn running all the while, until the
+    // note's late event has come.
+    for (let n = 0; n < 9 && !s.inbound().some(x => x.meta.late === 'true'); n++) {
+      await wait(MINUTE)
+      await report(s, [], 'running')
+    }
+    await until(() => s.inbound().some(n => n.meta.late === 'true'), 4000)
+    const [first, late] = [s.inbound()[0]!, s.inbound()[1]!]
+    expect([first.meta.retrying_ids, late.meta.late]).toEqual(['101', 'true'])
+    await report(s, [keyOf(late.meta)], 'running')
+    await until(() => s.inbound().length === 3, 4000)
+    const copy = s.inbound()[2]!
+    expect(copy.meta.message_id).toBe('101')
+    expect(copy.meta.late).toBeUndefined()
+    expect(copy.meta.retrying_ids).toBeUndefined()
+    expect(copy.meta.retrying_until).toBeUndefined()
+    await until(() => linesOf(dir, 1).filter(l => l.line === 'done').length === 2, 2000)
+    const done = linesOf(dir, 1).filter(l => l.line === 'done')
+    expect(typeof done[0]!.retrying_until).toBe('number')
+    expect(done[1]!.retrying_until).toBeUndefined()
+    await s.close()
+  }, 60000)
+
   test('38. an owed entry whose first event\'s key was taken, with no late line, is resumed by a new server, and its late event is handed', async () => {
     const dir = state()
     const u = voice(1)
     writeRecord(dir, [startLine(u), firstDone(u, Date.now() + 30 * MINUTE), taken(u)])
     const s = await server(dir)
-    expect(s.stderr()).not.toContain('kept 1 event')
+    expect(s.stderr()).not.toContain('an earlier server handed that the session has not yet reported taken')
     await until(() => s.inbound().some(n => n.meta.late === 'true'), 4000)
     expect(s.inbound().map(n => [n.content, n.meta.late])).toEqual([['[transcript] heard: the first note', 'true']])
     expect(linesOf(dir, 1).map(l => l.line)).toEqual(['start', 'done', 'taken', 'result', 'late'])
