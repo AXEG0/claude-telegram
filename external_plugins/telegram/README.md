@@ -1672,9 +1672,10 @@ message ids and rule names, never a message's words: the hooks module's first
 sign of life to the server, its absence three minutes after its last call and
 its return, each event sent again with its rule, whether it
 went as the same notification or through its handler and whether it carried
-`sent_again`, each copy not sent since its sender is no longer let in, the
-idle rule stopping and coming back on, and at start the
-count of events an earlier server handed that the session has not reported. The
+`sent_again`, each copy not sent since its sender is no longer let in or its
+stored update holds no file, the idle rule stopping and coming back on, and
+at start the count of events an earlier server handed that the session has
+not reported. The
 server prints each warning once, as Bun 1.4 prints it with `--trace-warnings`:
 its code, its message, where it came from and its detail. The plugin prints
 every warning that reaches it, so `NODE_NO_WARNINGS`, `--no-warnings`,

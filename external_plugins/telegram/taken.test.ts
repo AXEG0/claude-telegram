@@ -38,9 +38,9 @@ function recordEvent(k: Key, members: { update_id: number; message_id: string }[
   return { key: arr(k), keyId: keyId(k), lines }
 }
 
-// refuse plays the server's access check on a copy: a refused one hands
-// nothing on and answers false.
-function setup(o: { record?: AwaitingEvent[]; awaiting?: () => AwaitingEvent[]; takenLine?: (id: number, k: KeyArray) => void; lateGone?: (id: number) => boolean; refuse?: (copy: Inbound | AwaitingLine) => boolean } = {}) {
+// refuse plays the server's path for a copy that sends nothing, as one the
+// access check refused: it hands nothing on and answers why.
+function setup(o: { record?: AwaitingEvent[]; awaiting?: () => AwaitingEvent[]; takenLine?: (id: number, k: KeyArray) => void; lateGone?: (id: number) => boolean; refuse?: (copy: Inbound | AwaitingLine) => string | undefined } = {}) {
   let t = T0
   const logs: string[] = []
   const lines: [number, KeyArray][] = []
@@ -53,8 +53,8 @@ function setup(o: { record?: AwaitingEvent[]; awaiting?: () => AwaitingEvent[]; 
     now: () => t, log: l => logs.push(l),
     taken: (id, k) => { lines.push([id, k]); o.takenLine?.(id, k) },
     awaiting: o.awaiting ?? (() => []),
-    resend: i => { if (o.refuse?.(i)) return false; resent.push(i) },
-    replay: l => { if (o.refuse?.(l)) return false; replayed.push(l) },
+    resend: i => { const why = o.refuse?.(i); if (why) return why; resent.push(i) },
+    replay: l => { const why = o.refuse?.(l); if (why) return why; replayed.push(l) },
     ...(o.lateGone ? { lateGone: o.lateGone } : {}),
     timer: {
       set: (fn, ms) => { arms++; armed = { at: t + ms, fn }; return armed },
@@ -274,9 +274,9 @@ describe('the gate and the guard', () => {
     expect(s.resent.map(i => i.meta.message_id)).toEqual(['1', '2'])
   })
 
-  test('12. a copy the server refused sent nothing, so it starts no guard: with no report yet, a refused same-notification copy and a refused copy rebuilt from the record are each let go and logged as not sent in place of sent again, and a later event\'s idle copy still goes; a refused record member leaves no copy on its way, so a later hand-on of its update is this server\'s own event, sent again in its turn; a burst keeps the member that went', () => {
+  test('12. a copy the server refused sent nothing, so it starts no guard: with no report yet, a refused same-notification copy and a refused copy rebuilt from the record are each let go and logged as not sent in place of sent again, and a later event\'s idle copy still goes; a refused record member leaves no copy on its way, so a later hand-on of its update is this server\'s own event, sent again in its turn; a burst keeps the member that went, and logs each member that sent nothing with its reason, a stored update that holds no file included, one line per reason; a copy of an earlier server\'s event that went starts the guard, so with no report 30 s on the idle rule stops, logged once', () => {
     // The same notification.
-    const s = setup({ refuse: c => 'meta' in c && c.meta.user_id === '7' })
+    const s = setup({ refuse: c => 'meta' in c && c.meta.user_id === '7' ? 'its sender is no longer let in' : undefined })
     s.call([], 'idle')
     s.hand(item('7', [1]))
     s.pass(IDLE_MS)
@@ -290,7 +290,7 @@ describe('the gate and the guard', () => {
 
     // Rebuilt from the record, its sender later let back in.
     let shut = true
-    const r = setup({ record: [recordEvent(key('7', 3), [{ update_id: 900, message_id: '3' }])], refuse: c => shut && 'update_id' in c && c.update_id === 900 })
+    const r = setup({ record: [recordEvent(key('7', 3), [{ update_id: 900, message_id: '3' }])], refuse: c => shut && 'update_id' in c && c.update_id === 900 ? 'its sender is no longer let in' : undefined })
     r.call([], 'idle')
     r.pass(IDLE_MS)
     expect(r.replayed).toEqual([])
@@ -306,16 +306,32 @@ describe('the gate and the guard', () => {
     r.pass(IDLE_MS)
     expect(r.resent.map(i => [i.meta.message_id, i.meta.late])).toEqual([['3', 'true']])
 
-    // A burst of two, its first member refused.
-    const b = setup({ record: [recordEvent(key('7', 5), [{ update_id: 950, message_id: '4' }, { update_id: 951, message_id: '5' }])], refuse: c => 'update_id' in c && c.update_id === 950 })
+    // A burst of three: its first member refused, its second rebuilt from a
+    // stored update that holds no file, each logged with its reason.
+    const why: Record<number, string> = { 950: 'its sender is no longer let in', 951: 'the stored update holds no file' }
+    const b = setup({
+      record: [recordEvent(key('7', 5), [{ update_id: 950, message_id: '3' }, { update_id: 951, message_id: '4' }, { update_id: 952, message_id: '5' }])],
+      refuse: c => 'update_id' in c ? why[c.update_id] : undefined,
+    })
     b.call([], 'idle')
     b.pass(IDLE_MS)
-    expect(b.replayed.map(l => l.update_id)).toEqual([951])
+    expect(b.replayed.map(l => l.update_id)).toEqual([952])
     expect(b.logs.filter(l => l.includes('sent again'))).toEqual([
       'not sent again by the idle rule: update 950 chat 7 message 5: its sender is no longer let in',
-      'sent again by the idle rule through its handler: update 951 chat 7 message 5',
+      'not sent again by the idle rule: update 951 chat 7 message 5: the stored update holds no file',
+      'sent again by the idle rule through its handler: update 952 chat 7 message 5',
     ])
-    expect(b.tr.kept().map(k => k.updateIds)).toEqual([[951]])
+    expect(b.tr.kept().map(k => k.updateIds)).toEqual([[952]])
+
+    // A copy of an earlier server's event that went starts the guard: with
+    // still no report 30 s on, the idle rule stops, logged once.
+    const g = setup({ record: [recordEvent(key('7', 6), [{ update_id: 960, message_id: '6' }])] })
+    g.call([], 'idle')
+    g.pass(IDLE_MS)
+    expect(g.replayed.map(l => l.update_id)).toEqual([960])
+    expect(g.logs.some(l => l.includes('the idle rule stops'))).toBe(false)
+    g.pass(IDLE_MS)
+    expect(g.logs.filter(l => l.includes('the idle rule stops')).length).toBe(1)
   })
 })
 

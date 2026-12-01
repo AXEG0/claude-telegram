@@ -115,12 +115,12 @@ async function refusedFirst(s: Server, dir: string, id: number) {
   await until(() => linesOf(dir, id).some(l => l.line === 'replayed'), 2000)
   expect(linesOf(dir, id).map(l => l.line)).toEqual(['start', 'done', 'replayed'])
 }
-// The idle rule's 30 s and its copy of the event, logged as sent again or, its
-// sender refused, as not sent in place of that line; then a second for a
-// copy that went to reach Claude.
-async function idleCopy(s: Server, id: number, how: 'sent' | 'refused') {
+// The idle rule's 30 s and its copy of the event, logged as sent again or, as
+// when its sender is refused, as not sent with its reason in place of that
+// line; then a second for a copy that went to reach Claude.
+async function idleCopy(s: Server, id: number, how: 'sent' | 'refused', why = 'its sender is no longer let in') {
   const sent = new RegExp(`telegram channel: sent again by the idle rule [^\\n]*: update ${id} `)
-  const refused = new RegExp(`telegram channel: not sent again by the idle rule: update ${id} chat -?\\d+ message \\d+: its sender is no longer let in\\n`)
+  const refused = new RegExp(`telegram channel: not sent again by the idle rule: update ${id} chat -?\\d+ message \\d+: ${why}\\n`)
   await wait(IDLE_MS + STEP_MS)
   await until(() => (how === 'sent' ? sent : refused).test(s.stderr()), 2000)
   await wait(1000)
@@ -336,6 +336,25 @@ describe.skipIf(process.platform !== 'linux')('a copy sent again goes only to a 
     expect(s.inbound().map(n => n.meta.late)).toEqual(['true', 'true'])
     await s.close()
   }, 90000)
+
+  test('departure 3. a rebuilt copy whose stored update holds no file sends nothing: it is logged as not sent with that reason, never as sent again, and starts no guard, so a later missed text from a sender let in is still sent again after 30 s of idle', async () => {
+    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1', '2'] })
+    // A record no server writes, as a damaged or hand-edited one holds: an
+    // entry whose file work ran past its hand-on, its update a plain text.
+    const u: Update = { update_id: 1, message: { message_id: 101, date: seconds() - 600, from: SENDER, chat: DM, text: 'no file here' } }
+    writeRecord(dir, [startLine(u), firstDone(u, Date.now() + 30 * MINUTE)])
+    const s = await server(dir)
+    expect(s.stderr()).toContain('kept 1 event an earlier server handed')
+    await report(s, [])
+    await idleCopy(s, 1, 'refused', 'the stored update holds no file')
+    expect(s.inbound()).toEqual([])
+    deliver(dir, [textIn(2, OTHER, { id: 2, type: 'private' }, 'still let in')])
+    await until(() => s.inbound().length === 1, 6000)
+    await idleCopy(s, 2, 'sent')
+    expect(s.inbound().map(n => n.meta.user_id)).toEqual(['2', '2'])
+    expect(s.stderr()).not.toContain('the idle rule stops')
+    await s.close()
+  }, 60000)
 
   test('departure 4. a late event rebuilt from the record whose sender was taken off allowFrom: the second server is refused once and writes a not admitted late line, and the third keeps nothing and writes no further not admitted line', async () => {
     const dir = state({ dmPolicy: 'allowlist', allowFrom: ['2'] })

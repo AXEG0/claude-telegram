@@ -390,15 +390,14 @@ const taken = POLLING ? createTaken({
         if (seed.line === 'late') arrivals.write({ ...seed, outcome: 'not admitted' })
         else arrivals.replayed(seed.update_id)
       }
-      return false
+      return NOT_LET_IN
     }
     batcher.handOn(`resend:${item.meta.chat_id}`, item.meta.chat_id ?? '', item, undefined, true)
-    return true
   },
   // An earlier server's event goes through its handler, as the start-up
   // replay hands one, save one of an entry whose file work ran past its
-  // hand-on, rebuilt from the record, which answers false when the access
-  // check refused it.
+  // hand-on, rebuilt from the record, which answers why when it sent
+  // nothing.
   replay: line => {
     if (line.retried) return rebuildCopy(line)
     const entry: ReplayEntry = { ...line.start, ...(line.result ? { result: line.result } : {}) }
@@ -729,6 +728,11 @@ function admitted(access: Access, ctx: Context, mention = true): boolean {
 
   return false
 }
+
+// Why a copy sent again sent nothing, as its path answers the tracker, which
+// logs it: words of the plugin's own, never of the message. See taken.ts.
+const NOT_LET_IN = 'its sender is no longer let in'
+const NO_FILE = 'the stored update holds no file'
 
 // Whether the sender of a copy sent again as the same notification reaches
 // Claude from its chat now, read-only, by the rule admitted() applies, from
@@ -2861,9 +2865,9 @@ async function handleInbound(
 // line, outcome not admitted. Only the server that polled the owner's note
 // passes own, so a resumed late transcript is never his own words. While the
 // server shuts down nothing is written or handed on: the entry stays owed.
-// False when the access check refused it, for a copy rebuilt from the record,
-// whose tracker lets it go.
-function handLate(ctx: Context, f: FileOf, arrived: number, end: Made, own: boolean): boolean | void {
+// It answers why when the access check refused it, for a copy rebuilt from
+// the record, whose tracker lets it go.
+function handLate(ctx: Context, f: FileOf, arrived: number, end: Made, own: boolean): string | void {
   if (shuttingDown) return
   const msg = ctx.message!
   const chat_id = String(msg.chat.id)
@@ -2881,7 +2885,7 @@ function handLate(ctx: Context, f: FileOf, arrived: number, end: Made, own: bool
   }
   if (!admitted(loadAccess(), ctx)) {
     arrivals.write({ ...seed, outcome: 'not admitted' })
-    return false
+    return NOT_LET_IN
   }
   const content = got && !photo ? `[transcript] ${end.text}` : f.label
   const item = {
@@ -2988,7 +2992,7 @@ async function replayArrivals(): Promise<void> {
 // once, however old the message; otherwise the work runs again from getFile
 // until the stored window's end. One server log line names what it does.
 // It answers what its late event's hand-on answers, which no caller reads.
-async function resumeOwed(entry: OwedEntry): Promise<boolean | void> {
+async function resumeOwed(entry: OwedEntry): Promise<string | void> {
   const id = entry.start.update_id
   const ctx = new Context(entry.start.update as Update, bot.api, bot.botInfo)
   const msg = ctx.message
@@ -3060,17 +3064,15 @@ function madeOfResult(f: FileOf, r: ResultLine): Made {
 //   with retrying_ids and retrying_until, on the event and on its done line.
 //   Its sender passes the access check first; a refusal writes a replayed
 //   line at once, outside any notification's then.
-// False when the access check refused either event, which the tracker logs
-// and lets go.
-function rebuildCopy(line: AwaitingLine): boolean | void {
+// When it sends nothing, its stored update holding no file or the access
+// check refusing either event, it answers why, which the tracker logs, and
+// the tracker lets it go.
+function rebuildCopy(line: AwaitingLine): string | void {
   if (shuttingDown) return
   const ctx = new Context(line.start.update as Update, bot.api, bot.botInfo)
   const msg = ctx.message
   const f = fileOf(msg)
-  if (!msg?.from || !f) {
-    process.stderr.write(`telegram channel: a copy of update ${line.update_id} rebuilt from the record: the stored update holds no file; nothing sent\n`)
-    return
-  }
+  if (!msg?.from || !f) return NO_FILE
   const entry = arrivals.entryOf(line.update_id)
   if (line.late) {
     const result = line.result ?? entry?.result?.result
@@ -3083,7 +3085,7 @@ function rebuildCopy(line: AwaitingLine): boolean | void {
   // longer admitted gets nothing, and a replayed line ends its wait.
   if (!admitted(loadAccess(), ctx)) {
     arrivals.replayed(line.update_id)
-    return false
+    return NOT_LET_IN
   }
   const chat_id = String(msg.chat.id)
   const from = msg.from

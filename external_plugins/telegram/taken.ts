@@ -39,12 +39,13 @@
 // joining that entry. A first event's copy promises its late event in
 // retrying_ids only while that event has not gone. Every copy, by any path,
 // goes only to a sender still admitted: a refused one hands nothing on, and
-// the record gains the line that ends its wait. A copy the server refuses as
-// it is sent, as the same notification or rebuilt from the record, is let go
-// at once, logged as not sent, and starts no guard, since nothing went; one
-// the gate refuses after its handler runs is known only by its record line,
-// so it counts as sent. A copy is never a
-// second kept event: it takes the place of the event it copies, already
+// the record gains the line that ends its wait. A copy that sends nothing as
+// it is sent, refused as the same notification or rebuilt from the record,
+// or rebuilt from a stored update that holds no file, is let go at once,
+// logged as not sent with its reason, and starts no guard, since nothing
+// went; one the gate refuses after its handler runs is known only by its
+// record line, so it counts as sent. A copy is never a second kept event:
+// it takes the place of the event it copies, already
 // counted as sent again. One that goes after a newer event of its chat
 // already reached the session carries sent_again, naming those events.
 //
@@ -135,14 +136,15 @@ export function createTaken(opts: {
   taken: (update_id: number, key: KeyArray) => void
   awaiting: () => AwaitingEvent[]
   // Hands a same-notification copy on, alone, after every batch waiting in
-  // its chat, once its sender passes the access check; false when the check
-  // refused it, which hands nothing on and lets the kept event go.
-  resend: (item: Inbound) => boolean | void
+  // its chat, once its sender passes the access check; when nothing went, as
+  // when the check refused it, it answers why, in a few words with none of
+  // the message's, and the kept event goes.
+  resend: (item: Inbound) => string | void
   // Sends an earlier server's event through its handler, from its stored
   // update and newest result line, or rebuilds it from the record when its
-  // entry's file work ran past its hand-on; false when the access check
-  // refused a rebuilt copy, which hands nothing on.
-  replay: (line: AwaitingLine) => boolean | void
+  // entry's file work ran past its hand-on; a rebuilt copy that sent nothing,
+  // its sender refused or its stored update holding no file, answers why.
+  replay: (line: AwaitingLine) => string | void
   // Whether a message's late event has gone, read as a copy is built: this
   // server handed it, or the record holds its entry's late line.
   lateGone?: (update_id: number) => boolean
@@ -209,13 +211,13 @@ export function createTaken(opts: {
     return newer.length ? sentAgainText(newer) : undefined
   }
 
-  // A copy that went starts the guard while no key has been reported; one the
-  // server refused sent nothing, so no report could follow it.
+  // A copy that went starts the guard while no key has been reported; one
+  // that sent nothing, as one the server refused, no report could follow.
   function went(rule: Rule): void {
     if (!reportedHere && rule === 'idle' && guardSince === undefined) guardSince = now()
   }
-  const refusedText = (rule: Rule, ids: number[], ev: Kept) =>
-    `not sent again by the ${rule} rule: update ${ids.join(',')} chat ${ev.chat} message ${ev.key.message_id}: its sender is no longer let in`
+  const notSentText = (rule: Rule, ids: number[], ev: Kept, why: string) =>
+    `not sent again by the ${rule} rule: update ${ids.join(',')} chat ${ev.chat} message ${ev.key.message_id}: ${why}`
 
   function sendAgain(ev: Kept, rule: Rule): void {
     ev.sentAgain = true
@@ -243,9 +245,10 @@ export function createTaken(opts: {
       }
       const copy: Inbound = { ...ev.item, meta, done, resend: ev.serial }
       // Its sender no longer admitted: nothing went, and it waits no more.
-      if (opts.resend(copy) === false) {
+      const why = opts.resend(copy)
+      if (why) {
         kept.delete(ev.serial)
-        opts.log(refusedText(rule, ev.updateIds, ev))
+        opts.log(notSentText(rule, ev.updateIds, ev, why))
         return
       }
       went(rule)
@@ -253,21 +256,23 @@ export function createTaken(opts: {
       return
     }
     ev.mark = mark
-    // Each member goes on its own; one rebuilt from the record whose sender
-    // is no longer admitted hands nothing on, so no copy of it is on its way,
-    // and it waits no more.
-    const refused: number[] = []
+    // Each member goes on its own; one rebuilt from the record that sent
+    // nothing, its sender no longer admitted or its stored update holding no
+    // file, has no copy on its way, and it waits no more. One line per reason.
+    const unsent = new Map<string, number[]>()
     for (const line of ev.record ?? []) {
       copying.add(line.update_id)
-      if (opts.replay(line) === false) {
+      const why = opts.replay(line)
+      if (why) {
         copying.delete(line.update_id)
-        refused.push(line.update_id)
+        unsent.set(why, [...(unsent.get(why) ?? []), line.update_id])
       }
     }
-    if (refused.length > 0) {
-      ev.updateIds = ev.updateIds.filter(id => !refused.includes(id))
-      ev.record = ev.record?.filter(l => !refused.includes(l.update_id))
-      opts.log(refusedText(rule, refused, ev))
+    if (unsent.size > 0) {
+      const gone = [...unsent.values()].flat()
+      ev.updateIds = ev.updateIds.filter(id => !gone.includes(id))
+      ev.record = ev.record?.filter(l => !gone.includes(l.update_id))
+      for (const [why, ids] of unsent) opts.log(notSentText(rule, ids, ev, why))
       if (ev.updateIds.length === 0) {
         kept.delete(ev.serial)
         return
