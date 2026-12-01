@@ -1632,7 +1632,9 @@ Every outcome but `not replayed` and `not delivered` means the pipe to Claude
 Code took the event; on a `late` line, every outcome but `not admitted`, which
 says the follow-up never went out since its sender is no longer let in; and a
 `taken` line that the session kept it; a `replayed` line, which has no outcome,
-closes an entry whose event never reached that pipe. An entry awaits the
+closes an entry whose event never reached that pipe, or, after a `done` line
+that handed the event on, records a copy sent again whose handler handed
+nothing on, as when its sender is no longer let in. An entry awaits the
 session for each of its events: its first event while its newest `done` line
 outside `not replayed` and `not delivered` carries a `key` that no later
 `taken` line names, and its follow-up while its newest `late` line outside
@@ -1780,7 +1782,9 @@ as in `arrivals: 4, 4 taken by the pipe to Claude Code (delivered 4), 4 taken
 by the session, 0 not`; the next line gains `sent again: N`, an arrival of
 more than one entry or with two closing lines handed on in one entry, counted
 once, and its `came in` counts it once. Each arrival's line in the order shows
-when it was sent again and when the session took it. A record with no `key`
+when it was sent again, when a copy of it was refused, with nothing handed on,
+and when the session took it; a refused copy never counts as a replay. A
+record with no `key`
 and no `taken` line prints as before.
 
 Message ids in private chats and basic groups run on one sequence across all of
