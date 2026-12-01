@@ -124,6 +124,8 @@ describe('the sign of life and the turn state', () => {
     expect(m.taken.length).toBe(1)
     release()
     await m.settle()
+    // The skipped minute call left nothing queued behind the first.
+    expect(m.taken.length).toBe(1)
     expect(m.taken[0]!.args).toEqual({ keys: [], turn: 'idle' })
     for (let i = 0; i < 5; i++) { await m.tick(SIGN_OF_LIFE_EVERY_MS); await m.settle() }
     // Three failures, then the fourth call succeeds and the timer stops.
