@@ -411,6 +411,10 @@ describe('a copy takes the place of what it copies', () => {
 
 describe('when the tracker reads', () => {
   test('one timer, armed for the moment the next read falls due: the two-minute let-go, an idle deadline, the guard, the module\'s absence, the 24-hour let-go; none while nothing is due', () => {
+    // An earlier server's event with no call: only its 24 hours.
+    const d = setup({ record: [recordEvent(key('5', 40), [{ update_id: 80, message_id: '40' }])] })
+    expect(d.armedAt()).toBe(T0 + KEEP_MS)
+
     const s = setup()
     expect(s.armedAt()).toBeUndefined()
     // Before the module's first call: the two-minute let-go.
