@@ -28,7 +28,9 @@
 // event's key, as the server writes the key (see tags.ts): the event then
 // awaits the session's word. An entry awaits the session while its newest
 // done line outside `not replayed` and `not delivered` carries a key that no
-// later taken line names. The next polling server keeps such an entry, and
+// later taken line names, and no replayed line follows it: a replayed line
+// there says the event's handler, run again for a copy, handed nothing on, as
+// for a sender no longer admitted. The next polling server keeps such an entry, and
 // sends it again only when the session shows it never got it (see taken.ts).
 //
 // A done or replayed line finishes an entry. Any other entry with a start line
@@ -223,7 +225,7 @@ const isKey = (v: unknown): v is KeyArray => Array.isArray(v) && v.length === 7 
 
 // The events of an entry that await the session, read per event: its first
 // event while its newest done line outside `not replayed` and `not delivered`
-// carries a key that no later taken line names.
+// carries a key that no later taken line names and no replayed line follows.
 export function awaitingEvents(entry: ArrivalEntry): { key: KeyArray; message_id?: string }[] {
   const lines = entry.lines
   let at = -1
@@ -236,6 +238,8 @@ export function awaitingEvents(entry: ArrivalEntry): { key: KeyArray; message_id
   if (!isKey(key)) return []
   const id = JSON.stringify(key)
   if (lines.slice(at + 1).some(l => l.line === 'taken' && JSON.stringify(l.rec.key) === id)) return []
+  // The event's handler, run again for a copy, handed nothing on.
+  if (lines.slice(at + 1).some(l => l.line === 'replayed')) return []
   const m = lines[at]!.rec.message_id
   return [{ key, ...(typeof m === 'string' ? { message_id: m } : {}) }]
 }

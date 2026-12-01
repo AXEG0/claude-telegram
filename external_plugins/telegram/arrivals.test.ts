@@ -473,7 +473,7 @@ const keyedDone = (id: number, key = K(id), rest: object = {}) => ({ ...doneRec(
 const takenRec = (id: number, key = K(id)) => ({ line: 'taken', update_id: id, at: T, key })
 
 describe('what the session kept', () => {
-  test('17. a taken line parses, finishes its entry and opens none; open() keeps an entry whose done line carries key with no taken line under 24 hours, and not one taken, one without key, one 24 hours old or one closed not delivered; it reads no flag for a recent taken line; the replay set is unchanged; an entry with a later keyless done line after its taken line awaits nothing, and one whose keyed done line a later not delivered one follows still awaits', () => {
+  test('17. a taken line parses, finishes its entry and opens none; open() keeps an entry whose done line carries key with no taken line under 24 hours, and not one taken, one without key, one 24 hours old, one closed not delivered or one whose keyed done line a replayed line follows; it reads no flag for a recent taken line; the replay set is unchanged; an entry with a later keyless done line after its taken line awaits nothing, and one whose keyed done line a later not delivered one follows still awaits', () => {
     const path = file()
     build(path, [
       startRec(1), keyedDone(1),
@@ -485,6 +485,7 @@ describe('what the session kept', () => {
       takenRec(7),
       startRec(8), keyedDone(8), takenRec(8), { ...doneRec(8), chat_id: '1', message_id: '8' },
       startRec(9), keyedDone(9), { line: 'done', update_id: 9, at: T, outcome: 'not delivered', reason: 'x' },
+      startRec(10), keyedDone(10), { line: 'replayed', update_id: 10, at: T },
     ])
     const rec = createArrivals(path, { now: () => T, log: () => {} })
     const opened = rec.open()

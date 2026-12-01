@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
-import { cleanup, deliver, driveClock, stamp, start, state, STEP_MS, until, wait, type Server } from './fixtures/harness.ts'
+import { calls, cleanup, deliver, driveClock, stamp, start, state, STEP_MS, until, wait, type Server } from './fixtures/harness.ts'
 import fixture from './fixtures/channel-argv.json'
 import { IDLE_MS } from './taken.ts'
 
@@ -13,6 +13,7 @@ beforeEach(driveClock)
 afterEach(cleanup)
 
 const SENDER = { id: 1, is_bot: false, first_name: 'Sender', username: 'sender' }
+const OTHER = { id: 2, is_bot: false, first_name: 'Other', username: 'other' }
 const now = () => Math.floor(Date.now() / 1000)
 // A text in the sender's private chat, with its own update id.
 const dm = (update_id: number, message_id: number, text: string) =>
@@ -30,8 +31,8 @@ const keyArray = (k: Record<string, string>) => [k.chat_id, k.message_id, k.ts, 
 // What a notification says, its fresh text file aside.
 const said = (n: { content: string; meta: Record<string, string> }) => { const { text_path, ...meta } = n.meta; return { content: n.content, meta } }
 
-async function server(dir: string): Promise<Server> {
-  const s = start(dir, fixture.argv)
+async function server(dir: string, env: Record<string, string> = {}): Promise<Server> {
+  const s = start(dir, fixture.argv, env)
   await s.ready()
   await until(() => s.stderr().includes('polling as '), 6000)
   return s
@@ -189,6 +190,47 @@ describe.skipIf(process.platform !== 'linux')('an event the session never got', 
     expect(s3.stderr()).not.toContain('an earlier server handed')
     await s3.close()
   }, 30000)
+
+  test('17. under the pairing policy, a message whose copy through its handler handed nothing on, its sender no longer admitted, ends its wait: a third server keeps nothing, runs no handler for it and sends no pairing reminder', async () => {
+    const live = { TELEGRAM_ACCESS_MODE: '' }
+    const dir = state({ dmPolicy: 'pairing', allowFrom: ['1', '2'], groups: {}, pending: {} })
+    // A first server, after a report, hands the sender's message, keyed, and
+    // closes with it never reported.
+    const s1 = await server(dir, live)
+    deliver(dir, [dm(1, 10, 'before')])
+    await until(() => s1.inbound().length === 1, 6000)
+    await report(s1, [keyOf(s1.inbound()[0]!.meta)])
+    deliver(dir, [dm(2, 11, 'left waiting')])
+    await until(() => s1.inbound().length === 2, 6000)
+    await until(() => lines(dir).some(l => l.line === 'done' && l.update_id === 2 && l.key))
+    await s1.close()
+    // The sender's pairing is removed.
+    writeFileSync(join(dir, 'access.json'), JSON.stringify({ dmPolicy: 'pairing', allowFrom: ['2'], groups: {}, pending: {} }))
+    const toSender = () => calls(dir).filter(c => c.method === 'sendMessage' && String(c.payload?.chat_id) === '1')
+    // A second server sends it through its handler, whose gate answers with a
+    // pairing reply and hands nothing on: the record gains a replayed line.
+    const s2 = await server(dir, live)
+    expect(s2.stderr()).toContain('kept 1 event an earlier server handed')
+    await report(s2, [])
+    await wait(IDLE_MS + STEP_MS)
+    await until(() => lines(dir).some(l => l.line === 'replayed' && l.update_id === 2), 2000)
+    expect(s2.inbound()).toEqual([])
+    expect(toSender().length).toBe(1)
+    await s2.close()
+    // A third server keeps nothing of it, and a later report sends nothing.
+    const s3 = await server(dir, live)
+    expect(s3.stderr()).not.toContain('an earlier server handed')
+    await report(s3, [])
+    deliver(dir, [{ update_id: 3, message: { message_id: 20, date: now(), from: OTHER, chat: { id: 2, type: 'private' }, text: 'another sender' } }])
+    await until(() => s3.inbound().length === 1, 6000)
+    await report(s3, [keyOf(s3.inbound()[0]!.meta)])
+    await wait(2000)
+    expect(lines(dir).filter(l => l.line === 'replayed' && l.update_id === 2).length).toBe(1)
+    expect(toSender().length).toBe(1)
+    const access = JSON.parse(readFileSync(join(dir, 'access.json'), 'utf8'))
+    expect(Object.values(access.pending as Record<string, { replies: number }>).map(p => p.replies)).toEqual([1])
+    await s3.close()
+  }, 60000)
 
   test('27. a send-again\'s log line holds no words of the message', async () => {
     const dir = state()
