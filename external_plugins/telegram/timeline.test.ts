@@ -736,6 +736,23 @@ describe('what the session took', () => {
     expect(rowsOf(out).filter(r => r.includes(' in   update 4 ')).length).toBe(2)
   })
 
+  test('40. a copy the gate refused after the message was handed, its replayed line after the keyed done line, prints the message as handed and the copy as refused, never as a replay; a replayed line with no handed done line before it is still a replay', () => {
+    const dir = folder()
+    const K = (id: number) => ['1', String(id), tg(D), null, null, null, null]
+    put(dir, 'arrivals.jsonl', [
+      start(1, D + M, D + M, message(1, 501, D + M)), done(1, D + M + S, { message_id: '501', key: K(501) }),
+      JSON.stringify({ line: 'replayed', update_id: 1, at: D + 10 * M }),
+      start(2, D + 2 * M, D + 2 * M, message(1, 502, D + 2 * M)), JSON.stringify({ line: 'replayed', update_id: 2, at: D + 3 * M }),
+    ])
+    const out = run(dir, { from: D })
+    const s = summaryOf(out)
+    expect(s).toContain('arrivals: 2, 1 taken by the pipe to Claude Code (delivered 1), 0 taken by the session, 2 not\n')
+    expect(s).toContain('  update 1 chat 1 message 501 text: not taken by the session\n')
+    expect(s).toContain('  update 2 chat 1 message 502 message: replayed, not handed\n')
+    expect(s).toContain('  came in, sent in the window: 2; replayed: 1; sent again: 0\n')
+    expect(rowsOf(out).filter(r => r.includes(' in   update 1 '))).toEqual([`${at(D + M)} in   update 1 chat 1 message 501 text: sent ${tg(D + M)}, delay 0.0 s, a copy refused ${at(D + 10 * M)}, nothing handed; handed ${at(D + M + S)}, delivered`])
+  })
+
   test('40. an entry whose file work ran past its hand-on, its done line with retrying_until and its late line, counts once, taken under its late line\'s outcome, and is never counted as sent again', () => {
     const dir = folder()
     const K = (id: number, late: string | null = null) => ['1', String(id), tg(D), null, late, null, null]

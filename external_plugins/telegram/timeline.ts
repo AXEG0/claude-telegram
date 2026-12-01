@@ -188,9 +188,11 @@ export function timeline(dir: string, o: Options): string {
   // which opens an entry of its own, counts once (Telegram gives a new update
   // an old id only after a week with none); each arrival's update read once,
   // the ties its bot senders give, and the ids its new messages hold.
-  // close is its newest done or replayed line, late its newest late line, and
+  // close is its newest done or replayed line, save that a replayed line after
+  // a done line that handed it on leaves that done line as close and counts
+  // in refused, a copy the gate refused; late is its newest late line, and
   // owed says its first event was handed with a late event still owed.
-  type Arrival = { e: ArrivalEntry; es: ArrivalEntry[]; lines: ArrivalLine[]; u: Update; first?: ArrivalLine; starts: ArrivalLine[]; close?: ArrivalLine; late?: ArrivalLine; owed: boolean; at: number; sent?: number }
+  type Arrival = { e: ArrivalEntry; es: ArrivalEntry[]; lines: ArrivalLine[]; u: Update; first?: ArrivalLine; starts: ArrivalLine[]; close?: ArrivalLine; refused: ArrivalLine[]; late?: ArrivalLine; owed: boolean; at: number; sent?: number }
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
   const sentOf = (e: ArrivalEntry) => num(e.lines.find(l => l.line === 'start')?.start?.sent)
   const groups: ArrivalEntry[][] = []
@@ -209,10 +211,17 @@ export function timeline(dir: string, o: Options): string {
     const starts = e.lines.filter(l => l.line === 'start')
     const first = starts[0]
     const u = readUpdate(first?.start?.update)
-    const close = [...lines].reverse().find(l => l.line === 'done' || l.line === 'replayed')
+    // A replayed line after a done line that handed the message on is a copy
+    // the gate refused, never a replay: the close stays that done line.
+    const newest = [...lines].reverse().find(l => l.line === 'done' || l.line === 'replayed')
+    const handedBefore = newest?.line === 'replayed'
+      ? lines.slice(0, lines.indexOf(newest)).reverse().find(l => l.line === 'done' && !NOT_HANDED.includes(String(l.rec.outcome)))
+      : undefined
+    const close = handedBefore ?? newest
+    const refused = handedBefore ? lines.filter(l => l.line === 'replayed' && lines.indexOf(l) > lines.indexOf(handedBefore)) : []
     const at = num(first?.start?.arrived) ?? num(e.lines[0]!.rec.at) ?? 0
     const late = [...lines].reverse().find(l => l.line === 'late')
-    return { e, es, lines, u, first, starts, close, late, owed: es.some(x => x.owed), at, sent: num(first?.start?.sent) }
+    return { e, es, lines, u, first, starts, close, refused, late, owed: es.some(x => x.owed), at, sent: num(first?.start?.sent) }
   })
   for (const a of all) {
     if (a.u.bot) ties.push({ name: a.u.bot.name, id: a.u.bot.id, how: `by its own message, update ${a.e.update_id}` })
@@ -502,6 +511,7 @@ export function timeline(dir: string, o: Options): string {
       const s = x.lines.find(l => l.line === 'start')
       parts.push(`sent again ${s ? iso(Number(s.start?.arrived)) : '?'}`)
     }
+    for (const r of a.refused) parts.push(`a copy refused ${typeof r.rec.at === 'number' ? iso(r.rec.at) : '?'}, nothing handed`)
     for (const t of a.lines.filter(l => l.line === 'taken')) parts.push(`taken by the session ${typeof t.rec.at === 'number' ? iso(t.rec.at) : '?'}`)
     const c = a.close
     const ct = atOf(c)
