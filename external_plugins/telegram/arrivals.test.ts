@@ -621,10 +621,13 @@ describe('what the session kept', () => {
       // Its newest line a not admitted late line after its first key's taken
       // line: it awaits nothing.
       startRec(8), retried(8), takenRec(8), { ...lateRec(8, { outcome: 'not admitted' }), key: undefined },
+      // A keyed late line, then a not admitted one, as a late copy for a
+      // sender taken off the allowlist leaves it: the keyed one still awaits.
+      startRec(9), retried(9), takenRec(9), lateRec(9), { ...lateRec(9, { outcome: 'not admitted' }), key: undefined },
     ].map(r => JSON.stringify(r)).join('\n'), 'x', () => {})
     const found = awaitingOf(lines, T)
     expect(found.map(a => [a.lines[0]!.update_id, a.key[4], a.lines[0]!.late ?? false, a.lines[0]!.retried])).toEqual([
-      [1, null, false, true], [3, 'true', true, true], [4, null, false, true], [5, null, false, true], [7, null, false, false],
+      [1, null, false, true], [3, 'true', true, true], [4, null, false, true], [5, null, false, true], [7, null, false, false], [9, 'true', true, true],
     ])
     expect(found[0]!.lines[0]).toMatchObject({ key: K(1), message_id: '1', result: words(1) })
   })
