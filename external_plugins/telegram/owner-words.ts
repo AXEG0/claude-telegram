@@ -46,6 +46,7 @@ import { readFileSync } from 'fs'
 import type { Inbound } from './batch.ts'
 import { backwardLines, readClean } from './failures.ts'
 import { metaText } from './reply.ts'
+import { channelTags, holdsKey, keyId, keyOf, type Key } from './tags.ts'
 
 export const COPY_TAG = 'telegram_owner_message'
 export const DUE_TOOL = 'owner_words_due'
@@ -116,40 +117,8 @@ export function originMeta(msg: Partial<Sent> | undefined): Record<string, strin
 
 // ---- Keys ----
 
-export const MARKS = ['edited', 'late', 'reaction', 'button'] as const
-export type Key = { chat_id: string; message_id: string; ts: string } & Partial<Record<(typeof MARKS)[number], string>>
-
-export function keyOf(meta: Record<string, string>): Key | undefined {
-  if (!meta.chat_id || !meta.message_id || !meta.ts) return undefined
-  const key: Key = { chat_id: meta.chat_id, message_id: meta.message_id, ts: meta.ts }
-  for (const m of MARKS) if (meta[m] !== undefined) key[m] = meta[m]
-  return key
-}
-
-export const keyId = (k: Key) => JSON.stringify([k.chat_id, k.message_id, k.ts, ...MARKS.map(m => k[m] ?? null)])
-
-// An attribute value as Claude Code escapes it, decoded.
-export function decode(v: string): string {
-  return v.replace(/&(amp|lt|gt|quot|apos);/g, (_, n: string) => ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" })[n]!)
-}
-
-// Each channel tag of this plugin's server in a text, its attributes decoded.
-export function channelTags(text: string): Map<string, string>[] {
-  const out: Map<string, string>[] = []
-  for (const tag of text.matchAll(/<channel\s([^>]*)>/g)) {
-    const attrs = new Map<string, string>()
-    for (const m of tag[1]!.matchAll(/(\w+)="([^"]*)"/g)) attrs.set(m[1]!, decode(m[2]!))
-    if (/(^|:)telegram$/.test(attrs.get('source') ?? '')) out.push(attrs)
-  }
-  return out
-}
-
-// A tag holds a key when it carries each of the key's attributes with the same
-// value and none of the marks the key lacks.
-export function holdsKey(attrs: Map<string, string>, key: Key): boolean {
-  if (attrs.get('chat_id') !== key.chat_id || attrs.get('message_id') !== key.message_id || attrs.get('ts') !== key.ts) return false
-  return MARKS.every(m => attrs.get(m) === key[m])
-}
+// The key scheme the hooks module shares. See tags.ts.
+export { channelTags, decode, holdsKey, keyId, keyOf, MARKS, type Key } from './tags.ts'
 
 // ---- The entries and the answer ----
 
@@ -265,13 +234,26 @@ export function createOwnerWords(opts: {
 
   return {
     // An item handed to Claude Code. Only an item the handler judged the
-    // owner's own words, with words of his, makes an entry.
+    // owner's own words, with words of his, makes an entry. One the server
+    // sends again, having seen no sign the session got it, comes here at the
+    // copy's time: an entry it still holds with the same key and words moves
+    // to that time, so the turn whose window holds the copy judges the
+    // message once. Two events with one key and different words, such as two
+    // edits of one message within a second, keep an entry each.
     handed(item: Inbound, at = now()): void {
       if (opts.owner === undefined || !item.ownWords) return
       const key = keyOf(item.meta)
       if (!key) return
+      const id = keyId(key)
+      const words = disarm(item.ownWords)
+      const held = entries.find(e => e.id === id && e.words === words)
+      if (held) {
+        held.handed = at
+        held.markers = 0
+        return
+      }
       entries.push({
-        key, id: keyId(key), words: disarm(item.ownWords), handed: at, markers: 0,
+        key, id, words, handed: at, markers: 0,
         ...(item.meta.transcribed_by ? { transcribed_by: item.meta.transcribed_by } : {}),
         ...(item.meta.message_ids ? { message_ids: item.meta.message_ids } : {}),
       })

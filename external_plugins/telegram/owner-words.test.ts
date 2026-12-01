@@ -361,3 +361,22 @@ describe('when it reads and what it keeps', () => {
     expect(s.ow.held().length).toBe(1)
   })
 })
+
+describe('a copy the server sends again', () => {
+  test('15. handed given a key it holds with the same words moves the entry to the copy\'s time and adds none, so the turn whose window holds the copy answers it once; two edits of one message within a second, one key and different words, keep an entry each and are both due', async () => {
+    const transcript = transcriptOf(turn2())
+    const s = store(() => [{ t: TURN.end + 5, transcript }])
+    // Handed before the turn, dropped by Claude Code, then sent again in it.
+    s.ow.handed(own(FOLD, 'mid turn hello'), TURN.start - 60_000)
+    s.ow.handed(own(FOLD, 'mid turn hello'), at('2026-10-27T14:59:40.470Z'))
+    expect(s.ow.held().length).toBe(1)
+    const a = await s.ow.due({ ...TURN, aborted: false })
+    expect(a.due).toEqual([{ key: { chat_id: '2', message_id: '3', ts: FOLD.ts }, words: 'mid turn hello' }])
+    expect(a.keys.length).toBe(1)
+    const t = store(() => [{ t: TURN.end + 5, transcript }])
+    t.ow.handed(own(FOLD, 'first version'), at('2026-10-27T14:59:40.000Z'))
+    t.ow.handed(own(FOLD, 'second version'), at('2026-10-27T14:59:40.470Z'))
+    expect(t.ow.held().length).toBe(2)
+    expect((await t.ow.due({ ...TURN, aborted: false })).due.map(d => d.words)).toEqual(['first version', 'second version'])
+  })
+})

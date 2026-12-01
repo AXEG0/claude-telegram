@@ -14,6 +14,7 @@ import { idleText } from './alerts.ts'
 // failures.ts names its own layout line LAYOUT_CHANGED too, in other words.
 import { LAYOUT_CHANGED as OWN_WORDS_LAYOUT } from './owner-words.ts'
 import { buttonData } from './buttons.ts'
+import { loadModule } from './fixtures/mods.ts'
 
 beforeEach(driveClock)
 afterEach(cleanup)
@@ -68,6 +69,47 @@ describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in
     expect(a.keys.map(k => k.message_id)).toEqual(['10'])
     await s.channel.close()
   }, 60000)
+
+  // His message the session never got, sent again by the in-order rule into a
+  // running turn when a later one of his is reported. With the window from
+  // before the first hand-on, it holds both hand-ons, the one Claude Code
+  // dropped and the copy, so a second entry would show the message due twice;
+  // with the window from after it, only the copy's own registration of his
+  // words makes the message due at all.
+  async function sentAgainIntoTurn(window: 'both hand-ons' | 'the copy alone') {
+    const s = await session()
+    let start = Date.now() - 2000
+    s.write(prompt('p0', Date.now(), '5', 1))
+    const report = (keys: Record<string, string>[]) => s.channel.request('tools/call', { name: 'arrivals_taken', arguments: { keys, turn: 'running' } })
+    const keyOf = (m: Record<string, string>) => ({ chat_id: m.chat_id!, message_id: m.message_id!, ts: m.ts! })
+    await report([])
+    deliver(s.dir, [dm(OWNER, 60, 'first word')])
+    await until(() => s.channel.inbound().length === 1, 6000)
+    await wait(3000)
+    if (window === 'the copy alone') start = Date.now()
+    deliver(s.dir, [{ update_id: 2, ...dm(OWNER, 61, 'second word') }])
+    await until(() => s.channel.inbound().length === 2, 6000)
+    const second = s.channel.inbound()[1]!
+    s.write(...fold(second, Date.now()))
+    await report([keyOf(second.meta)])
+    await until(() => s.channel.inbound().length === 3, 2000)
+    const copy = s.channel.inbound()[2]!
+    expect([copy.content, copy.meta.message_id, copy.meta.sent_again !== undefined]).toEqual(['first word', '60', true])
+    s.write(...fold(copy, Date.now()))
+    await report([keyOf(copy.meta)])
+    expect(s.stop('done')).toEqual([0])
+    const a = await due(s, start)
+    expect(a.due.map(d => [d.key.message_id, d.words]).sort()).toEqual([['60', 'first word'], ['61', 'second word']])
+    const m = await loadModule()
+    m.answers.push(a)
+    await m.turnComplete({ durationMs: 1000 })
+    await m.settle()
+    expect(m.submits.length).toBe(1)
+    expect(m.submits[0]!.text.split('message_id="60"').length).toBe(2)
+    await s.channel.close()
+  }
+  test('16. his message the session never got, sent again by the in-order rule into a running turn when a later one of his is reported, is due once at that turn\'s end, and the module submits one copy holding it once: a turn whose window holds both hand-ons', () => sentAgainIntoTurn('both hand-ons'), 60000)
+  test('16. his message the session never got, sent again by the in-order rule into a running turn when a later one of his is reported, is due once at that turn\'s end, and the module submits one copy holding it once: a turn that began after the first hand-on, so only the copy registers his words', () => sentAgainIntoTurn('the copy alone'), 60000)
 
   test('his message that started a turn is never due', async () => {
     const s = await session()

@@ -24,6 +24,23 @@
 // - A late line closes an owed entry once its late event has reached Claude,
 //   with the done line's fields, or once the access check found its sender no
 //   longer admitted, outcome not admitted, nothing handed on.
+// - A taken line says the session kept the event: the plugin's hooks module
+//   saw its tag in a row the conversation kept, a turn-starting row or a fold
+//   into a running turn, before the row was stored, and reported its key.
+//   One per update id the reported event covers, written by the server alone
+//   on the module's report. It finishes the entry it joins and opens none.
+//
+// Once the module's reports are shown to work, a done line, and a late line
+// save its not admitted one, also carries the event's key, as the server
+// writes the key (see tags.ts): the event then awaits the session's word. An
+// entry awaits the session for each of its events: its first event while its
+// newest done line outside `not replayed` and `not delivered` carries a key
+// that no later taken line names, and no replayed line follows it: a replayed
+// line there says the event's handler, run again for a copy, handed nothing
+// on, as for a sender no longer admitted; its late event while its newest
+// late line outside `not admitted` carries a key that no later taken line
+// names. The next polling server keeps such an entry, and sends it again only
+// when the session shows it never got it (see taken.ts).
 //
 // The result line of a work that ran past its message's hand-on is written as
 // the work ends, before its late event. At start the polling server resumes
@@ -46,11 +63,13 @@
 // on a fresh line, so a line cut short never swallows the next. Once an append
 // leaves the file over the bound, the file is copied to arrivals.jsonl.1 and
 // replaced, through a temp file and a rename, by each unfinished entry's newest
-// start line and newest result line, and each owed entry's newest start line,
-// its done line and its newest result line after that start line, in the
-// file's order, so it holds every unfinished and owed entry at every moment;
-// a finished or closed entry's lines, its result line included, stay in the
-// copy alone. Every
+// start line and newest result line, by every line but the older result
+// lines of each entry under 24 hours old that awaits the session, and by each
+// other owed entry's newest start line, its done line, its newest result line
+// after that start line and each taken line after that done line, in the
+// file's order, so it holds every unfinished, owed and awaiting entry at every
+// moment; a finished or closed entry's lines, its result line included, stay
+// in the copy alone. Every
 // read and write catches its own failure: it goes to stderr, and the event
 // carries on to Claude as if the record were not there.
 
@@ -64,6 +83,12 @@ export const KEPT_MS = 24 * 60 * 60 * 1000
 export const TOO_OLD = 'older than 24 h, the time Telegram keeps an update'
 // Why a permission answer the record holds unfinished is never sent again.
 export const PERMISSION_NOT_REPLAYED = 'a permission verdict answers only the prompt open when it was given'
+// The outcomes of a done line that hands nothing on.
+export const NOT_HANDED = ['not replayed', 'not delivered']
+
+// A key as a line carries it: [chat_id, message_id, ts, edited, late,
+// reaction, button], each mark null when absent (keyId in tags.ts).
+export type KeyArray = (string | null)[]
 
 export type StartLine = {
   line: 'start'
@@ -101,6 +126,8 @@ export type DoneSeed = {
   handed: number
   outcome: string
   reason?: string
+  // The event's key, when the server awaits the session's word for it.
+  key?: KeyArray
   // A message handed on while its file work still runs: its window's end, in
   // epoch ms, on its done line.
   retrying_until?: number
@@ -154,7 +181,7 @@ const realIo: ArrivalsIo = {
 // One line of the file as read: its kind, its update, its text as written and
 // its parsed object, a start or result line's also under its own kind.
 export type ArrivalLine = {
-  line: 'start' | 'result' | 'done' | 'replayed' | 'late'; update_id: number; sent?: number; text: string
+  line: 'start' | 'result' | 'done' | 'replayed' | 'late' | 'taken'; update_id: number; sent?: number; text: string
   rec: Record<string, unknown>; start?: StartLine; result?: ResultLine
 }
 type Line = ArrivalLine
@@ -183,7 +210,7 @@ export function parseArrivals(text: string, name: string, log: (line: string) =>
     try { rec = JSON.parse(raw) } catch {}
     const kind = rec?.line
     const ok = rec && typeof rec === 'object' && typeof rec.update_id === 'number'
-      && (kind === 'done' || kind === 'replayed' || kind === 'result' || kind === 'late' || (kind === 'start' && typeof rec.sent === 'number'))
+      && (kind === 'done' || kind === 'replayed' || kind === 'result' || kind === 'late' || (kind === 'taken' && Array.isArray(rec.key)) || (kind === 'start' && typeof rec.sent === 'number'))
     if (!ok) {
       log(`${name} line ${i + 1} does not parse; skipped`)
       return
@@ -201,12 +228,14 @@ export function parseArrivals(text: string, name: string, log: (line: string) =>
 // start line after a done, replayed or late line of its id opens a new entry,
 // which holds no line from before it: Telegram can give a new update an old
 // id. An entry holding a late line is closed; one finished by a done line with
-// retrying_until and holding no late line is owed.
+// retrying_until and holding no late line is owed. A taken line joins its id's
+// entry and finishes it, and opens none.
 export function arrivalEntries(lines: ArrivalLine[]): ArrivalEntry[] {
   const all: ArrivalEntry[] = []
   const current = new Map<number, ArrivalEntry>()
   for (const l of lines) {
     let e = current.get(l.update_id)
+    if (!e && l.line === 'taken') continue
     if (!e || (l.line === 'start' && e.finished)) {
       current.set(l.update_id, e = { update_id: l.update_id, lines: [], finished: false, owed: false })
       all.push(e)
@@ -222,6 +251,93 @@ export function arrivalEntries(lines: ArrivalLine[]): ArrivalEntry[] {
   }
   for (const e of all) e.owed = e.closer?.line === 'done' && typeof e.closer.rec.retrying_until === 'number' && !e.late
   return all
+}
+
+// One event of an entry that awaits the session's word: its key, the
+// message its hand-on line names, the entry's update id, newest start line
+// and newest result line, whether it is the entry's late event, and whether
+// the entry is one whose file work ran past its hand-on, holding a done line
+// with retrying_until or a late line: such an entry's events are rebuilt from
+// the record, never sent through a handler.
+export type AwaitingLine = {
+  update_id: number; key: KeyArray; keyId: string; message_id?: string
+  start: StartLine; result?: ResultLine; late?: true; retried: boolean
+}
+// What the server keeps of an earlier server's record: one event, a burst's
+// several update ids among them, at the first one's place in the record.
+export type AwaitingEvent = { key: KeyArray; keyId: string; lines: AwaitingLine[] }
+
+const isKey = (v: unknown): v is KeyArray => Array.isArray(v) && v.length === 7 && v.every(x => x === null || typeof x === 'string')
+
+// Whether an entry's file work ran past its hand-on: it holds a done line
+// with retrying_until or a late line.
+export const retriedEntry = (entry: ArrivalEntry) =>
+  entry.lines.some(l => l.line === 'late' || (l.line === 'done' && typeof l.rec.retrying_until === 'number'))
+
+// The events of an entry that await the session, read per event, each by its
+// newest hand-on line whatever key that line carries: its first event while
+// its newest done line outside `not replayed` and `not delivered` carries a
+// key that no later taken line names and no replayed line follows; its late
+// event while its newest late line outside `not admitted` carries a key that
+// no later taken line names and no `not admitted` late line follows. The
+// first event comes first.
+export function awaitingEvents(entry: ArrivalEntry): { key: KeyArray; message_id?: string; late?: true }[] {
+  const lines = entry.lines
+  const newest = (hands: (l: ArrivalLine) => boolean) => {
+    for (let i = lines.length - 1; i >= 0; i--) if (hands(lines[i]!)) return i
+    return -1
+  }
+  const read = (at: number, late: boolean): { key: KeyArray; message_id?: string; late?: true }[] => {
+    if (at < 0) return []
+    const key = lines[at]!.rec.key
+    if (!isKey(key)) return []
+    const id = JSON.stringify(key)
+    if (lines.slice(at + 1).some(l => l.line === 'taken' && JSON.stringify(l.rec.key) === id)) return []
+    // The event's handler, run again for a copy, handed nothing on, or the
+    // access check refused its copy.
+    if (!late && lines.slice(at + 1).some(l => l.line === 'replayed')) return []
+    // The follow-up's sender can no longer see it.
+    if (late && lines.slice(at + 1).some(l => l.line === 'late' && l.rec.outcome === 'not admitted')) return []
+    const m = lines[at]!.rec.message_id
+    return [{ key, ...(typeof m === 'string' ? { message_id: m } : {}), ...(late ? { late: true as const } : {}) }]
+  }
+  return [
+    ...read(newest(l => l.line === 'done' && !NOT_HANDED.includes(String(l.rec.outcome))), false),
+    ...read(newest(l => l.line === 'late' && l.rec.outcome !== 'not admitted'), true),
+  ]
+}
+
+// The record's awaiting events, each update id's newest entry read, one under
+// 24 hours old by its start line's sent. The lines of one key form one event,
+// a burst as the earlier server handed it, when all but one of them name
+// another message than the key's in their own message_id; lines of one key
+// that each name the key's own message, as two edits of one message within a
+// second do, stay an event each.
+export function awaitingOf(lines: ArrivalLine[], now: number): AwaitingEvent[] {
+  const newest = new Map<number, ArrivalEntry>()
+  for (const e of arrivalEntries(lines)) newest.set(e.update_id, e)
+  const found: AwaitingLine[] = []
+  for (const e of newest.values()) {
+    const start = e.start?.start
+    if (!start || now - start.sent >= KEPT_MS) continue
+    const retried = retriedEntry(e)
+    for (const a of awaitingEvents(e)) {
+      found.push({
+        update_id: e.update_id, key: a.key, keyId: JSON.stringify(a.key), ...(a.message_id !== undefined ? { message_id: a.message_id } : {}),
+        start, ...(e.result?.result ? { result: e.result.result } : {}), ...(a.late ? { late: true as const } : {}), retried,
+      })
+    }
+  }
+  const byKey = new Map<string, AwaitingLine[]>()
+  for (const a of found) byKey.set(a.keyId, [...(byKey.get(a.keyId) ?? []), a])
+  const out: AwaitingEvent[] = []
+  for (const group of byKey.values()) {
+    const other = group.filter(a => a.message_id !== group[0]!.key[1]).length
+    if (group.length > 1 && other === group.length - 1) out.push({ key: group[0]!.key, keyId: group[0]!.keyId, lines: group })
+    else for (const a of group) out.push({ key: a.key, keyId: a.keyId, lines: [a] })
+  }
+  const order = new Map(found.map((a, i) => [a, i]))
+  return out.sort((a, b) => order.get(a.lines[0]!)! - order.get(b.lines[0]!)!)
 }
 
 export function createArrivals(file: string, opts: {
@@ -268,15 +384,25 @@ export function createArrivals(file: string, opts: {
       const lines = parse(io.read(file), 'arrivals.jsonl')
       io.copy(file, old)
       const keep = new Set<Line>()
+      const t = now()
       for (const e of byUpdate(lines).values()) {
+        // An entry that awaits the session, under 24 hours old, stays whole
+        // but for its older result lines, so it reads the same after.
+        if (e.start?.start && t - e.start.start.sent < KEPT_MS && awaitingEvents(e).length > 0) {
+          for (const l of e.lines) if (l.line !== 'result' || l === e.result) keep.add(l)
+          continue
+        }
         if (unfinished(e)) {
           keep.add(e.start!)
           if (e.result) keep.add(e.result)
         } else if (e.owed) {
+          // The done line that finished it, never a newer one, and each taken
+          // line after it, so it reads owed and taken after, never awaiting.
           if (e.start) keep.add(e.start)
           keep.add(e.closer!)
           const result = ownResult(e)
           if (result) keep.add(result)
+          for (const l of e.lines.slice(e.lines.indexOf(e.closer!) + 1)) if (l.line === 'taken') keep.add(l)
         }
       }
       const kept = lines.filter(l => keep.has(l))
@@ -327,7 +453,10 @@ export function createArrivals(file: string, opts: {
     // the chat id and message id, as "<chat>:<id>", of every start line whose
     // update holds a message or an edited_message, finished or not; nothing
     // else is read from those lines for it.
-    open(): { replay: ReplayEntry[]; owed: OwedEntry[]; skip: Set<number>; inbound: Set<string> } {
+    //
+    // Beside them, the events an earlier server handed that await the
+    // session's word, from the file alone, where compaction keeps them.
+    open(): { replay: ReplayEntry[]; owed: OwedEntry[]; skip: Set<number>; inbound: Set<string>; awaiting: AwaitingEvent[] } {
       let lines: Line[] = []
       try {
         const text = io.read(file)
@@ -363,7 +492,45 @@ export function createArrivals(file: string, opts: {
         const m = (u && typeof u === 'object' ? u.message ?? u.edited_message : undefined) as { message_id?: unknown; chat?: { id?: unknown } } | null | undefined
         if (m && typeof m === 'object' && typeof m.message_id === 'number' && m.chat && typeof m.chat === 'object' && m.chat.id != null) inbound.add(`${String(m.chat.id)}:${m.message_id}`)
       }
-      return { replay, owed, skip, inbound }
+      const awaiting = awaitingOf(lines, t)
+      return { replay, owed, skip, inbound, awaiting }
+    },
+
+    // The events awaiting the session as the live file holds them now, read
+    // and grouped as open() reads them: for a report that matches no event
+    // the server keeps.
+    awaiting(): AwaitingEvent[] {
+      try {
+        return awaitingOf(parse(io.read(file), 'arrivals.jsonl'), now())
+      } catch (err) {
+        if (!missing(err)) log(`arrivals.jsonl not read: ${err}`)
+        return []
+      }
+    },
+
+    // A replayed line for a first event's copy, sent as the same notification
+    // or rebuilt from the record, that the access check refused: written at
+    // once, outside any notification's then, it ends that event's wait.
+    replayed(update_id: number): void {
+      append({ line: 'replayed', update_id, at: now() })
+    },
+
+    // An update's newest entry as the live file holds it now: for a copy
+    // rebuilt from the record, which reads whether its late event has gone
+    // as it is built.
+    entryOf(update_id: number): ArrivalEntry | undefined {
+      try {
+        return byUpdate(parse(io.read(file), 'arrivals.jsonl')).get(update_id)
+      } catch (err) {
+        if (!missing(err)) log(`arrivals.jsonl not read: ${err}`)
+        return undefined
+      }
+    },
+
+    // The session kept the event: one line per update id it covers, with its
+    // key. Written on the module's report, outside a notification's then.
+    taken(update_id: number, key: KeyArray): void {
+      append({ line: 'taken', update_id, at: now(), key })
     },
 
     start(update: { update_id: number }, sent: number, arrived: number): void {
@@ -404,6 +571,7 @@ export function createArrivals(file: string, opts: {
         ...(reason !== undefined ? { reason } : {}),
         ...(seed.line === 'done' && retrying_until !== undefined ? { retrying_until } : {}),
         ...(tries !== undefined ? { tries } : {}),
+        ...(seed.key !== undefined ? { key: seed.key } : {}),
       })
     },
 

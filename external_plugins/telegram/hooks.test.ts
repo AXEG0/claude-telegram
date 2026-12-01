@@ -72,6 +72,14 @@ describe('busy.ts, answer.ts and the hooks module\'s call', () => {
     return readdirSync(dir)
   }
 
+  // 26. The report of what the session kept marks no activity either.
+  for (const [script, event] of [['busy.ts', 'PreToolUse'], ['busy.ts', 'PostToolUse'], ['busy.ts', 'PostToolUseFailure'], ['answer.ts', 'PreToolUse']]) {
+    test(`26. ${script} on ${event} naming arrivals_taken writes nothing`, () => {
+      expect(run(script!, event!, 'mcp__plugin_telegram_telegram__arrivals_taken')).toEqual([])
+      expect(run(script!, event!, 'arrivals_taken')).toEqual([])
+    })
+  }
+
   for (const [script, event] of [['busy.ts', 'PreToolUse'], ['busy.ts', 'PostToolUse'], ['busy.ts', 'PostToolUseFailure'], ['answer.ts', 'PreToolUse']]) {
     test(`${script} on ${event} naming owner_words_due writes nothing; naming another tool it marks`, () => {
       expect(run(script!, event!, 'mcp__plugin_telegram_telegram__owner_words_due')).toEqual([])
