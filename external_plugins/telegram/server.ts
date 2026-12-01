@@ -2806,11 +2806,11 @@ async function replayArrivals(): Promise<void> {
   if (replayed) return
   replayed = true
   try {
-    const { replay, skip, inbound, awaiting, recentTaken } = arrivals.open()
+    const { replay, skip, inbound, awaiting } = arrivals.open()
     cameIn = inbound
     // The events an earlier server handed that the session never reported
     // taken are kept, not sent: see taken.ts.
-    taken?.load(awaiting, recentTaken)
+    taken?.load(awaiting)
     await arrivals.replay(replay, handleStored)
     recorded = skip
   } catch (err) {

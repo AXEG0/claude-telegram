@@ -32,7 +32,7 @@
 // and take no mods API, and every hook and every mods API call sits here.
 
 import { describeKey, keyId, MARKS, type Key } from '../tags.ts'
-import { apiTexts, createMet, createReports, createTurns, heldTags, scanRow, SIGN_OF_LIFE_EVERY_MS, SIGN_OF_LIFE_TRIES, tagsIn, TAKEN_TOOL } from './taken.ts'
+import { apiTexts, createMet, createReports, createTurns, heldTags, PRESENCE_EVERY_MS, scanRow, SIGN_OF_LIFE_EVERY_MS, SIGN_OF_LIFE_TRIES, tagsIn, TAKEN_TOOL } from './taken.ts'
 
 export const DUE_TOOL = 'owner_words_due'
 export const COPY_TAG = 'telegram_owner_message'
@@ -183,6 +183,8 @@ const reports = createReports()
 // order queued, never behind the owner's-words chain above, whose submit
 // resolves only when the turn it starts begins.
 let reporting: Promise<void> = Promise.resolve()
+// How many calls are queued on that chain and not yet settled.
+let unsettled = 0
 // Whether a call of arrivals_taken has succeeded since the module loaded.
 let heard = false
 
@@ -201,7 +203,8 @@ async function report($: any): Promise<void> {
 
 // Queues one call behind the last, and returns at once.
 function queueReport($: any): void {
-  reporting = reporting.then(() => report($)).catch(() => {})
+  unsettled++
+  reporting = reporting.then(() => report($)).catch(() => {}).finally(() => { unsettled-- })
 }
 
 // The keys the conversation holds now, in its API form: the messages its next
@@ -233,8 +236,11 @@ export function register(on: any): void {
   })
   // The sign of life, once now and then once a second until a call succeeds,
   // for at most two minutes, since the server may connect after the module
-  // loads; and the seed of met keys from the conversation as it stands, as
-  // after a release reload.
+  // loads; the minute call, from a timer of its own, for as long as the
+  // module is loaded, succeeding or not, skipped while an earlier call has
+  // not settled, since that call is the sign of life, so the server can tell
+  // the module is there; and the seed of met keys from the conversation as
+  // it stands, as after a release reload.
   on('session.start', async ($: any, e: any, next: any) => {
     queueReport($)
     let tries = 0
@@ -244,6 +250,9 @@ export function register(on: any): void {
         return
       }
       queueReport($)
+    })
+    $.clock.every(PRESENCE_EVERY_MS, () => {
+      if (unsettled === 0) queueReport($)
     })
     try {
       const messages = await $.session.messages({ as: 'api' })

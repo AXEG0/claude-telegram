@@ -35,6 +35,9 @@ export const COUNTED_DOORS: readonly string[] = ['prompt', 'delivery']
 // for at most two minutes.
 export const SIGN_OF_LIFE_EVERY_MS = 1000
 export const SIGN_OF_LIFE_TRIES = 120
+// The minute call: from session.start, for as long as the module is loaded,
+// whether or not a call has succeeded, so the server can tell it is there.
+export const PRESENCE_EVERY_MS = 60_000
 // A met key older than this by its ts, against the newest met, leaves the set.
 export const MET_KEEP_MS = 24 * 60 * 60 * 1000
 

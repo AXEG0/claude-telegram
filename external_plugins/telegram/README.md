@@ -771,7 +771,8 @@ no word to the server. So the plugin's hooks module
 `arrivals_taken`, the key of each Telegram event in a row the conversation
 keeps, before the row is stored: a turn-starting row and a message folded into
 a running turn are the two that count. It also says at each turn's start and
-end whether a turn is running. The polling server keeps each message, edit,
+end whether a turn is running, and calls once a minute while it is loaded, so
+the server knows it is there. The polling server keeps each message, edit,
 reaction and press it hands until that report comes, and sends one again,
 once, by either of two rules:
 
@@ -800,10 +801,16 @@ or a compaction took away, or one a `/resume` brought back whose key the module
 never met, arrives in full. A tool result, an answer or typed text that quotes
 a tag is never rewritten.
 
-Both rules stay off until the module's first call reaches the server. Where
-mods are off (an organization's policy, `--safe-mode`, a mod worker Claude
-Code unloaded after a crash), under `claude -p`, or where the module never
-loads, nothing is sent again and the record is as before. While no event has
+Both rules act only while the module is there: its last call to the server
+under three minutes old. Where mods are off (an organization's policy,
+`--safe-mode`), under `claude -p`, or where the module never loads, nothing
+is sent again and the record is as before. If Claude Code unloads the module
+mid-session, three minutes after its last call the server lets go of the
+messages it handed itself and keeps nothing new until the module calls again,
+so none of those is sent again when it returns; what arrived in those three
+minutes can come once more to this session, by the idle rule, and to the next.
+A module back sooner is never read as gone, so what arrived meanwhile comes
+once more, as if the session had missed it. While no event has
 been reported to a server, the idle rule sends each event again once, and
 stops for that server 30 seconds after such a copy with still no report, until
 a report comes. It needs Claude Code's mods, on by default from 2.1.287 in the
@@ -1508,7 +1515,7 @@ write `at` as UTC text:
 | --- | --- |
 | `start` | `line`; `update_id` (number); `sent` (number: Telegram's time for the event, or for a button press or a tapped permission answer the time the server first got it); `arrived` (number: when the poll brought it, or a replay's time); `at` (number: when the line was written); `update` (object: the raw update) |
 | `result` | `line`; `update_id`; `at`; `outcome` (text: `transcribed`, `untranscribed`, `photo saved` or `photo missing`); as the work made them, `text` (text: the transcript), `path` (text: the saved recording or photo), `transcribed_by` (text: the model) and `reason` (text: why the work failed) |
-| `done` | `line`; `update_id`; `at`; `chat_id` (text); `message_id` (text: the message, or for a reaction or a press the bot's message); `kind` (text: the event's kind, such as `text`, `photo`, `edit` or `reaction`); `size` (number: a file's, when known); `ms` (object of numbers: `queued`, `getFile`, `download`, `transcribe`, `batched` and `total`, each step that ran); `outcome` (text); `reason` (text, when there is one); `key` (array, as a `taken` line's: the server awaits the session's word for the event, written once the hooks module's reports are shown to work, by a report to that server or a `taken` line under 24 hours old in either file, and always on a copy of an earlier server's awaiting event) |
+| `done` | `line`; `update_id`; `at`; `chat_id` (text); `message_id` (text: the message, or for a reaction or a press the bot's message); `kind` (text: the event's kind, such as `text`, `photo`, `edit` or `reaction`); `size` (number: a file's, when known); `ms` (object of numbers: `queued`, `getFile`, `download`, `transcribe`, `batched` and `total`, each step that ran); `outcome` (text); `reason` (text, when there is one); `key` (array, as a `taken` line's: the server awaits the session's word for the event, written while the hooks module is there and has reported to that server, and always on a copy of an earlier server's awaiting event) |
 | `done`, closing a line with nothing handed | `line`; `update_id`; `at`; `outcome` (`not replayed` or `not delivered`); `reason` |
 | `replayed` | `line`; `update_id`; `at`: the replay handed the update in and its handler wrote no line of its own |
 | `taken` | `line`; `update_id`; `at`; `key` (array: `chat_id`, `message_id`, `ts`, `edited`, `late`, `reaction` and `button`, each mark `null` when absent): the plugin's hooks module saw the event's tag in a row the session's conversation kept, a turn-starting row or a fold into a running turn, before the row was stored; one per update id the event covers, written by the server on the module's report. It says the session kept the event, not that Claude read or acted on it |
@@ -1543,7 +1550,8 @@ print with `console.error` and `console.warn`, and Bun's process warnings.
 Among the plugin's own lines, those of [When the session never got
 it](#when-the-session-never-got-it) hold only counts, update ids, chat ids,
 message ids and rule names, never a message's words: the hooks module's first
-sign of life to the server, each event sent again with its rule, whether it
+sign of life to the server, its absence three minutes after its last call and
+its return, each event sent again with its rule, whether it
 went as the same notification or through its handler and whether it carried
 `sent_again`, the idle rule stopping and coming back on, and at start the
 count of events an earlier server handed that the session has not reported. The

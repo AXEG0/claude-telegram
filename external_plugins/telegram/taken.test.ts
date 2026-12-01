@@ -8,7 +8,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { createArrivals, type AwaitingEvent, type AwaitingLine, type DoneSeed, type KeyArray } from './arrivals.ts'
 import type { Inbound } from './batch.ts'
-import { ANNOUNCE_MS, createTaken, IDLE_MS, KEEP_CAP, KEEP_MS, sentAgainText } from './taken.ts'
+import { ABSENT_MS, ANNOUNCE_MS, createTaken, IDLE_MS, KEEP_CAP, KEEP_MS, sentAgainText } from './taken.ts'
 import { keyId, type Key } from './tags.ts'
 
 const T0 = Date.parse('2026-11-30T10:00:00.000Z')
@@ -38,7 +38,7 @@ function recordEvent(k: Key, members: { update_id: number; message_id: string }[
   return { key: arr(k), keyId: keyId(k), lines }
 }
 
-function setup(o: { record?: AwaitingEvent[]; recentTaken?: boolean; awaiting?: () => AwaitingEvent[]; takenLine?: (id: number, k: KeyArray) => void } = {}) {
+function setup(o: { record?: AwaitingEvent[]; awaiting?: () => AwaitingEvent[]; takenLine?: (id: number, k: KeyArray) => void } = {}) {
   let t = T0
   const logs: string[] = []
   const lines: [number, KeyArray][] = []
@@ -58,7 +58,7 @@ function setup(o: { record?: AwaitingEvent[]; recentTaken?: boolean; awaiting?: 
       clear: h => { if (armed === h) armed = undefined },
     },
   })
-  tr.load(o.record ?? [], o.recentTaken ?? false)
+  tr.load(o.record ?? [])
   return {
     tr, logs, lines, resent, replayed,
     now: () => t,
@@ -132,7 +132,7 @@ describe('Rule 1, in order', () => {
 })
 
 describe('Rule 2, idle', () => {
-  test('9. an event unreported through 30 s of idle by the module\'s turn goes again, once; a running turn, eleven minutes with no other call included, counts nothing; a turn end, an interrupted one\'s too, opens the count; an earlier server\'s event goes 30 s after the first call, not at it', () => {
+  test('9. an event unreported through 30 s of idle by the module\'s turn goes again, once; a running turn, eleven minutes with no call but the module\'s minute calls included, counts nothing; a turn end, an interrupted one\'s too, opens the count; an earlier server\'s event goes 30 s after the first call, not at it', () => {
     const s = setup()
     s.call([], 'idle')
     s.hand(item('5', [1]))
@@ -156,7 +156,7 @@ describe('Rule 2, idle', () => {
     const r = setup()
     r.call([], 'running')
     r.hand(item('5', [1]))
-    r.pass(11 * 60_000)
+    for (let m = 0; m < 11; m++) { r.pass(60_000); r.call([], 'running') }
     expect(r.resent).toEqual([])
     // The turn ends, interrupted or not: the count opens there.
     r.call([], 'idle')
@@ -210,14 +210,48 @@ describe('the mark', () => {
 })
 
 describe('the gate and the guard', () => {
-  test('11. with no sign of life nothing is ever sent again, by either rule; the first call of arrivals_taken opens it', () => {
-    const s = setup({ recentTaken: true })
+  test('11. with no sign of life nothing is ever sent again, by either rule; a call of arrivals_taken opens it; three minutes after the module\'s last call, read on the tracker\'s timer, the absence is logged once, this server\'s kept events go, nothing new is kept and no done line carries key, while an earlier server\'s event stays kept; the next call logs the return, its first report sends nothing from the absence, and an earlier server\'s event still kept goes 30 s after the return, not at it', () => {
+    const s = setup()
     s.hand(item('5', [1])); s.hand(item('5', [2]))
-    s.pass(10 * IDLE_MS)
+    s.pass(3 * IDLE_MS)
     expect(s.resent).toEqual([])
     expect(s.tr.alive()).toBe(false)
     s.call([key('5', 2)])
     expect(s.resent.map(i => i.meta.message_id)).toEqual(['1'])
+
+    // Claude Code unloads the module while a turn runs: ten events over ten
+    // minutes after its last call.
+    const u = setup()
+    u.call([key('5', 9)], 'running')
+    const keyed: boolean[] = []
+    for (let n = 1; n <= 10; n++) {
+      u.pass(60_000)
+      // The timer reads the absence at its moment, before any event comes.
+      if (n === 3) expect(u.logs.filter(l => l.startsWith('the hooks module is absent')).length).toBe(1)
+      keyed.push(u.hand(item('5', [n]))[0] !== undefined)
+    }
+    expect(keyed).toEqual([true, true, false, false, false, false, false, false, false, false])
+    expect(u.logs.filter(l => l.startsWith('the hooks module is absent'))).toEqual(['the hooks module is absent: no call for 3 min; let go 2 kept events this server handed'])
+    expect(u.tr.kept()).toEqual([])
+    // The module comes back: its first report sends nothing from the gap.
+    u.call([], 'idle')
+    expect(u.logs.filter(l => l.startsWith('the hooks module is back')).length).toBe(1)
+    expect(u.hand(item('5', [11]))).toEqual([arr(key('5', 11))])
+    u.call([key('5', 11)])
+    expect(u.resent).toEqual([])
+
+    // An earlier server's event stays kept through the absence, and goes 30 s
+    // after the return, not at it.
+    const v = setup({ record: [recordEvent(key('5', 40), [{ update_id: 80, message_id: '40' }])] })
+    v.call([key('5', 9)], 'running')
+    v.pass(ABSENT_MS + 60_000)
+    expect(v.logs.filter(l => l.startsWith('the hooks module is absent')).length).toBe(1)
+    expect(v.tr.kept().map(k => k.key.message_id)).toEqual(['40'])
+    v.call([], 'idle')
+    v.pass(IDLE_MS - 1000)
+    expect(v.replayed).toEqual([])
+    v.pass(1000)
+    expect(v.replayed.map(l => l.update_id)).toEqual([80])
   })
 
   test('12. with no report yet, a copy followed by 30 s without one stops the idle rule, logged once; a later report turns it back on', () => {
@@ -239,14 +273,17 @@ describe('the gate and the guard', () => {
 })
 
 describe('what is kept, and the key on a done line', () => {
-  test('13. an item with no done seeds is never kept; a done line carries key only after the first report, or from the start with a recent taken line; with no sign of life only the first two minutes are kept, and let go then, unless the record holds a recent taken line; the 1,001st lets the oldest go with a log line; an earlier server\'s event stays with no sign of life and leaves at 24 hours', () => {
+  test('13. an item with no done seeds is never kept; a done line carries key only while the module is present and after the first report, three minutes with no call, read on the tracker\'s timer, taking it off; with no sign of life only the first two minutes are kept, and let go then; the 1,001st lets the oldest go with a log line; an earlier server\'s event stays with no sign of life and leaves at 24 hours', () => {
     const s = setup()
     s.hand({ content: 'a notice', meta: { chat_id: '5' } })
     expect(s.tr.kept()).toEqual([])
     expect(s.hand(item('5', [1]))).toEqual([undefined])
     s.call([key('5', 1)])
     expect(s.hand(item('5', [2]))).toEqual([arr(key('5', 2))])
-    expect(setup({ recentTaken: true }).hand(item('5', [3]))).toEqual([arr(key('5', 3))])
+    s.pass(ABSENT_MS)
+    expect(s.logs.filter(l => l.startsWith('the hooks module is absent')).length).toBe(1)
+    expect(s.hand(item('5', [3]))).toEqual([undefined])
+    expect(s.tr.kept()).toEqual([])
 
     const g = setup()
     g.hand(item('5', [1]))
@@ -256,13 +293,8 @@ describe('what is kept, and the key on a done line', () => {
     expect(g.tr.kept()).toEqual([])
     g.hand(item('5', [2]))
     expect(g.tr.kept()).toEqual([])
-    const kept = setup({ recentTaken: true })
-    kept.hand(item('5', [1]))
-    kept.pass(ANNOUNCE_MS + 1000)
-    kept.hand(item('5', [2]))
-    expect(kept.tr.kept().length).toBe(2)
 
-    const cap = setup({ recentTaken: true })
+    const cap = setup()
     for (let n = 1; n <= KEEP_CAP + 1; n++) cap.hand(item('5', [n]))
     expect(cap.tr.kept().length).toBe(KEEP_CAP)
     expect(cap.tr.kept()[0]!.key.message_id).toBe('2')
@@ -351,7 +383,9 @@ describe('a copy takes the place of what it copies', () => {
     const file = join(dir, 'arrivals.jsonl')
     let t = T0
     const record = createArrivals(file, { now: () => t, log: () => {} })
-    const s = setup({ recentTaken: true, awaiting: () => record.awaiting(), takenLine: (id, k) => record.taken(id, k) })
+    const s = setup({ awaiting: () => record.awaiting(), takenLine: (id, k) => record.taken(id, k) })
+    // A report shows the module's reports work here, so done lines carry key.
+    s.call([key('9', 1)])
     // Each item handed writes its start and done lines as the server does.
     const handWritten = (i: Inbound) => {
       for (const d of i.done!) record.start({ update_id: d.update_id }, T0, T0)
@@ -376,7 +410,7 @@ describe('a copy takes the place of what it copies', () => {
 })
 
 describe('when the tracker reads', () => {
-  test('one timer, armed for the moment the next read falls due: the two-minute let-go, an idle deadline, the guard, the 24-hour let-go; none while nothing is due', () => {
+  test('one timer, armed for the moment the next read falls due: the two-minute let-go, an idle deadline, the guard, the module\'s absence, the 24-hour let-go; none while nothing is due', () => {
     const s = setup()
     expect(s.armedAt()).toBeUndefined()
     // Before the module's first call: the two-minute let-go.
@@ -386,9 +420,10 @@ describe('when the tracker reads', () => {
     s.pass(5000)
     s.call([])
     expect(s.armedAt()).toBe(T0 + 5000 + IDLE_MS)
-    // A running turn: only the event's 24 hours.
+    // A running turn: only the module's absence, three minutes after its
+    // last call.
     s.call([], 'running')
-    expect(s.armedAt()).toBe(Date.parse(ts(1)) + KEEP_MS)
+    expect(s.armedAt()).toBe(T0 + 5000 + ABSENT_MS)
     // Idle again: the deadline counts from the turn's end.
     s.pass(5000)
     s.call([], 'idle')
@@ -397,13 +432,24 @@ describe('when the tracker reads', () => {
     s.pass(IDLE_MS)
     expect(s.resent.length).toBe(1)
     expect(s.armedAt()).toBe(T0 + 10_000 + 2 * IDLE_MS)
-    // The guard stops the idle rule: only the event's 24 hours.
+    // The guard stops the idle rule: only the module's absence.
     s.pass(IDLE_MS)
     expect(s.logs.filter(l => l.startsWith('the idle rule stops')).length).toBe(1)
-    expect(s.armedAt()).toBe(Date.parse(ts(1)) + KEEP_MS)
-    // Its report closes it: nothing is due, and no timer.
-    s.call([key('5', 1)])
+    expect(s.armedAt()).toBe(T0 + 10_000 + ABSENT_MS)
+    // With the module silent, its absence is read at that moment; then only
+    // the event's 24 hours.
+    s.pass(ABSENT_MS - 2 * IDLE_MS - 1)
+    expect(s.logs.filter(l => l.startsWith('the hooks module is absent')).length).toBe(0)
+    s.pass(1)
+    expect(s.logs.filter(l => l.startsWith('the hooks module is absent')).length).toBe(1)
     expect(s.armedAt()).toBeUndefined()
+    // Its call: the module is back, its absence three minutes on.
+    s.call([], 'idle')
+    expect(s.armedAt()).toBe(s.now() + ABSENT_MS)
+    // Its report of a kept event closes it: only the absence is due.
+    s.hand(item('5', [1]))
+    s.call([key('5', 1)])
+    expect(s.armedAt()).toBe(s.now() + ABSENT_MS)
     // A call that changes no deadline sets no new timer.
     const arms = s.arms()
     s.hand(item('5', [2]))

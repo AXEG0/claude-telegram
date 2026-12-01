@@ -115,7 +115,9 @@ describe.skipIf(process.platform !== 'linux')('an event the session never got', 
     expect(s2.inbound().map(n => [n.content, n.meta.message_id, n.meta.message_ids])).toEqual([['one', '11', undefined], ['two', '12', undefined], ['later', '13', undefined]])
     const fresh = lines(dir).slice(before)
     expect(fresh.map(l => `${l.line}:${l.update_id}`).sort()).toEqual(['done:2', 'done:3', 'done:4', 'start:2', 'start:3', 'start:4'])
-    expect(fresh.filter(l => l.line === 'done').map(l => l.key)).toEqual(s2.inbound().map(n => keyArray(keyOf(n.meta))))
+    // The copies' done lines carry their keys; the later message's none, as
+    // no key has been reported to this server yet.
+    expect(fresh.filter(l => l.line === 'done').map(l => l.key)).toEqual([...s2.inbound().slice(0, 2).map(n => keyArray(keyOf(n.meta))), undefined])
     await report(s2, s2.inbound().slice(0, 2).map(n => keyOf(n.meta)))
     await until(() => lines(dir).filter(l => l.line === 'taken').length === 3)
     await wait(1000)
@@ -168,6 +170,25 @@ describe.skipIf(process.platform !== 'linux')('an event the session never got', 
     expect(lines(dir).some(l => l.key !== undefined)).toBe(false)
     await s.close()
   }, 60000)
+
+  test('25. a taken line under 24 hours old in the record turns nothing on: with no call of arrivals_taken a message\'s done line carries no key, and the next server keeps nothing', async () => {
+    const dir = state()
+    const s1 = await server(dir)
+    deliver(dir, [dm(1, 10, 'reported')])
+    await until(() => s1.inbound().length === 1, 6000)
+    await report(s1, [keyOf(s1.inbound()[0]!.meta)])
+    await until(() => lines(dir).some(l => l.line === 'taken'))
+    await s1.close()
+    const s2 = await server(dir)
+    deliver(dir, [dm(2, 11, 'with no module')])
+    await until(() => s2.inbound().length === 1, 6000)
+    await until(() => lines(dir).some(l => l.line === 'done' && l.update_id === 2))
+    expect(lines(dir).filter(l => l.line === 'done' && l.update_id === 2).map(l => l.key)).toEqual([undefined])
+    await s2.close()
+    const s3 = await server(dir)
+    expect(s3.stderr()).not.toContain('an earlier server handed')
+    await s3.close()
+  }, 30000)
 
   test('27. a send-again\'s log line holds no words of the message', async () => {
     const dir = state()

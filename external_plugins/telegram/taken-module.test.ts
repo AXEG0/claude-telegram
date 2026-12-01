@@ -4,7 +4,7 @@
 // the stand-in for the mods API (fixtures/mods.ts).
 import { describe, expect, test } from 'bun:test'
 import { loadModule } from './fixtures/mods.ts'
-import { REPEAT_LINE } from './hooks/taken.ts'
+import { PRESENCE_EVERY_MS, REPEAT_LINE, SIGN_OF_LIFE_EVERY_MS } from './hooks/taken.ts'
 
 const SRC = 'plugin:telegram:telegram'
 const key = (id: number, extra: Record<string, string> = {}) => ({ chat_id: '5', message_id: String(id), ts: `2026-11-30T10:00:0${id}.000Z`, ...extra })
@@ -113,25 +113,43 @@ describe('the repeat rule', () => {
 })
 
 describe('the sign of life and the turn state', () => {
-  test('5. one call at session.start, the hook returning before it settles; one a second while calls fail, none after one succeeds, none past two minutes; one at each main turn start and end, an aborted one included, none for a subagent; turn reads running while a main turn is open', async () => {
+  test('5. one call at session.start, the hook returning before it settles; one a second while calls fail, none after one succeeds, none past two minutes; from a timer of its own one a minute with the turn state, from session.start on, whether calls fail or succeed, none while an earlier call has not settled, none once the module is unloaded; one at each main turn start and end, an aborted one included, none for a subagent; turn reads running while a main turn is open', async () => {
     const m = await loadModule()
     const release = m.holdCalls()
     m.failTaken(3)
     await m.sessionStart()
     expect(m.taken.length).toBe(1)
+    // The first call has not settled: the minute timer skips its call.
+    await m.tick(PRESENCE_EVERY_MS)
+    expect(m.taken.length).toBe(1)
     release()
     await m.settle()
     expect(m.taken[0]!.args).toEqual({ keys: [], turn: 'idle' })
-    for (let i = 0; i < 5; i++) { await m.tick(); await m.settle() }
+    for (let i = 0; i < 5; i++) { await m.tick(SIGN_OF_LIFE_EVERY_MS); await m.settle() }
     // Three failures, then the fourth call succeeds and the timer stops.
     expect(m.taken.length).toBe(4)
-    expect(m.liveTimers()).toBe(0)
+    expect(m.liveTimers(SIGN_OF_LIFE_EVERY_MS)).toBe(0)
+    // The minute call goes on after the first success, with the turn state.
+    await m.tick(PRESENCE_EVERY_MS); await m.settle()
+    expect(m.taken.length).toBe(5)
+    await m.turnStart({ turnId: 'm' }); await m.settle()
+    await m.tick(PRESENCE_EVERY_MS); await m.settle()
+    expect(m.taken.slice(4).map(c => c.args)).toEqual([{ keys: [], turn: 'idle' }, { keys: [], turn: 'running' }, { keys: [], turn: 'running' }])
+    // Unloaded: no timer runs, so no call goes.
+    m.unload()
+    await m.tick(); await m.settle()
+    expect(m.taken.length).toBe(7)
     const never = await loadModule()
     never.failTaken(1000)
     await never.sessionStart()
-    for (let i = 0; i < 130; i++) { await never.tick(); await never.settle() }
+    for (let i = 0; i < 130; i++) { await never.tick(SIGN_OF_LIFE_EVERY_MS); await never.settle() }
     expect(never.taken.length).toBe(121)
-    expect(never.liveTimers()).toBe(0)
+    expect(never.liveTimers(SIGN_OF_LIFE_EVERY_MS)).toBe(0)
+    // With no call ever succeeding, as for a server that connects late, the
+    // minute call still goes.
+    await never.tick(PRESENCE_EVERY_MS); await never.settle()
+    expect(never.taken.length).toBe(122)
+    expect(never.liveTimers(PRESENCE_EVERY_MS)).toBe(1)
 
     const t = await loadModule()
     await t.turnStart({ turnId: 'a', agentId: 'sub' })

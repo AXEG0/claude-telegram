@@ -15,8 +15,10 @@
 // its key, or for 24 hours, Telegram's keeping time, at most KEEP_CAP of them.
 // Each reported tag closes the oldest kept event with its key, and the record
 // gets a taken line for each update id that event covers. Two rules send an
-// event again, each at most once per event and server process, and both stay
-// off until the module's first call of arrivals_taken reaches this server:
+// event again, each at most once per event and server process, and both act
+// only while the module is present: its last call of arrivals_taken reached
+// this server under ABSENT_MS ago, the module calling once a minute for as
+// long as Claude Code keeps it loaded:
 //
 // - In order. Claude Code processes the events queued into a session in
 //   order, so when the session reports an event at position p, every kept
@@ -24,8 +26,9 @@
 //   goes again at once, in position order. A call's keys are all marked first.
 // - Idle. An event not reported after IDLE_MS in which the module's own word
 //   said no main-session turn ran, counted from the latest of its hand-on,
-//   this server's first call from the module and the module's last turn end,
-//   goes again: an idle session takes a queued event at once.
+//   this server's first call from the module, or its first after an absence,
+//   and the module's last turn end, goes again: an idle session takes a
+//   queued event at once.
 //
 // A copy goes the way its event first went: an event this server handed, as
 // the same notification; an earlier server's event the record still shows
@@ -37,9 +40,15 @@
 //
 // Without the module's word, nothing is ever sent again and no done line
 // carries a key: until the first sign of life the server keeps only what it
-// handed in its first ANNOUNCE_MS, unless the record holds a taken line under
-// 24 hours old. While no key has been reported to this server, the idle rule
-// stops once IDLE_MS pass after a copy with still no report, until one comes.
+// handed in its first ANNOUNCE_MS. A done line carries its key while the
+// module is present and has reported a key to this server. When the module's
+// presence lapses, as when Claude Code unloads it mid-session, the server
+// logs it, lets go of the events it handed itself, keeps nothing new and
+// writes no key until a call comes, so nothing from the gap goes again when
+// the module returns; an earlier server's events stay kept, since the record
+// holds them anyway. While no key has been reported to this server, the idle
+// rule stops once IDLE_MS pass after a copy with still no report, until one
+// comes.
 //
 // The server reads the idle rule, the guard and what leaves at the moment the
 // next of them falls due, on one timer armed for that moment after each
@@ -52,6 +61,9 @@ import { describeKey, keyId, keyOf, type Key } from './tags.ts'
 export const TAKEN_TOOL = 'arrivals_taken'
 export const IDLE_MS = 30_000
 export const ANNOUNCE_MS = 2 * 60_000
+// How long after its last call the module reads as gone: three of its
+// minute calls, so one late call never reads as absence.
+export const ABSENT_MS = 3 * 60_000
 export const KEEP_CAP = 1000
 export const KEEP_MS = 24 * 60 * 60 * 1000
 // How many newer events sent_again names before "and N more".
@@ -127,9 +139,12 @@ export function createTaken(opts: {
   const kept = new Map<number, Kept>()
   let serials = 0
   let positions = 0
-  // The module's word: its first call, its turn state and when it last went
-  // from running to idle.
+  // The module's word: its first call, or its first after an absence, its
+  // last call, whether its absence has been read, its turn state and when it
+  // last went from running to idle.
   let firstCall: number | undefined
+  let lastCall = 0
+  let absent = false
   let turn: Turn = 'idle'
   let idleSince = 0
   // Whether a key has been reported to this server, and the guard's state.
@@ -141,9 +156,6 @@ export function createTaken(opts: {
   // The update ids of earlier servers' events whose copy is on its way
   // through a handler.
   const copying = new Set<number>()
-  // Whether either file of the record held a taken line under 24 hours old
-  // at start, which shows the module reports on this installation.
-  let recentTaken = false
 
   function keep(k: Omit<Kept, 'serial'>): Kept {
     const ev: Kept = { ...k, serial: ++serials }
@@ -157,9 +169,22 @@ export function createTaken(opts: {
   }
 
   const alive = () => firstCall !== undefined
-  // Keys go on done lines once the module's reports are shown to work.
-  const writesKey = () => reportedHere || recentTaken
+  // The module is present while its last call is under ABSENT_MS old.
+  const present = () => alive() && !absent && now() - lastCall < ABSENT_MS
+  // Keys go on done lines while the module is present and its reports are
+  // shown to work to this server.
+  const writesKey = () => present() && reportedHere
   const own = (ev: Kept) => ev.item !== undefined
+
+  // The module's absence, read once at the moment its presence lapses: this
+  // server's own kept events go, so its return sends none of them again.
+  function readAbsence(t: number): void {
+    if (!alive() || absent || t - lastCall < ABSENT_MS) return
+    absent = true
+    let n = 0
+    for (const ev of [...kept.values()]) if (own(ev)) { kept.delete(ev.serial); n++ }
+    opts.log(`the hooks module is absent: no call for ${Math.round(ABSENT_MS / 60_000)} min; let go ${n} kept ${n === 1 ? 'event' : 'events'} this server handed`)
+  }
 
   function markFor(ev: Kept): string | undefined {
     const inChat = reported.get(ev.chat) ?? []
@@ -191,13 +216,15 @@ export function createTaken(opts: {
 
   // The moment the next read falls due, or none: an event's 24 hours, the
   // announcement window's end for this server's own events while the module
-  // is silent, and, while the module says the session is idle, the guard's
-  // 30 s and each event's idle deadline. Each is one tick() settles.
+  // is silent, and, while the module is present, the moment its presence
+  // lapses and, while it says the session is idle, the guard's 30 s and each
+  // event's idle deadline. Each is one tick() settles.
   function due(): number | undefined {
     let at = Infinity
     for (const ev of kept.values()) at = Math.min(at, ev.sent + KEEP_MS)
-    if (!alive() && !recentTaken && [...kept.values()].some(own)) at = Math.min(at, startedAt + ANNOUNCE_MS)
-    if (alive() && turn === 'idle') {
+    if (!alive() && [...kept.values()].some(own)) at = Math.min(at, startedAt + ANNOUNCE_MS)
+    if (present()) at = Math.min(at, lastCall + ABSENT_MS)
+    if (present() && turn === 'idle') {
       if (!reportedHere && guardSince !== undefined && !guardStopped) at = Math.min(at, guardSince + IDLE_MS)
       if (!guardStopped) for (const ev of kept.values()) if (!ev.sentAgain) at = Math.min(at, Math.max(ev.handed, firstCall!, idleSince) + IDLE_MS)
     }
@@ -219,8 +246,9 @@ export function createTaken(opts: {
   function tick(): void {
     const t = now()
     for (const ev of [...kept.values()]) if (t - ev.sent >= KEEP_MS) kept.delete(ev.serial)
-    if (!alive() && !recentTaken && t - startedAt >= ANNOUNCE_MS) for (const ev of [...kept.values()]) if (own(ev)) kept.delete(ev.serial)
-    if (alive() && turn === 'idle') {
+    if (!alive() && t - startedAt >= ANNOUNCE_MS) for (const ev of [...kept.values()]) if (own(ev)) kept.delete(ev.serial)
+    readAbsence(t)
+    if (present() && turn === 'idle') {
       if (!reportedHere && guardSince !== undefined && !guardStopped && t - guardSince >= IDLE_MS) {
         guardStopped = true
         opts.log(`the idle rule stops: no event was reported taken since the start, ${Math.round(IDLE_MS / 1000)} s after a copy`)
@@ -246,12 +274,10 @@ export function createTaken(opts: {
 
   return {
     // The record as the polling server read it at start, before the replay
-    // hands anything in: whether either file holds a taken line under 24
-    // hours old, and an earlier server's awaiting events, each kept at a
+    // hands anything in: an earlier server's awaiting events, each kept at a
     // position before every one of this server's own, in the record's order,
     // and not sent at start.
-    load(record: AwaitingEvent[], recent: boolean): void {
-      recentTaken = recent
+    load(record: AwaitingEvent[]): void {
       let n = 0
       for (const a of record) {
         const key = keyFromArray(a.key)
@@ -289,6 +315,7 @@ export function createTaken(opts: {
       const key = keyOf(item.meta)
       if (!key) return none
       const t = now()
+      readAbsence(t)
       if (plan.kind === 'same') {
         const ev = kept.get(plan.serial)
         return ev && writesKey() ? () => keyArray(ev.key) : none
@@ -310,9 +337,9 @@ export function createTaken(opts: {
         arm()
         return () => keyArray(key)
       }
-      // This server's own, kept while the module has shown a sign of life,
-      // in the announcement window, or where the record shows it reports.
-      if (!(alive() || recentTaken || t - startedAt < ANNOUNCE_MS)) return none
+      // This server's own, kept in the announcement window before the
+      // module's first call, and after it while the module is present.
+      if (!(present() || (!alive() && t - startedAt < ANNOUNCE_MS))) return none
       const ts = Date.parse(key.ts)
       keep({
         id: keyId(key), key, chat: key.chat_id, updateIds: (item.done ?? []).map(s => s.update_id),
@@ -326,10 +353,18 @@ export function createTaken(opts: {
     // how many reported tags closed an event.
     call(keys: Key[], state: Turn): number {
       const t = now()
+      readAbsence(t)
       if (firstCall === undefined) {
         firstCall = t
         opts.log(`the hooks module's first sign of life: ${keys.length} ${keys.length === 1 ? 'key' : 'keys'} reported, turn ${state}`)
+      } else if (absent) {
+        // Back after an absence: its return counts as its first call for the
+        // idle rule, so no time of the gap counts.
+        absent = false
+        firstCall = t
+        opts.log(`the hooks module is back: ${keys.length} ${keys.length === 1 ? 'key' : 'keys'} reported, turn ${state}`)
       }
+      lastCall = t
       if (turn === 'running' && state === 'idle') idleSince = t
       turn = state
       let n = 0

@@ -368,10 +368,8 @@ export function createArrivals(file: string, opts: {
     // else is read from those lines for it.
     //
     // Beside them, the events an earlier server handed that await the
-    // session's word, from the file alone, where compaction keeps them, and
-    // whether either file holds a taken line under 24 hours old, which shows
-    // the hooks module reports on this installation.
-    open(): { replay: ReplayEntry[]; skip: Set<number>; inbound: Set<string>; awaiting: AwaitingEvent[]; recentTaken: boolean } {
+    // session's word, from the file alone, where compaction keeps them.
+    open(): { replay: ReplayEntry[]; skip: Set<number>; inbound: Set<string>; awaiting: AwaitingEvent[] } {
       let lines: Line[] = []
       try {
         const text = io.read(file)
@@ -401,8 +399,7 @@ export function createArrivals(file: string, opts: {
         if (m && typeof m === 'object' && typeof m.message_id === 'number' && m.chat && typeof m.chat === 'object' && m.chat.id != null) inbound.add(`${String(m.chat.id)}:${m.message_id}`)
       }
       const awaiting = awaitingOf(lines, t)
-      const recentTaken = [...older, ...lines].some(l => l.line === 'taken' && typeof l.rec.at === 'number' && t - l.rec.at < KEPT_MS)
-      return { replay, skip, inbound, awaiting, recentTaken }
+      return { replay, skip, inbound, awaiting }
     },
 
     // The events awaiting the session as the live file holds them now, read

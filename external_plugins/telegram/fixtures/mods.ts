@@ -127,9 +127,12 @@ export async function loadModule(opts: { also?: (on: (event: string, ...rest: an
     append(e: AppendEvent) {
       return fire('session.append', { uuid: 'u', ...e })
     },
-    // One tick of every live timer.
-    async tick() { for (const t of timers.filter(t => t.live)) await t.fn() },
-    liveTimers: () => timers.filter(t => t.live).length,
+    // One tick of every live timer, or of those set with one period.
+    async tick(ms?: number) { for (const t of timers.filter(t => t.live && (ms === undefined || t.ms === ms))) await t.fn() },
+    liveTimers: (ms?: number) => timers.filter(t => t.live && (ms === undefined || t.ms === ms)).length,
+    // Claude Code unloads the module: its environment's dispose cancels each
+    // timer it set.
+    unload() { for (const t of timers) t.live = false },
     // Lets every queued call and submit settle.
     async settle() { for (let i = 0; i < 20; i++) await Promise.resolve(); await Bun.sleep(1) },
   }

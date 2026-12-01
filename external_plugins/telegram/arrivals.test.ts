@@ -473,7 +473,7 @@ const keyedDone = (id: number, key = K(id), rest: object = {}) => ({ ...doneRec(
 const takenRec = (id: number, key = K(id)) => ({ line: 'taken', update_id: id, at: T, key })
 
 describe('what the session kept', () => {
-  test('17. a taken line parses, finishes its entry and opens none; open() keeps an entry whose done line carries key with no taken line under 24 hours, and not one taken, one without key, one 24 hours old or one closed not delivered; it says whether either file holds a recent taken line; the replay set is unchanged; an entry with a later keyless done line after its taken line awaits nothing, and one whose keyed done line a later not delivered one follows still awaits', () => {
+  test('17. a taken line parses, finishes its entry and opens none; open() keeps an entry whose done line carries key with no taken line under 24 hours, and not one taken, one without key, one 24 hours old or one closed not delivered; it reads no flag for a recent taken line; the replay set is unchanged; an entry with a later keyless done line after its taken line awaits nothing, and one whose keyed done line a later not delivered one follows still awaits', () => {
     const path = file()
     build(path, [
       startRec(1), keyedDone(1),
@@ -490,14 +490,11 @@ describe('what the session kept', () => {
     const opened = rec.open()
     expect(opened.awaiting.map(a => a.lines.map(l => l.update_id))).toEqual([[1], [9]])
     expect(opened.awaiting[0]).toMatchObject({ key: K(1), lines: [{ update_id: 1, message_id: '1', start: { update_id: 1 } }] })
-    expect(opened.recentTaken).toBe(true)
+    expect(Object.keys(opened).sort()).toEqual(['awaiting', 'inbound', 'replay', 'skip'])
     expect(opened.replay.map(e => e.update_id)).toEqual([6])
     expect(rec.awaiting()).toEqual(opened.awaiting)
     const parsed = parseArrivals(readFileSync(path, 'utf8'), 'arrivals.jsonl', () => {})
     expect(parsed.filter(l => l.line === 'taken').length).toBe(3)
-    const quiet = file()
-    build(quiet, [startRec(1), keyedDone(1), { ...takenRec(1), at: T - KEPT_MS }])
-    expect(createArrivals(quiet, { now: () => T, log: () => {} }).open().recentTaken).toBe(false)
   })
 
   test('17. the lines of one key form one event when all but one name another message, as a burst\'s do, and stay an event each when each names the key\'s own, as two edits within a second do', () => {
