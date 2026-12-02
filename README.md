@@ -20,19 +20,6 @@ AXEG0's fork of Anthropic's official Telegram channel plugin. Your bot forwards
 messages into the Claude Code session, and Claude replies, reacts and edits
 through it.
 
-**Next to the official plugin:**
-
-| | [Official plugin](https://github.com/anthropics/claude-plugins-official/tree/main/external_plugins/telegram) | This plugin |
-| --- | --- | --- |
-| ⌨️ **Typing** | Once, for up to 5 seconds, when a message arrives | Stays on for the whole turn |
-| 🎙️ **Voice notes** | Reach Claude as a file to download | Reach Claude as text, transcribed by OpenAI with your key |
-| ↩️ **Replies** | Claude doesn't see the message you replied to | Claude sees the message you replied to and the part you quoted |
-| ✏️ **Edits and reactions** | Not passed on | Reach Claude as an edit of that message, or as your reaction to it |
-| 🔘 **Buttons** | Only on permission prompts | Claude puts answer buttons under its questions, and your tap reaches it |
-| 📝 **Formatting** | Plain text, or MarkdownV2 that Claude has to escape | With rich messages on, headings, tables, task lists and collapsible sections |
-| 🤖 **Subagents and shells** | Not shown | One live message in your chat lists them while they run |
-| 🚨 **A stuck turn** | No notice | The bot tells you after 10 minutes with no activity, and again when Claude is back |
-
 ## 🚀 Quick start
 
 ```sh
@@ -64,24 +51,22 @@ TELEGRAM_STT_OPENAI_KEY=sk-...
 
 ## ✨ Features
 
-Beyond the table above:
-
-| Feature | What you get |
-| --- | --- |
-| 📡 **Telegram outages** | The chat is back within about a minute of Telegram recovering, and Claude learns which of its messages may not have arrived and sends again what still matters. |
-| 🚦 **Rate limits** | When Telegram asks the bot to slow down, the log names the call and the wait, and typing and the live message pause for that chat. |
-| ⚠️ **Failed turns** | When a turn ends on an error, the bot tells you once, and again when turns work again. |
-| 🗒️ **Logs and call record** | The plugin's output and every call to Telegram go to files of their own, never with the bot token or keys; one command prints what happened in a time window, in order. |
-| 📄 **Messages from files** | Claude sends a Markdown file it already wrote as a message, without typing it again, and each message it gets is saved as a file too. |
-| ✂️ **Long replies** | A long reply goes as several messages, and an emoji or a flag stays whole. |
-| 🖼️ **Pictures** | Pictures go as photos and GIFs play as animations; a picture Telegram won't take as a photo goes as a file. |
-| 📦 **Bursts as one message** | Quick texts, a split long paste, and photos with their text arrive together, so Claude answers once. |
-| 🗣️ **Your word stays yours** | A message you send while Claude works reaches it at once, and comes back marked as yours when the turn ends. |
-| 🤝 **Other bots** | Claude talks to another bot that has bot-to-bot communication on; only you add one, in the terminal. |
-| 🔐 **Permissions for you alone** | Permission prompts go only to you, and only your tap or `yes <code>` reply answers them. |
+| | [Official plugin](https://github.com/anthropics/claude-plugins-official/tree/main/external_plugins/telegram) | This plugin |
+| --- | --- | --- |
+| ⌨️ **Typing** | Once, for up to 5 seconds, when a message arrives | Stays on for the whole turn |
+| 🎙️ **Voice notes** | Reach Claude as a file to download | Reach Claude as text, transcribed by OpenAI with your key |
+| ↩️ **Replies** | Claude doesn't see the message you replied to | Claude sees the message you replied to and the part you quoted |
+| ✏️ **Edits and reactions** | Not passed on | Reach Claude as an edit of that message, or as your reaction to it |
+| 🔘 **Buttons** | Only on permission prompts | Claude puts answer buttons under its questions, and your tap reaches it |
+| 📝 **Formatting** | Plain text, or MarkdownV2 that Claude has to escape | With rich messages on, headings, tables, task lists and collapsible sections |
+| 🤖 **Subagents and shells** | Not shown | One live message in your chat lists them while they run |
+| 🚨 **A stuck turn** | No notice | The bot tells you after 10 minutes with no activity, and again when Claude is back |
+| 🤝 **Other bots** | No `bot` command in its access skill | Add a bot with `/telegram:access bot <id> @username`; Claude writes to it first and gets its replies |
+| 📡 **Telegram outages** | Polling retries with backoff; nothing tracks a send Telegram never answered | Back within about a minute; Claude learns which of its messages may not have arrived and sends again what matters |
+| ⚠️ **Failed turns** | No hooks, no notice | The bot tells you once when a turn ends on an error, and again when turns work again |
 
 Plus everything from the official plugin: pairing and allowlists, photos and
-files, and reactions. Each feature in full: the [plugin README](external_plugins/telegram/README.md).
+files, and Claude's own reactions. Each feature in full: the [plugin README](external_plugins/telegram/README.md).
 
 ## 👀 In the chat
 
