@@ -64,6 +64,11 @@ TELEGRAM_STT_OPENAI_KEY=sk-...
 | 🤝 **Other bots** | No `bot` command in its access skill | Add a bot with `/telegram:access bot <id> @username`; Claude writes to it first and gets its replies |
 | 📡 **Telegram outages** | Polling retries with backoff; nothing tracks a send Telegram never answered | Back within about a minute; Claude learns which of its messages may not have arrived and sends again what matters |
 | ⚠️ **Failed turns** | No hooks, no notice | The bot tells you once when a turn ends on an error, and again when turns work again |
+| 📄 **Messages from files** | Claude types every message out | Claude sends a Markdown file it already wrote as the message, and each message it gets is saved as a file too |
+| 📦 **Bursts** | Each message reaches Claude on its own | Quick texts, a split long paste, and photos with their text arrive as one message, so Claude answers once |
+| 🗣️ **Your word while Claude works** | Claude Code marks it as not from you, and it stays that way | It comes back marked as yours when the turn ends |
+| 🔐 **Permission prompts** | Sent to everyone on the allowlist | Sent to you alone, and only your tap or `yes <code>` answers |
+| 🗒️ **Logs and diagnostics** | Only stderr, which Claude Code keeps until the plugin has started | A log file, a record of every call to Telegram and rate limit, and one command that prints what happened in a time window |
 
 Plus everything from the official plugin: pairing and allowlists, photos and
 files, and Claude's own reactions. Each feature in full: the [plugin README](external_plugins/telegram/README.md).
