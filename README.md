@@ -90,5 +90,5 @@ TELEGRAM_STT_OPENAI_KEY=sk-...
 ## About
 
 Forked from [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official).
-This marketplace publishes the Telegram plugin; the other directories come from
-the upstream repository. Licensed under [Apache 2.0](LICENSE).
+This marketplace publishes the Telegram plugin alone. Licensed under
+[Apache 2.0](LICENSE).
