@@ -10,17 +10,63 @@ Sister plugin for Codex: [Telegram for Codex](https://github.com/AXEG0/codex-tel
 [![Telegram Bot API](https://img.shields.io/badge/Telegram_Bot_API-10.3-26A5E4?logo=telegram&logoColor=white)](https://core.telegram.org/bots/api)
 [![License](https://img.shields.io/badge/license-Apache_2.0-blue)](LICENSE)
 
-<img src="docs/claude-telegram-demo.gif" width="320" alt="Claude writes first in a Telegram chat: it offers to review two pull requests, its live subagents message updates in place while the reviews and a test shell run, then it sums up with buttons">
-
-<sub>Illustration: the task and the messages are made up.</sub>
+<!-- Demo placeholder: a screen recording of a real session replaces the line below. -->
+<sub>🎬 Demo recording coming soon.</sub>
 
 </div>
 
-AXEG0's fork of Anthropic's official Telegram channel plugin. Your bot forwards
-messages into the Claude Code session, and Claude replies, reacts and edits
+A fork of Anthropic's official Telegram channel plugin: your bot forwards your
+messages into a Claude Code session, and Claude replies, reacts and edits
 through it.
 
+## 🆚 Official plugin vs this one
+
+| | [Official plugin](https://github.com/anthropics/claude-plugins-official/tree/main/external_plugins/telegram) | This plugin |
+| --- | --- | --- |
+| ⌨️ **Typing** | Once, for up to 5 seconds, when a message arrives | Stays on for the whole turn |
+| 🎙️ **Voice notes** | Reach Claude as a file to download | Reach Claude as text, transcribed by OpenAI with your key |
+| ↩️ **Replies** | Claude doesn't see the message you replied to | Claude sees the message you replied to and the part you quoted |
+| ✏️ **Edits and reactions** | Not passed on | Reach Claude as an edit of that message, or as your reaction to it |
+| 🔘 **Buttons** | Only on permission prompts | Claude puts answer buttons under its questions, and your tap reaches it |
+| 📝 **Formatting** | Plain text, or MarkdownV2 that Claude has to escape | With rich messages on, headings, tables, task lists and collapsible sections |
+| 🤖 **Subagents and shells** | Not shown | One live message in your chat lists them while they run |
+| 🚨 **A stuck turn** | No notice | The bot tells you after 10 minutes with no activity, and again when Claude is back |
+
+Both have pairing, allowlists, photos and files.
+
+## 🚀 Quick start
+
+```sh
+claude plugin marketplace add AXEG0/claude-telegram
+claude plugin install telegram@claude-telegram
+claude --dangerously-load-development-channels plugin:telegram@claude-telegram
+```
+
+Claude Code shows a development-channels warning at start because, while
+channels are in research preview, only the channel plugins in Anthropic's
+official marketplace are on its default allowlist
+([channels](https://code.claude.com/docs/en/channels#research-preview),
+[channels reference](https://code.claude.com/docs/en/channels-reference#test-during-the-research-preview)).
+
+Then give the bot its token with `/telegram:configure` and pair your account.
+The [setup guide](external_plugins/telegram/README.md#quick-setup) walks
+through BotFather, the token and pairing. With the official plugin installed,
+disable it first (`claude plugin disable telegram@claude-plugins-official`):
+both share the same token and pairing.
+
+Turn on the optional features in `~/.claude/channels/telegram/.env`:
+
+```sh
+# Rich messages
+TELEGRAM_RICH_MESSAGES=true
+# Voice messages as text
+TELEGRAM_STT_OPENAI_KEY=sk-...
+```
+
 ## ✨ Features
+
+<details>
+<summary>Everything it does, in detail</summary>
 
 | Feature | What you get |
 | --- | --- |
@@ -50,6 +96,8 @@ through it.
 Plus everything from the official plugin: pairing and allowlists, photos and
 files, and reactions.
 
+</details>
+
 ## 👀 In the chat
 
 ```
@@ -59,28 +107,13 @@ files, and reactions.
 3. ⏳ shell · Wait for CI · 2m 5s
 ```
 
-## 🚀 Quick start
+<div align="center">
 
-```sh
-claude plugin marketplace add AXEG0/claude-telegram
-claude plugin install telegram@claude-telegram
-claude --dangerously-load-development-channels plugin:telegram@claude-telegram
-```
+<img src="docs/claude-telegram-demo.gif" width="320" alt="Claude writes first in a Telegram chat: it offers to review two pull requests, its live subagents message updates in place while the reviews and a test shell run, then it sums up with buttons">
 
-Then give the bot its token with `/telegram:configure` and pair your account.
-The [setup guide](external_plugins/telegram/README.md#quick-setup) walks
-through BotFather, the token and pairing. With the official plugin installed,
-disable it first (`claude plugin disable telegram@claude-plugins-official`):
-both share the same token and pairing.
+<sub>Illustration: the task and the messages are made up.</sub>
 
-Turn on the optional features in `~/.claude/channels/telegram/.env`:
-
-```sh
-# Rich messages
-TELEGRAM_RICH_MESSAGES=true
-# Voice messages as text
-TELEGRAM_STT_OPENAI_KEY=sk-...
-```
+</div>
 
 ## 📖 Docs
 
