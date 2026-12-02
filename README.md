@@ -10,16 +10,17 @@ Sister plugin for Codex: [Telegram for Codex](https://github.com/AXEG0/codex-tel
 [![Telegram Bot API](https://img.shields.io/badge/Telegram_Bot_API-10.3-26A5E4?logo=telegram&logoColor=white)](https://core.telegram.org/bots/api)
 [![License](https://img.shields.io/badge/license-Apache_2.0-blue)](LICENSE)
 
-<!-- Demo placeholder: a screen recording of a real session replaces the line below. -->
-<sub>🎬 Demo recording coming soon.</sub>
+<img src="docs/claude-telegram-demo.gif" width="320" alt="Claude writes first in a Telegram chat: it offers to review two pull requests, its live subagents message updates in place while the reviews and a test shell run, then it sums up with buttons">
+
+<sub>Illustration: the task and the messages are made up.</sub>
 
 </div>
 
-A fork of Anthropic's official Telegram channel plugin: your bot forwards your
-messages into a Claude Code session, and Claude replies, reacts and edits
+AXEG0's fork of Anthropic's official Telegram channel plugin. Your bot forwards
+messages into the Claude Code session, and Claude replies, reacts and edits
 through it.
 
-## 🆚 Official plugin vs this one
+**Next to the official plugin:**
 
 | | [Official plugin](https://github.com/anthropics/claude-plugins-official/tree/main/external_plugins/telegram) | This plugin |
 | --- | --- | --- |
@@ -31,8 +32,6 @@ through it.
 | 📝 **Formatting** | Plain text, or MarkdownV2 that Claude has to escape | With rich messages on, headings, tables, task lists and collapsible sections |
 | 🤖 **Subagents and shells** | Not shown | One live message in your chat lists them while they run |
 | 🚨 **A stuck turn** | No notice | The bot tells you after 10 minutes with no activity, and again when Claude is back |
-
-Both have pairing, allowlists, photos and files.
 
 ## 🚀 Quick start
 
@@ -65,9 +64,6 @@ TELEGRAM_STT_OPENAI_KEY=sk-...
 
 ## ✨ Features
 
-<details>
-<summary>Everything it does, in detail</summary>
-
 | Feature | What you get |
 | --- | --- |
 | ⌨️ **Typing for the whole turn** | "typing…" stays on while Claude works, whoever started the turn; a turn no message started types in the private chat that last wrote, after a restart too. Running the typing hooks by hand in the session, with nothing or junk on stdin, neither stops nor starts it. |
@@ -96,8 +92,6 @@ TELEGRAM_STT_OPENAI_KEY=sk-...
 Plus everything from the official plugin: pairing and allowlists, photos and
 files, and reactions.
 
-</details>
-
 ## 👀 In the chat
 
 ```
@@ -106,14 +100,6 @@ files, and reactions.
 2. ✅ Done in 1m 12s · Explore · Find the retry logic · 41.3k tokens
 3. ⏳ shell · Wait for CI · 2m 5s
 ```
-
-<div align="center">
-
-<img src="docs/claude-telegram-demo.gif" width="320" alt="Claude writes first in a Telegram chat: it offers to review two pull requests, its live subagents message updates in place while the reviews and a test shell run, then it sums up with buttons">
-
-<sub>Illustration: the task and the messages are made up.</sub>
-
-</div>
 
 ## 📖 Docs
 
