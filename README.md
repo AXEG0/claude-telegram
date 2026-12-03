@@ -9,6 +9,7 @@ Sister plugin for Codex: [Telegram for Codex](https://github.com/AXEG0/codex-tel
 [![Claude Code](https://img.shields.io/badge/Claude_Code-channel_plugin-D97757)](external_plugins/telegram/README.md)
 [![Telegram Bot API](https://img.shields.io/badge/Telegram_Bot_API-10.3-26A5E4?logo=telegram&logoColor=white)](https://core.telegram.org/bots/api)
 [![License](https://img.shields.io/badge/license-Apache_2.0-blue)](LICENSE)
+[![Telegram for Claude Code MCP server](https://glama.ai/mcp/servers/AXEG0/claude-telegram/badges/score.svg)](https://glama.ai/mcp/servers/AXEG0/claude-telegram)
 
 <img src="docs/claude-telegram-demo.gif" width="320" alt="Claude writes first in a Telegram chat: it offers to review two pull requests, its live subagents message updates in place while the reviews and a test shell run, then it sums up with buttons">
 
