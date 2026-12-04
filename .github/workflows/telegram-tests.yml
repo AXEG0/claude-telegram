@@ -1,7 +1,7 @@
 name: Telegram plugin tests
 
-# Runs the Telegram plugin's own suite on every pull request and on main, so a
-# merge into main rests on it. Required on main by the branch ruleset, so it
+# Runs the dependency rules and the Telegram plugin's own suite on every pull
+# request and on main, so a merge into main rests on them. Required on main by the branch ruleset, so it
 # runs without a path filter: a required check that never reports would block
 # every pull request outside the plugin.
 
@@ -29,12 +29,40 @@ jobs:
         with:
           persist-credentials: false
           # HEAD^1 is the base: main's tip for a pull request's merge commit,
-          # the previous main for a push. The age rule reads its bun.lock.
+          # the previous main for a push. Both rules read it.
           fetch-depth: 2
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0 (sha-pinned)
         with:
           bun-version: 1.4.4
-      - run: bun install --frozen-lockfile
+      # The rules run first, on the fresh checkout, before `bun install` and the
+      # suite, so none of the pull request's other code runs before them. Each
+      # step reports even when one before it fails.
+      # The tests of the age and audit rules below, one per outcome, against a
+      # stand-in registry on 127.0.0.1 (.github/scripts/*.test.ts).
+      - name: age and audit rule tests
+        if: ${{ !cancelled() }}
+        run: bun test --timeout 60000 ../../.github/scripts/
+      # Fails on a bun.lock entry the change adds or changes against its base
+      # (HEAD^1), compared whole, whose tarball comes from another source than
+      # the registry or is not the registry's for its name and version, or
+      # whose release is younger than bunfig.toml's minimumReleaseAge (7 days),
+      # naming its publish time on the registry.
+      - name: lock releases at least 7 days old
+        if: ${{ !cancelled() }}
+        run: bun ../../.github/scripts/age.ts 'HEAD^1'
+      # Fails on a known advisory once a lock move within package.json's ranges
+      # can take its fix under minimumReleaseAge, as Bun's fix plan (bun audit
+      # fix --dry-run, on this lock) and Bun's resolver (bun update
+      # --lockfile-only, on a scratch copy in RUNNER_TEMP) find it, naming the
+      # command that takes it. One neither can take is a warning that says why,
+      # and passes only when the base (HEAD^1) carries the same warning. Fails
+      # too when the registry or a package cannot be read.
+      - name: bun audit, failing once an advisory's fix can be taken
+        if: ${{ !cancelled() }}
+        run: bun ../../.github/scripts/audit.ts 'HEAD^1'
+      - name: bun install --frozen-lockfile
+        if: ${{ !cancelled() }}
+        run: bun install --frozen-lockfile
       # The running-server tests drive their servers' clock (fixtures/clock.ts)
       # instead of waiting out real timers. The suite's bound is 3 minutes: a
       # run that reaches it fails this step. Every run prints its time and the
@@ -43,6 +71,7 @@ jobs:
       # leaves there, on a passing run or a failing one, is named and fails the
       # step: a test removes every folder it makes when it ends.
       - name: bun run test, within 3 minutes, leaving its temp folder empty
+        if: ${{ !cancelled() }}
         run: |
           lscpu
           bound_ms=180000
@@ -68,24 +97,3 @@ jobs:
           fi
           echo "The suite took ${took} s on $(nproc) cores, within its $((bound_ms / 1000)) s bound."
           exit "$status"
-      # The tests of the age and audit rules below, one per outcome, against a
-      # stand-in registry on 127.0.0.1 (.github/scripts/*.test.ts).
-      - name: age and audit rule tests
-        if: ${{ !cancelled() }}
-        run: bun test --timeout 60000 ../../.github/scripts/
-      # Fails on a bun.lock entry the change adds or changes against its base
-      # (HEAD^1), compared whole, whose tarball comes from another source than
-      # the registry, or whose release is younger than bunfig.toml's
-      # minimumReleaseAge (7 days), naming its publish time on the registry.
-      - name: lock releases at least 7 days old
-        if: ${{ !cancelled() }}
-        run: bun ../../.github/scripts/age.ts 'HEAD^1'
-      # Fails on a known advisory once a lock move within package.json's ranges
-      # can take its fix under minimumReleaseAge, as Bun's fix plan (bun audit
-      # fix --dry-run, on this lock) and Bun's resolver (bun update
-      # --lockfile-only, on a scratch copy in RUNNER_TEMP) find it, naming the
-      # command that takes it. One neither can take is a warning that says why.
-      # Fails too when the registry cannot be read.
-      - name: bun audit, failing once an advisory's fix can be taken
-        if: ${{ !cancelled() }}
-        run: bun ../../.github/scripts/audit.ts

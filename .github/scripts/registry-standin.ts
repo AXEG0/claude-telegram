@@ -18,6 +18,7 @@ export function startRegistry(pkgs: Pkgs, advisories: Record<string, Adv[]>, mod
   const now = Date.now();
   const tgz = new Map<string, Uint8Array>();
   const integrity = new Map<string, string>();
+  let bulkRequests = 0;
   for (const [name, rels] of Object.entries(pkgs)) {
     for (const [ver, r] of Object.entries(rels)) {
       const pd = join(dir, `${name}-${ver}`, "package");
@@ -39,6 +40,7 @@ export function startRegistry(pkgs: Pkgs, advisories: Record<string, Adv[]>, mod
       const u = new URL(req.url);
       const base = `http://127.0.0.1:${server.port}`;
       if (req.method === "POST" && u.pathname.endsWith("/-/npm/v1/security/advisories/bulk")) {
+        bulkRequests++;
         let buf = new Uint8Array(await req.arrayBuffer());
         if ((req.headers.get("content-encoding") ?? "").includes("gzip")) buf = Bun.gunzipSync(buf);
         const asked: Record<string, string[]> = JSON.parse(new TextDecoder().decode(buf));
@@ -73,6 +75,8 @@ export function startRegistry(pkgs: Pkgs, advisories: Record<string, Adv[]>, mod
   return {
     url: `http://127.0.0.1:${server.port}/`,
     integrity: (id: string) => integrity.get(id)!,
+    // How many advisory requests it has answered.
+    bulkRequests: () => bulkRequests,
     stop() {
       server.stop(true);
       rmSync(dir, { recursive: true, force: true });

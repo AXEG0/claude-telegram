@@ -1,42 +1,52 @@
 // The audit rule of the "Telegram plugin tests" job. Run from
-// external_plugins/telegram: bun ../../.github/scripts/audit.ts
+// external_plugins/telegram, before `bun install`:
+//   bun ../../.github/scripts/audit.ts <base revision>
 //
-// package.json, bun.lock and bunfig.toml must be there. `bun audit --json` on
-// the lock, and Bun's fix plan, `bun audit fix --dry-run --json` on this lock,
-// which writes nothing; it covers a fix by a lower release (a backport). When
-// the audit reports advisories, Bun is also asked the other way whether a lock
-// move within package.json's ranges can take a fix under bunfig.toml's
+// package.json, bun.lock and bunfig.toml must be there, and no folder above
+// the plugin's, up to the checkout's root, may hold a package.json or a Bun
+// lockfile. `bun audit --json` on the lock, and Bun's fix plan, `bun audit fix
+// --dry-run --json` on this lock, on every run; the plan writes nothing and
+// covers a fix by a lower release (a backport). When the audit reports
+// advisories, Bun is also asked the other way whether a lock move within
+// package.json's ranges can take a fix under bunfig.toml's
 // install.minimumReleaseAge:
 //   - Bun's resolver: `bun update --lockfile-only --ignore-scripts` on a copy
 //     of package.json, bun.lock and bunfig.toml in a scratch folder under
 //     RUNNER_TEMP, removed afterwards, then `bun audit --json` there; it covers
 //     a higher fix the plan passes over, since the plan picks the lowest safe
 //     release.
-// Per advisory and per installed copy it matches (the plan's entries name the
-// copy they move, as `from`):
-//   - the plan has a fix for the copy at least that old, or the update clears
-//     the advisory: fail, naming the advisory, the release to take and the
-//     command that takes it with nothing younger: `bun audit fix --ignore <id>
-//     ...` (every advisory with a copy whose planned fix is younger) for the
-//     plan's fix, or
+// Per advisory record and per installed copy it matches (the plan's entries
+// name the copy they move, as `from`):
+//   - the plan has a fix for the copy at least that old, or the update moves
+//     what the copy's dependents resolve to out of the record's range: fail,
+//     naming the advisory, the release to take and the command that takes it
+//     with nothing younger: `bun audit fix --ignore <record> ...` (every record
+//     whose own copy's planned fix is younger) for the plan's fix, or
 //     `bun update <package> [<dependency>]` for the update's fix (the
 //     vulnerable package and any direct dependency the update moved that
 //     holds it);
-//   - neither: pass with a warning that gives the cause from the plan: a fix
-//     younger than that (naming the release and when it can be taken), a
-//     dependent whose range holds the vulnerable release, a fix only past our
-//     own range (`bun update <dependency> --latest`), or no fixed release;
+//   - neither: a warning that gives the cause from the plan: a fix younger
+//     than that (naming the release and when it can be taken), a dependent
+//     whose range holds the vulnerable release, a fix only past our own range
+//     (`bun update <dependency> --latest`), or no fixed release. It passes only
+//     when the base revision's files, run the same way in a scratch folder
+//     (with the head's bunfig.toml where the base has none), warn on the same
+//     record, package, version and cause; otherwise it fails, naming why;
 //   - the plan gives no cause for the copy: fail.
 // A manifest the plan could not read, a registry the plan's audit could not
 // read (`unaudited`), an advisory the plan matched to no installed version
 // (`unmatched`), or `bun audit`, the plan or the update failing: fail.
-import { mkdtempSync, copyFileSync, existsSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, copyFileSync, existsSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { aboveFailures, baseFile } from "./checkout.ts";
 
 export type Advisory = { id: number; url: string; title: string; vulnerable_versions: string };
 export type Report = Record<string, Advisory[]>;
-export type Outcome = { kind: "fail" | "warn" | "pass"; text: string };
+// An outcome on one advisory record and one installed copy carries its key:
+// the record, the package, the copy's version and the cause the plan gives.
+export type Key = { id: number; name: string; version: string; cause: string };
+export type Outcome = { kind: "fail" | "warn" | "pass"; text: string; key?: Key };
 type Env = Record<string, string | undefined>;
 type Fix = { name: string; from: string; to: string; downgrade: boolean; newerThanMinimumReleaseAge: boolean };
 type Blocked = { name: string; from: string; to: string; latestFixes: boolean; blockers: { dependent: string; range: string }[] };
@@ -90,11 +100,6 @@ async function publishTime(name: string, ver: string, registry: string, fetcher:
   }
 }
 
-// An advisory as `bun audit --ignore` takes it: its GHSA id, else its number.
-export function advisoryId(a: Advisory): string {
-  return a.url.match(/\/(GHSA-[^/]+)$/)?.[1] ?? String(a.id);
-}
-
 const versionOf = (e: LockEntry) => e[0].slice(e[0].lastIndexOf("@") + 1);
 const nameOf = (e: LockEntry) => e[0].slice(0, e[0].lastIndexOf("@"));
 
@@ -146,6 +151,27 @@ function holds(lock: Lock, direct: string, target: string): boolean {
 }
 
 const versionsOf = (lock: Lock, name: string) => [...new Set(Object.values(lock).filter((e) => nameOf(e) === name).map(versionOf))];
+const depsOf = (e: LockEntry) => Object.keys({ ...e[2]?.dependencies, ...e[2]?.optionalDependencies, ...e[2]?.peerDependencies });
+
+// The keys of `lock` that `name` resolves to from each dependent: the root
+// when `name` is a direct dependency, else each entry that depends on it,
+// found by the dependent's name, since Bun re-hoists entries when the lock
+// moves. Each with the dependent's name ("" for the root).
+function resolutions(lock: Lock, directs: string[], name: string): Array<{ dependent: string; key: string | undefined }> {
+  const out: Array<{ dependent: string; key: string | undefined }> = [];
+  if (directs.includes(name)) out.push({ dependent: "", key: lock[name] ? name : undefined });
+  for (const [k, e] of Object.entries(lock)) if (depsOf(e).includes(name)) out.push({ dependent: nameOf(e), key: resolveKey(lock, k, name) });
+  return out;
+}
+
+// The dependents that resolve `name` to the copy `name@from` in `base`, and
+// the versions they resolve it to in `updated` (none when none of them holds
+// it any more).
+function movedTo(base: Lock, updated: Lock, directs: string[], name: string, from: string): { dependents: number; to: string[] } {
+  const dependents = new Set(resolutions(base, directs, name).filter((r) => r.key && versionOf(base[r.key]) === from).map((r) => r.dependent));
+  const to = resolutions(updated, directs, name).filter((r) => dependents.has(r.dependent) && r.key).map((r) => versionOf(updated[r.key!]));
+  return { dependents: dependents.size, to: [...new Set(to)] };
+}
 
 const FILES = ["package.json", "bun.lock", "bunfig.toml"];
 
@@ -154,7 +180,13 @@ export function missingFiles(cwd: string): Outcome[] {
   return FILES.filter((f) => !existsSync(join(cwd, f))).map((f) => ({ kind: "fail", text: `${f} is missing` }));
 }
 
-export async function judge(cwd: string, env: Env, registry: string, gateS: number, scratchRoot = tmpdir(), fetcher: typeof fetch = fetch): Promise<Outcome[]> {
+// The base revision's package.json, bun.lock and bunfig.toml (null where it
+// has none), or why they could not be read.
+export type BaseFiles = Record<string, string | null> | Error;
+
+// `base`: the base's files, against which a warning is compared; null for
+// the base's own run, which compares nothing.
+export async function judge(cwd: string, env: Env, registry: string, gateS: number, scratchRoot: string, base: BaseFiles | null): Promise<Outcome[]> {
   const missing = missingFiles(cwd);
   if (missing.length) return missing;
   const before = await runAudit(cwd, env);
@@ -184,7 +216,44 @@ export async function judge(cwd: string, env: Env, registry: string, gateS: numb
     rmSync(scratch, { recursive: true, force: true });
   }
   if (after instanceof Error) return [{ kind: "fail", text: after.message }];
-  return decide({ before, plan, after, baseLock, updatedLock, directs }, registry, gateS, fetcher);
+  const out = await decide({ before, plan, after, baseLock, updatedLock, directs }, registry, gateS);
+  if (base === null || !out.some((o) => o.kind === "warn")) return out;
+  const onBase = await baseRun(base, cwd, env, registry, gateS, scratchRoot);
+  return out.map((o) => (o.kind === "warn" ? carried(o, onBase) : o));
+}
+
+// The base's own run, in a scratch folder under `scratchRoot`, removed
+// afterwards; a base with no bunfig.toml takes the head's. A string says why
+// there is none.
+async function baseRun(base: BaseFiles, cwd: string, env: Env, registry: string, gateS: number, scratchRoot: string): Promise<Outcome[] | string> {
+  if (base instanceof Error) return `main's files could not be read (${base.message})`;
+  for (const f of ["package.json", "bun.lock"]) if (base[f] == null) return `main has no ${f}`;
+  const dir = mkdtempSync(join(scratchRoot, "audit-base-"));
+  try {
+    writeFileSync(join(dir, "package.json"), base["package.json"]!);
+    writeFileSync(join(dir, "bun.lock"), base["bun.lock"]!);
+    writeFileSync(join(dir, "bunfig.toml"), base["bunfig.toml"] ?? readFileSync(join(cwd, "bunfig.toml"), "utf8"));
+    return await judge(dir, env, registry, gateS, scratchRoot, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// A warning passes only when the base warns on the same record, package,
+// version and cause; otherwise it fails, naming why.
+function carried(o: Outcome, onBase: Outcome[] | string): Outcome {
+  const k = o.key!;
+  const not = (why: string): Outcome => ({ kind: "fail", text: `${o.text}; main does not carry this warning: ${why}`, key: k });
+  if (typeof onBase === "string") return not(onBase);
+  const broken = onBase.find((b) => b.kind === "fail" && !b.key);
+  if (broken) return not(`main's audit failed (${broken.text})`);
+  const same = onBase.filter((b) => b.key && b.key.id === k.id && b.key.name === k.name && b.key.version === k.version);
+  if (same.some((b) => b.kind === "warn" && b.key!.cause === k.cause)) return o;
+  const failed = same.find((b) => b.kind === "fail");
+  if (failed) return not(`main fails on it (${failed.text}), so this pull request turns that failure into a warning`);
+  const warned = same.find((b) => b.kind === "warn");
+  if (warned) return not(`main warns on it for another cause (${warned.key!.cause}; here: ${k.cause}), so this pull request changes the range or the dependent that holds it`);
+  return not(`main does not hold ${k.name}@${k.version} under this advisory, so this pull request brings it`);
 }
 
 // What Bun reported: the audit and the plan on the lock, the audit after the
@@ -192,54 +261,69 @@ export async function judge(cwd: string, env: Env, registry: string, gateS: numb
 // dependencies.
 export type Findings = { before: Report; plan: Plan; after: Report; baseLock: Lock; updatedLock: Lock; directs: string[] };
 
-// The outcome per advisory and per installed copy it matches.
+// The outcome per advisory record and per installed copy it matches.
 export async function decide(g: Findings, registry: string, gateS: number, fetcher: typeof fetch = fetch): Promise<Outcome[]> {
   const { before, plan, after, baseLock, updatedLock } = g;
-  // The installed copies an advisory matches; when Bun's range reading finds
+  // The installed copies a record matches; when Bun's range reading finds
   // none, the copy is unknown (null), and no plan entry gives its cause.
   const copies = (name: string, adv: Advisory): Array<string | null> => {
     const hit = versionsOf(baseLock, name).filter((v) => Bun.semver.satisfies(v, adv.vulnerable_versions));
     return hit.length ? hit : [null];
   };
-  // The plan's fix command skips every advisory with a copy whose planned fix
-  // is younger than the gate, so following it takes no young release.
+  // The plan's fix command skips, by record number, every record whose own
+  // copy's planned fix is younger than the gate, so it takes no young release.
   const young = new Set(plan.fixes.filter((f) => f.newerThanMinimumReleaseAge).map((f) => `${f.name}@${f.from}`));
-  const ignore = [...new Set(Object.entries(before).flatMap(([name, list]) => list.filter((adv) => copies(name, adv).some((v) => young.has(`${name}@${v}`))).map(advisoryId)))];
+  const ignore = [...new Set(Object.entries(before).flatMap(([name, list]) => list.filter((adv) => copies(name, adv).some((v) => young.has(`${name}@${v}`))).map((adv) => adv.id)))];
   const auditFix = ["bun audit fix", ...ignore.map((id) => `--ignore ${id}`)].join(" ");
   const moved = g.directs.filter((d) => baseLock[d] && updatedLock[d] && versionOf(baseLock[d]) !== versionOf(updatedLock[d]));
+  // Every entry the plan gives a copy: its fixes, each blocker by the
+  // dependent's name and its range, or no fixed release.
+  const dependentName = (d: string) => (d.lastIndexOf("@") > 0 ? d.slice(0, d.lastIndexOf("@")) : d);
+  const causeOf = (name: string, from: string | null) =>
+    [
+      ...plan.fixes.filter((f) => f.name === name && f.from === from).map((f) => `fix ${f.to}${f.newerThanMinimumReleaseAge ? " younger than the gate" : ""}`),
+      ...plan.blocked.filter((b) => b.name === name && b.from === from).flatMap((b) => b.blockers.map((x) => `held by ${dependentName(x.dependent)} (${x.range})`)),
+      ...plan.unfixable.filter((u) => u.name === name && u.from === from).map(() => "no fixed release"),
+    ]
+      .sort()
+      .join(", ");
 
   const out: Outcome[] = [];
   for (const [name, list] of Object.entries(before)) {
     for (const adv of list) {
-      const cleared = !(after[name] ?? []).some((a) => a.id === adv.id);
+      const goneAfter = !(after[name] ?? []).some((a) => a.id === adv.id);
       for (const from of copies(name, adv)) {
         const on = `${adv.url} on ${name}@${from ?? adv.vulnerable_versions}`;
+        const key: Key = { id: adv.id, name, version: from ?? "", cause: causeOf(name, from) };
+        const push = (kind: Outcome["kind"], text: string) => out.push({ kind, text: `${on}: ${text}`, key });
         const fix = plan.fixes.find((f) => f.name === name && f.from === from);
         if (fix && !fix.newerThanMinimumReleaseAge) {
-          out.push({ kind: "fail", text: `${on}: take ${fix.to}${fix.downgrade ? " (a downgrade)" : ""} with \`${auditFix}\`` });
+          push("fail", `take ${fix.to}${fix.downgrade ? " (a downgrade)" : ""} with \`${auditFix}\``);
           continue;
         }
-        if (cleared) {
-          const to = versionsOf(updatedLock, name);
+        // Cleared per copy: what this copy's dependents resolve the package to
+        // after the scratch update holds no release in the record's range.
+        const { dependents, to } = from === null ? { dependents: 0, to: [] } : movedTo(baseLock, updatedLock, g.directs, name, from);
+        if (goneAfter || (dependents > 0 && !to.some((v) => Bun.semver.satisfies(v, adv.vulnerable_versions)))) {
           const holders = moved.filter((d) => d !== name && holds(baseLock, d, name));
-          const take = to.length ? `take ${to.join(", ")}` : `${name} leaves the lock`;
-          out.push({ kind: "fail", text: `${on}: Bun's resolver takes a fixed release within package.json's ranges under the gate: ${take} with \`${["bun update", name, ...holders].join(" ")}\`` });
+          const take = to.length ? `take ${to.join(", ")}` : `${name}@${from} leaves the lock`;
+          push("fail", `Bun's resolver takes a fixed release within package.json's ranges under the gate: ${take} with \`${["bun update", name, ...holders].join(" ")}\``);
           continue;
         }
         const blocked = plan.blocked.filter((b) => b.name === name && b.from === from);
         const unfixable = plan.unfixable.find((u) => u.name === name && u.from === from);
         if (fix) {
           const t = await publishTime(name, fix.to, registry, fetcher);
-          if (t instanceof Error) out.push({ kind: "fail", text: `${on}: the registry could not be read (${t.message})` });
-          else out.push({ kind: "warn", text: `${on}: its fix ${fix.to} is younger than ${gateS} s; it can be taken from ${new Date(t + gateS * 1000).toISOString()}` });
+          if (t instanceof Error) push("fail", `the registry could not be read (${t.message})`);
+          else push("warn", `its fix ${fix.to} is younger than ${gateS} s; it can be taken from ${new Date(t + gateS * 1000).toISOString()}`);
         } else if (blocked.length) {
           const own = blocked.find((b) => b.latestFixes && b.blockers.some((x) => x.dependent === "package.json"));
-          if (own) out.push({ kind: "warn", text: `${on}: its fix ${own.to} is only past our own range (${own.blockers.map((x) => x.range).join(", ")}); \`bun update ${name} --latest\`` });
-          else out.push({ kind: "warn", text: `${on}: held by ${blocked.flatMap((b) => b.blockers.map((x) => `${x.dependent} (${name}@${x.range})`)).join("; ")}` });
+          if (own) push("warn", `its fix ${own.to} is only past our own range (${own.blockers.map((x) => x.range).join(", ")}); \`bun update ${name} --latest\``);
+          else push("warn", `held by ${blocked.flatMap((b) => b.blockers.map((x) => `${x.dependent} (${name}@${x.range})`)).join("; ")}`);
         } else if (unfixable) {
-          out.push({ kind: "warn", text: `${on}: no fixed release exists` });
+          push("warn", "no fixed release exists");
         } else {
-          out.push({ kind: "fail", text: `${on}: the fix plan gives no cause` });
+          push("fail", "the fix plan gives no cause");
         }
       }
     }
@@ -247,18 +331,36 @@ export async function decide(g: Findings, registry: string, gateS: number, fetch
   return out;
 }
 
-if (import.meta.main) {
-  const missing = missingFiles(process.cwd());
-  for (const o of missing) console.log(`::error title=Advisory::${o.text}`);
-  if (missing.length) process.exit(1);
-  const cfg = Bun.TOML.parse(await Bun.file("bunfig.toml").text()) as { install?: { minimumReleaseAge?: unknown } };
+// The whole rule, run from the plugin's folder `cwd`, with the base revision.
+export async function auditRule(cwd: string, rev: string, env: Env, registry: string, scratchRoot: string): Promise<Outcome[]> {
+  const missing = missingFiles(cwd);
+  if (missing.length) return missing;
+  const above = aboveFailures(cwd);
+  if (above.length) return above.map((text) => ({ kind: "fail", text }));
+  const cfg = Bun.TOML.parse(readFileSync(join(cwd, "bunfig.toml"), "utf8")) as { install?: { minimumReleaseAge?: unknown } };
   const gate = cfg?.install?.minimumReleaseAge;
-  if (typeof gate !== "number" || gate <= 0) {
-    console.log("::error title=bunfig.toml::install.minimumReleaseAge is not a number of seconds");
+  if (typeof gate !== "number" || gate <= 0) return [{ kind: "fail", text: "bunfig.toml: install.minimumReleaseAge is not a number of seconds" }];
+  const files: Record<string, string | null> = {};
+  let base: BaseFiles = files;
+  for (const f of FILES) {
+    const text = baseFile(cwd, rev, f);
+    if (text instanceof Error) {
+      base = text;
+      break;
+    }
+    files[f] = text;
+  }
+  return judge(cwd, env, registry, gate, scratchRoot, base);
+}
+
+if (import.meta.main) {
+  const rev = process.argv[2];
+  if (!rev) {
+    console.log("::error title=Advisory::usage: audit.ts <base revision>");
     process.exit(1);
   }
   const registry = process.env.BUN_CONFIG_REGISTRY || "https://registry.npmjs.org";
-  const outcomes = await judge(process.cwd(), process.env, registry, gate, process.env.RUNNER_TEMP || tmpdir());
+  const outcomes = await auditRule(process.cwd(), rev, process.env, registry, process.env.RUNNER_TEMP || tmpdir());
   for (const o of outcomes) {
     if (o.kind === "pass") console.log(o.text);
     else console.log(`::${o.kind === "fail" ? "error" : "warning"} title=Advisory::${o.text}`);

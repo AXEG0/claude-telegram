@@ -1,27 +1,34 @@
 // The age rule of the "Telegram plugin tests" job. Run from
-// external_plugins/telegram: bun ../../.github/scripts/age.ts <base revision>
+// external_plugins/telegram, before `bun install`:
+//   bun ../../.github/scripts/age.ts <base revision>
 //
 // Fails on any bun.lock entry the change adds or changes against the lock at
 // the base revision (none there: a change that adds the lock), compared whole:
-// its id, its tarball URL field and its integrity. A changed entry whose
-// tarball comes from a source other than the configured registry fails; one
-// from the registry fails when its release is younger than bunfig.toml's
+// its id, its tarball URL field and its integrity. A changed entry fails when
+// its tarball comes from a source other than the configured registry, when its
+// tarball URL field (if set) or its integrity is not the registry's for its
+// name and version, or when its release is younger than bunfig.toml's
 // install.minimumReleaseAge, naming the package, its version and its publish
 // time (the npm registry's `time`). A registry read that fails fails the rule,
-// as does a base revision the checkout lacks. bunfig.toml keeps `bun update`
-// and `bun add` to such releases, but not a lock moved another way: `bun audit
-// fix` takes a younger release with only a note, and a frozen install accepts
-// whatever the lock holds.
+// as do a missing bunfig.toml or bun.lock, a base revision the checkout lacks,
+// and a package.json or Bun lockfile in a folder above the plugin's.
+// bunfig.toml keeps `bun update` and `bun add` to old enough releases, but not
+// a lock moved another way: `bun audit fix` takes a younger release with only
+// a note, and a frozen install accepts whatever the lock holds.
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { aboveFailures, baseFile } from "./checkout.ts";
+
 export type Outcome = { kind: "fail" | "pass"; text: string };
-// A lock entry's release: its tarball URL field is "" for the configured
-// registry, and `source` is null when the entry names no tarball URL at all
+// A lock entry's release: its tarball URL field is "" for the npm registry's
+// own tarball, and `source` is null when the entry names no tarball URL at all
 // (a git, file or workspace dependency).
-export type Release = { name: string; version: string; source: string | null };
+export type Release = { name: string; version: string; source: string | null; integrity: string | null };
 type Entry = [string, ...unknown[]];
 
 function releaseOf(e: Entry): Release {
   const at = e[0].lastIndexOf("@");
-  return { name: e[0].slice(0, at), version: e[0].slice(at + 1), source: typeof e[1] === "string" ? e[1] : null };
+  return { name: e[0].slice(0, at), version: e[0].slice(at + 1), source: typeof e[1] === "string" ? e[1] : null, integrity: typeof e[3] === "string" ? e[3] : null };
 }
 
 // The releases in `headText`'s lock whose whole entry `baseText`'s lacks.
@@ -39,22 +46,20 @@ export function changedEntries(baseText: string | null, headText: string): Relea
   return out;
 }
 
-// bun.lock in the current folder as it stands at `rev`: null when it has none
-// there, an Error when the checkout lacks `rev`.
-export function baseLock(cwd: string, rev: string): string | null | Error {
-  const git = (...args: string[]) => Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
-  if (git("rev-parse", "--verify", "--quiet", `${rev}^{commit}`).exitCode !== 0) return new Error(`${rev}, the base, is not in the checkout`);
-  if (git("cat-file", "-e", `${rev}:./bun.lock`).exitCode !== 0) return null;
-  const show = git("show", `${rev}:./bun.lock`);
-  if (show.exitCode !== 0) return new Error(`git show ${rev}:./bun.lock failed: ${show.stderr.toString().trim().slice(0, 400)}`);
-  return show.stdout.toString();
+// The registry's integrity strings for a release: dist.integrity, and
+// dist.shasum as a sha1 integrity where an old release has it.
+function registryIntegrity(dist: any): string[] {
+  const out: string[] = [];
+  if (typeof dist?.integrity === "string") out.push(dist.integrity);
+  if (typeof dist?.shasum === "string" && /^[0-9a-f]{40}$/i.test(dist.shasum)) out.push(`sha1-${Buffer.from(dist.shasum, "hex").toString("base64")}`);
+  return out;
 }
 
 export async function judgeAges(changed: Release[], registry: string, gateS: number, nowMs: number, fetcher: typeof fetch = fetch): Promise<Outcome[]> {
   const out: Outcome[] = [];
   const base = registry.replace(/\/?$/, "/");
   const docs = new Map<string, any>();
-  for (const { name, version: ver, source } of changed) {
+  for (const { name, version: ver, source, integrity } of changed) {
     if (source === null) {
       out.push({ kind: "fail", text: `${name}@${ver}: its lock entry names no tarball from a registry` });
       continue;
@@ -69,7 +74,7 @@ export async function judgeAges(changed: Release[], registry: string, gateS: num
         const r = await fetcher(`${base}${name.replace("/", "%2f")}`, { headers: { accept: "application/json" } });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         doc = await r.json();
-        if (!doc || typeof doc.time !== "object") throw new Error("no time field");
+        if (!doc || typeof doc.time !== "object" || typeof doc.versions !== "object") throw new Error("no time or versions field");
       } catch (e) {
         doc = e instanceof Error ? e : new Error(String(e));
       }
@@ -77,6 +82,22 @@ export async function judgeAges(changed: Release[], registry: string, gateS: num
     }
     if (doc instanceof Error) {
       out.push({ kind: "fail", text: `${name}@${ver}: the registry could not be read (${doc.message})` });
+      continue;
+    }
+    const dist = doc.versions[ver]?.dist;
+    if (!dist) {
+      out.push({ kind: "fail", text: `${name}@${ver}: the registry has no such release` });
+      continue;
+    }
+    // The bytes a frozen install takes are the entry's tarball and integrity:
+    // both must be the registry's for this name and version.
+    const wrong: string[] = [];
+    if (source !== "" && source !== dist.tarball) wrong.push(`its tarball URL ${source} is not the registry's ${dist.tarball}`);
+    const known = registryIntegrity(dist);
+    if (!known.length) wrong.push("the registry gives no integrity for it");
+    else if (!integrity || !known.includes(integrity)) wrong.push(`its integrity ${integrity ?? "(none)"} is not the registry's ${known.join(" or ")}`);
+    if (wrong.length) {
+      out.push({ kind: "fail", text: `${name}@${ver}: ${wrong.join("; ")}` });
       continue;
     }
     const t = Date.parse(doc.time[ver]);
@@ -91,27 +112,29 @@ export async function judgeAges(changed: Release[], registry: string, gateS: num
   return out;
 }
 
+// The whole rule, run from the plugin's folder `cwd` against the base revision.
+export async function ageRule(cwd: string, rev: string, registry: string, nowMs: number): Promise<Outcome[]> {
+  const missing = ["bunfig.toml", "bun.lock"].filter((f) => !existsSync(join(cwd, f)));
+  if (missing.length) return missing.map((f) => ({ kind: "fail", text: `${f} is missing` }));
+  const above = aboveFailures(cwd);
+  if (above.length) return above.map((text) => ({ kind: "fail", text }));
+  const baseText = baseFile(cwd, rev, "bun.lock");
+  if (baseText instanceof Error) return [{ kind: "fail", text: baseText.message }];
+  const cfg = Bun.TOML.parse(await Bun.file(join(cwd, "bunfig.toml")).text()) as { install?: { minimumReleaseAge?: unknown } };
+  const gate = cfg?.install?.minimumReleaseAge;
+  if (typeof gate !== "number" || gate <= 0) return [{ kind: "fail", text: "bunfig.toml: install.minimumReleaseAge is not a number of seconds" }];
+  const changed = changedEntries(baseText, await Bun.file(join(cwd, "bun.lock")).text());
+  if (changed.length === 0) return [{ kind: "pass", text: "No lock entry changed against the base." }];
+  return judgeAges(changed, registry, gate, nowMs);
+}
+
 if (import.meta.main) {
   const rev = process.argv[2];
   if (!rev) {
     console.log("::error title=Release age::usage: age.ts <base revision>");
     process.exit(1);
   }
-  const baseText = baseLock(process.cwd(), rev);
-  if (baseText instanceof Error) {
-    console.log(`::error title=Release age::${baseText.message}`);
-    process.exit(1);
-  }
-  const cfg = Bun.TOML.parse(await Bun.file("bunfig.toml").text()) as { install?: { minimumReleaseAge?: unknown } };
-  const gate = cfg?.install?.minimumReleaseAge;
-  if (typeof gate !== "number" || gate <= 0) {
-    console.log("::error title=bunfig.toml::install.minimumReleaseAge is not a number of seconds");
-    process.exit(1);
-  }
-  const registry = process.env.BUN_CONFIG_REGISTRY || "https://registry.npmjs.org";
-  const changed = changedEntries(baseText, await Bun.file("bun.lock").text());
-  const outcomes = await judgeAges(changed, registry, gate, Date.now());
+  const outcomes = await ageRule(process.cwd(), rev, process.env.BUN_CONFIG_REGISTRY || "https://registry.npmjs.org", Date.now());
   for (const o of outcomes) console.log(o.kind === "fail" ? `::error title=Release age::${o.text}` : o.text);
-  if (changed.length === 0) console.log("No lock entry changed against the base.");
   process.exit(outcomes.some((o) => o.kind === "fail") ? 1 : 0);
 }

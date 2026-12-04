@@ -1774,12 +1774,24 @@ The "Telegram plugin tests" CI job runs the same command and prints the
 runner's processors and the suite's time on every run. A run that takes 3
 minutes or more fails it, as does any failing test. The suite runs there with
 an empty temp folder of its own, and anything a run leaves in it, on a passing
-run or a failing one, fails the job too, which names each entry left. After the
-suite, it fails on a release the change brings into `bun.lock` that is younger
-than `bunfig.toml`'s `minimumReleaseAge` (7 days), and on a known advisory once
-a lock move within `package.json`'s ranges can take its fix under that rule,
-naming the command that takes it; an advisory whose fix cannot be taken that way
-is a warning that says why.
+run or a failing one, fails the job too, which names each entry left.
+
+Before it installs anything or runs the suite, the job checks the dependencies
+with two rules:
+
+- **The age rule** fails on any `bun.lock` entry the change adds or changes,
+  compared whole. It fails when the entry's release is younger than
+  `bunfig.toml`'s `minimumReleaseAge` (7 days), when it comes from a source
+  other than the registry, or when its tarball or integrity is not the
+  registry's for that version.
+- **The audit rule** fails on a known advisory once a lock move within
+  `package.json`'s ranges can take its fix under the 7-day rule, and names the
+  command that takes it.
+- An advisory whose fix cannot be taken that way is a warning that says why. It
+  passes only when `main` carries the same warning, on the same release, for
+  the same cause.
+- Both rules fail when a folder above the plugin's holds a `package.json` or a
+  Bun lockfile, or when the registry cannot be read.
 
 ### Live check
 
