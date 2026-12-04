@@ -1,43 +1,72 @@
 // The age rule of the "Telegram plugin tests" job. Run from
-// external_plugins/telegram: bun ../../.github/scripts/age.ts [<base bun.lock>]
+// external_plugins/telegram: bun ../../.github/scripts/age.ts <base revision>
 //
-// Fails on any bun.lock entry the change adds or changes against its base
-// (a missing base file: a change that adds the lock) whose release is younger
-// than bunfig.toml's install.minimumReleaseAge, naming the package, its version
-// and its publish time (the npm registry's `time`). A registry read that fails
-// fails the rule. bunfig.toml keeps `bun update` and `bun add` to such releases,
-// but not a lock moved another way: `bun audit fix` takes a younger release with
-// only a note, and a frozen install accepts whatever the lock holds.
+// Fails on any bun.lock entry the change adds or changes against the lock at
+// the base revision (none there: a change that adds the lock), compared whole:
+// its id, its tarball URL field and its integrity. A changed entry whose
+// tarball comes from a source other than the configured registry fails; one
+// from the registry fails when its release is younger than bunfig.toml's
+// install.minimumReleaseAge, naming the package, its version and its publish
+// time (the npm registry's `time`). A registry read that fails fails the rule,
+// as does a base revision the checkout lacks. bunfig.toml keeps `bun update`
+// and `bun add` to such releases, but not a lock moved another way: `bun audit
+// fix` takes a younger release with only a note, and a frozen install accepts
+// whatever the lock holds.
 export type Outcome = { kind: "fail" | "pass"; text: string };
+// A lock entry's release: its tarball URL field is "" for the configured
+// registry, and `source` is null when the entry names no tarball URL at all
+// (a git, file or workspace dependency).
+export type Release = { name: string; version: string; source: string | null };
 type Entry = [string, ...unknown[]];
 
-function idOf(id: string): [string, string] {
-  const at = id.lastIndexOf("@");
-  return [id.slice(0, at), id.slice(at + 1)];
+function releaseOf(e: Entry): Release {
+  const at = e[0].lastIndexOf("@");
+  return { name: e[0].slice(0, at), version: e[0].slice(at + 1), source: typeof e[1] === "string" ? e[1] : null };
 }
 
-// The releases (name, version) in `headText`'s lock that `baseText`'s lacks.
-export function changedEntries(baseText: string | null, headText: string): Array<[string, string]> {
+// The releases in `headText`'s lock whose whole entry `baseText`'s lacks.
+export function changedEntries(baseText: string | null, headText: string): Release[] {
   const parse = (t: string) => ((Bun.JSONC.parse(t) as { packages?: Record<string, Entry> }).packages ?? {});
-  const had = new Set(Object.values(baseText ? parse(baseText) : {}).map((e) => e[0]));
+  const had = new Set(Object.values(baseText ? parse(baseText) : {}).map((e) => JSON.stringify(e)));
   const seen = new Set<string>();
-  const out: Array<[string, string]> = [];
+  const out: Release[] = [];
   for (const e of Object.values(parse(headText))) {
-    if (had.has(e[0]) || seen.has(e[0])) continue;
-    seen.add(e[0]);
-    out.push(idOf(e[0]));
+    const whole = JSON.stringify(e);
+    if (had.has(whole) || seen.has(whole)) continue;
+    seen.add(whole);
+    out.push(releaseOf(e));
   }
   return out;
 }
 
-export async function judgeAges(changed: Array<[string, string]>, registry: string, gateS: number, nowMs: number, fetcher: typeof fetch = fetch): Promise<Outcome[]> {
+// bun.lock in the current folder as it stands at `rev`: null when it has none
+// there, an Error when the checkout lacks `rev`.
+export function baseLock(cwd: string, rev: string): string | null | Error {
+  const git = (...args: string[]) => Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+  if (git("rev-parse", "--verify", "--quiet", `${rev}^{commit}`).exitCode !== 0) return new Error(`${rev}, the base, is not in the checkout`);
+  if (git("cat-file", "-e", `${rev}:./bun.lock`).exitCode !== 0) return null;
+  const show = git("show", `${rev}:./bun.lock`);
+  if (show.exitCode !== 0) return new Error(`git show ${rev}:./bun.lock failed: ${show.stderr.toString().trim().slice(0, 400)}`);
+  return show.stdout.toString();
+}
+
+export async function judgeAges(changed: Release[], registry: string, gateS: number, nowMs: number, fetcher: typeof fetch = fetch): Promise<Outcome[]> {
   const out: Outcome[] = [];
+  const base = registry.replace(/\/?$/, "/");
   const docs = new Map<string, any>();
-  for (const [name, ver] of changed) {
+  for (const { name, version: ver, source } of changed) {
+    if (source === null) {
+      out.push({ kind: "fail", text: `${name}@${ver}: its lock entry names no tarball from a registry` });
+      continue;
+    }
+    if (source !== "" && !source.startsWith(base)) {
+      out.push({ kind: "fail", text: `${name}@${ver}: its tarball comes from ${source}, not the configured registry ${base}` });
+      continue;
+    }
     let doc = docs.get(name);
     if (doc === undefined) {
       try {
-        const r = await fetcher(`${registry.replace(/\/$/, "")}/${name.replace("/", "%2f")}`, { headers: { accept: "application/json" } });
+        const r = await fetcher(`${base}${name.replace("/", "%2f")}`, { headers: { accept: "application/json" } });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         doc = await r.json();
         if (!doc || typeof doc.time !== "object") throw new Error("no time field");
@@ -63,8 +92,16 @@ export async function judgeAges(changed: Array<[string, string]>, registry: stri
 }
 
 if (import.meta.main) {
-  const baseFile = process.argv[2];
-  const baseText = baseFile && (await Bun.file(baseFile).exists()) ? await Bun.file(baseFile).text() : null;
+  const rev = process.argv[2];
+  if (!rev) {
+    console.log("::error title=Release age::usage: age.ts <base revision>");
+    process.exit(1);
+  }
+  const baseText = baseLock(process.cwd(), rev);
+  if (baseText instanceof Error) {
+    console.log(`::error title=Release age::${baseText.message}`);
+    process.exit(1);
+  }
   const cfg = Bun.TOML.parse(await Bun.file("bunfig.toml").text()) as { install?: { minimumReleaseAge?: unknown } };
   const gate = cfg?.install?.minimumReleaseAge;
   if (typeof gate !== "number" || gate <= 0) {

@@ -1,7 +1,9 @@
 // A stand-in npm registry on 127.0.0.1 for the audit and age rule tests:
 // packuments with publish times, tarballs, and the bulk advisory endpoint.
 // Mode "s500" answers every request with HTTP 500; "nometa" serves advisories
-// and tarballs but no package manifest.
+// and tarballs but no package manifest. Options: `noManifest` names packages
+// whose manifest alone is missing; `anyVersion` answers every advisory of an
+// asked package, whatever versions were asked about.
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +13,7 @@ export type Release = { ageDays: number; deps?: Record<string, string> };
 export type Pkgs = Record<string, Record<string, Release>>;
 export type Adv = { id: number; url: string; title: string; severity: string; vulnerable_versions: string };
 
-export function startRegistry(pkgs: Pkgs, advisories: Record<string, Adv[]>, mode: "ok" | "s500" | "nometa" = "ok") {
+export function startRegistry(pkgs: Pkgs, advisories: Record<string, Adv[]>, mode: "ok" | "s500" | "nometa" = "ok", opts: { noManifest?: string[]; anyVersion?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "standin-reg-"));
   const now = Date.now();
   const tgz = new Map<string, Uint8Array>();
@@ -42,7 +44,7 @@ export function startRegistry(pkgs: Pkgs, advisories: Record<string, Adv[]>, mod
         const asked: Record<string, string[]> = JSON.parse(new TextDecoder().decode(buf));
         const res: Record<string, Adv[]> = {};
         for (const [n, vs] of Object.entries(asked)) {
-          const hit = (advisories[n] ?? []).filter((a) => vs.some((v) => Bun.semver.satisfies(v, a.vulnerable_versions)));
+          const hit = (advisories[n] ?? []).filter((a) => opts.anyVersion || vs.some((v) => Bun.semver.satisfies(v, a.vulnerable_versions)));
           if (hit.length) res[n] = hit;
         }
         return Response.json(res);
@@ -56,7 +58,7 @@ export function startRegistry(pkgs: Pkgs, advisories: Record<string, Adv[]>, mod
       if (mode === "nometa") return new Response("{}", { status: 404 });
       const name = decodeURIComponent(u.pathname.slice(1));
       const rels = pkgs[name];
-      if (!rels) return new Response("{}", { status: 404 });
+      if (!rels || opts.noManifest?.includes(name)) return new Response("{}", { status: 404 });
       const versions: Record<string, any> = {};
       const time: Record<string, string> = {};
       let latest = "0.0.0";

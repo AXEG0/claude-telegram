@@ -5,7 +5,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync, readdirSync, readFileSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { judge, runAudit } from "./audit.ts";
+import { decide, judge, runAudit, type Plan } from "./audit.ts";
 import { changedEntries, judgeAges } from "./age.ts";
 import { startRegistry, type Pkgs, type Adv } from "./registry-standin.ts";
 
@@ -22,20 +22,22 @@ const scratchDir = (prefix: string) => {
   return d;
 };
 
-function reg(pkgs: Pkgs, advs: Record<string, Adv[]>, mode: "ok" | "s500" | "nometa" = "ok") {
-  const r = startRegistry(pkgs, advs, mode);
+function reg(pkgs: Pkgs, advs: Record<string, Adv[]>, mode: "ok" | "s500" | "nometa" = "ok", opts: { noManifest?: string[]; anyVersion?: boolean } = {}) {
+  const r = startRegistry(pkgs, advs, mode, opts);
   cleanups.push(() => r.stop());
   return r;
 }
 
 type Project = { dir: string; env: Record<string, string | undefined>; runnerTemp: string };
-function project(r: ReturnType<typeof reg>, rootDeps: Record<string, string>, lock: Record<string, [string, Record<string, string>?]>): Project {
+// A project whose lock holds `lock`'s entries: an id, its dependencies, and
+// the registry it comes from when that is not `r`.
+function project(r: ReturnType<typeof reg>, rootDeps: Record<string, string>, lock: Record<string, [string, Record<string, string>?, ReturnType<typeof reg>?]>, bunfigExtra = ""): Project {
   const dir = scratchDir("audit-proj-");
   const home = scratchDir("audit-home-");
   writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t", version: "0.0.0", dependencies: rootDeps }));
-  writeFileSync(join(dir, "bunfig.toml"), `[install]\nminimumReleaseAge = ${GATE}\n`);
+  writeFileSync(join(dir, "bunfig.toml"), `[install]\nminimumReleaseAge = ${GATE}\n${bunfigExtra}`);
   const packages: Record<string, unknown> = {};
-  for (const [key, [id, deps]] of Object.entries(lock)) packages[key] = [id, "", deps ? { dependencies: deps } : {}, r.integrity(id)];
+  for (const [key, [id, deps, from]] of Object.entries(lock)) packages[key] = [id, "", deps ? { dependencies: deps } : {}, (from ?? r).integrity(id)];
   writeFileSync(join(dir, "bun.lock"), JSON.stringify({ lockfileVersion: 1, configVersion: 1, workspaces: { "": { name: "t", dependencies: rootDeps } }, packages }, null, 2));
   const env = { PATH: process.env.PATH, HOME: home, BUN_INSTALL_CACHE_DIR: join(home, "cache"), BUN_CONFIG_REGISTRY: r.url, TMPDIR: process.env.TMPDIR };
   return { dir, env, runnerTemp: scratchDir("audit-runnertemp-") };
@@ -119,7 +121,9 @@ test("an old fix next to an advisory whose fix is young fails, and its command t
   const copy = await take(p, o[0].text);
   expect(lockVersions(copy)).toMatchObject({ a: "a@1.0.1", b: "b@1.0.0" });
   const ages = await judgeAges(changedEntries(readFileSync(join(p.dir, "bun.lock"), "utf8"), readFileSync(join(copy, "bun.lock"), "utf8")), r.url, GATE, Date.now());
-  expect(ages).toEqual([{ kind: "pass", text: expect.stringContaining("a@1.0.1: published ") }]);
+  // Bun also rewrites b's tarball URL field, so b's entry is judged too; both are old enough.
+  expect(ages.filter((x) => x.kind === "fail")).toEqual([]);
+  expect(ages.map((x) => x.text.split(":")[0])).toContain("a@1.0.1");
 });
 
 test("a fix younger than 7 days, with an older one only past our range, warns, naming when it can be taken", async () => {
@@ -140,7 +144,7 @@ test("a fix only past our range warns, naming bun update --latest", async () => 
 test("a vulnerable release a dependent's range holds warns, naming the dependent", async () => {
   const r = reg({ p: { "1.0.0": { ageDays: 100, deps: { q: "~2.0.0" } } }, q: { "2.0.0": { ageDays: 100 }, "3.0.0": { ageDays: 30 } } }, { q: [adv(2, "<3.0.0")] });
   expect(await audit(r, project(r, { p: "^1.0.0" }, { p: ["p@1.0.0", { q: "~2.0.0" }], q: ["q@2.0.0"] }))).toEqual([
-    { kind: "warn", text: "https://github.com/advisories/GHSA-test-2 on q: held by p@1.0.0 (q@~2.0.0)" },
+    { kind: "warn", text: "https://github.com/advisories/GHSA-test-2 on q@2.0.0: held by p@1.0.0 (q@~2.0.0)" },
   ]);
 });
 
@@ -167,4 +171,60 @@ test("a registry error in the audit rule fails", async () => {
   const p = project(good, { a: "^1.0.0" }, { a: ["a@1.0.0"] });
   p.env.BUN_CONFIG_REGISTRY = r.url;
   expect(await audit(r, p)).toEqual([{ kind: "fail", text: expect.stringContaining("bun audit gave no report") }]);
+});
+
+test("one package at two versions: the old fix fails and its command takes it alone, the young fix warns", async () => {
+  // q@1.0.0 is direct, with a fix 30 days old; q@2.0.0 is under p, with a fix 2 days old.
+  const r = reg(
+    { p: { "1.0.0": { ageDays: 300, deps: { q: "^2.0.0" } } }, q: { "1.0.0": { ageDays: 300 }, "1.0.5": { ageDays: 30 }, "2.0.0": { ageDays: 300 }, "2.0.1": { ageDays: 2 } } },
+    { q: [adv(71, "<1.0.5"), adv(72, ">=2.0.0 <2.0.1")] },
+  );
+  const p = project(r, { q: "^1.0.0", p: "^1.0.0" }, { q: ["q@1.0.0"], p: ["p@1.0.0", { q: "^2.0.0" }], "p/q": ["q@2.0.0"] });
+  const o = await audit(r, p);
+  expect(o).toEqual([
+    { kind: "fail", text: "https://github.com/advisories/GHSA-test-71 on q@1.0.0: take 1.0.5 with `bun audit fix --ignore GHSA-test-72`" },
+    { kind: "warn", text: expect.stringContaining("GHSA-test-72 on q@2.0.0: its fix 2.0.1 is younger than 604800 s; it can be taken from ") },
+  ]);
+  const copy = await take(p, o[0].text);
+  expect(lockVersions(copy)).toMatchObject({ q: "q@1.0.5", "p/q": "q@2.0.0" });
+  expect(await audit(r, { ...p, dir: copy })).toEqual([{ kind: "warn", text: expect.stringContaining("GHSA-test-72 on q@2.0.0: its fix 2.0.1 is younger than 604800 s") }]);
+});
+
+test("an advisory the fix plan gives no cause for fails", async () => {
+  const a = adv(60, "<2.0.0");
+  const lock = { n: ["n@1.0.0", "", {}, "sha512-x"] } as any;
+  const plan: Plan = { fixes: [], blocked: [], unfixable: [], manifestUnavailable: [], unaudited: [], unmatched: [] };
+  expect(await decide({ before: { n: [a] }, plan, after: { n: [a] }, baseLock: lock, updatedLock: lock, directs: ["n"] }, "http://127.0.0.1:9/", GATE)).toEqual([
+    { kind: "fail", text: "https://github.com/advisories/GHSA-test-60 on n@1.0.0: the fix plan gives no cause" },
+  ]);
+});
+
+test("a missing package.json, bun.lock or bunfig.toml fails, named before anything reads them", async () => {
+  const r = reg({ a: { "1.0.0": { ageDays: 100 } } }, {});
+  for (const f of ["package.json", "bun.lock", "bunfig.toml"]) {
+    const p = project(r, { a: "^1.0.0" }, { a: ["a@1.0.0"] });
+    rmSync(join(p.dir, f));
+    expect(await audit(r, p)).toEqual([{ kind: "fail", text: `${f} is missing` }]);
+  }
+});
+
+test("a scratch update that fails fails", async () => {
+  // z's manifest is missing: the plan reads only the vulnerable a's, the update reads both.
+  const r = reg({ a: { "1.0.0": { ageDays: 100 }, "1.0.1": { ageDays: 2 } }, z: { "1.0.0": { ageDays: 100 } } }, { a: [adv(52, "<1.0.1")] }, "ok", { noManifest: ["z"] });
+  expect(await audit(r, project(r, { a: "^1.0.0", z: "^1.0.0" }, { a: ["a@1.0.0"], z: ["z@1.0.0"] }))).toEqual([
+    { kind: "fail", text: expect.stringMatching(/^bun update in a scratch copy failed \(exit 1\): .*z@\^1\.0\.0 failed to resolve/s) },
+  ]);
+});
+
+test("a scope registry the audit could not read fails, naming its packages", async () => {
+  const r = reg({ a: { "1.0.0": { ageDays: 100 } } }, {});
+  const s = reg({ "@s/x": { "1.0.0": { ageDays: 100 } } }, {}, "s500");
+  const p = project(r, { a: "^1.0.0", "@s/x": "^1.0.0" }, { a: ["a@1.0.0"], "@s/x": ["@s/x@1.0.0", undefined, s] }, `[install.scopes]\n"@s" = "${s.url}"\n`);
+  expect(await audit(r, p)).toEqual([{ kind: "fail", text: `the registry ${s.url.replace(/\/$/, "")} did not answer the audit request (500), so these went unaudited: @s/x` }]);
+});
+
+test("an advisory the fix plan matches to no installed version fails, naming it", async () => {
+  // The registry answers the advisory whatever version was asked about.
+  const r = reg({ a: { "1.0.0": { ageDays: 100 } } }, { a: [adv(51, "<0.5.0")] }, "ok", { anyVersion: true });
+  expect(await audit(r, project(r, { a: "^1.0.0" }, { a: ["a@1.0.0"] }))).toEqual([{ kind: "fail", text: "the fix plan matched an advisory on a@<0.5.0 to no installed version" }]);
 });

@@ -73,18 +73,13 @@ jobs:
       - name: age and audit rule tests
         if: ${{ !cancelled() }}
         run: bun test --timeout 60000 ../../.github/scripts/
-      # Fails on a bun.lock release the change adds or changes against its base
-      # that is younger than bunfig.toml's minimumReleaseAge (7 days), naming its
-      # publish time on the npm registry. The base is HEAD^1.
+      # Fails on a bun.lock entry the change adds or changes against its base
+      # (HEAD^1), compared whole, whose tarball comes from another source than
+      # the registry, or whose release is younger than bunfig.toml's
+      # minimumReleaseAge (7 days), naming its publish time on the registry.
       - name: lock releases at least 7 days old
         if: ${{ !cancelled() }}
-        run: |
-          base_lock="$RUNNER_TEMP/base-bun.lock"
-          git rev-parse --verify --quiet 'HEAD^1^{commit}' > /dev/null || { echo "::error title=Release age::HEAD^1, the base, is not in the checkout"; exit 1; }
-          if git cat-file -e 'HEAD^1:external_plugins/telegram/bun.lock' 2> /dev/null; then
-            git show 'HEAD^1:external_plugins/telegram/bun.lock' > "$base_lock"
-          fi
-          bun ../../.github/scripts/age.ts "$base_lock"
+        run: bun ../../.github/scripts/age.ts 'HEAD^1'
       # Fails on a known advisory once a lock move within package.json's ranges
       # can take its fix under minimumReleaseAge, as Bun's fix plan (bun audit
       # fix --dry-run, on this lock) and Bun's resolver (bun update
