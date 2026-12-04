@@ -25,7 +25,12 @@ jobs:
       run:
         working-directory: external_plugins/telegram
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (sha-pinned)
+        with:
+          persist-credentials: false
+          # HEAD^1 is the base: main's tip for a pull request's merge commit,
+          # the previous main for a push. The age rule reads its bun.lock.
+          fetch-depth: 2
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0 (sha-pinned)
         with:
           bun-version: 1.4.4
@@ -63,10 +68,29 @@ jobs:
           fi
           echo "The suite took ${took} s on $(nproc) cores, within its $((bound_ms / 1000)) s bound."
           exit "$status"
-      # Fails while the lock holds a package with a known advisory (npm's
-      # advisory database). Runs after the suite, which keeps its own result.
-      # The lock moves by hand, each release at least 7 days old, never by
-      # `bun audit fix`, which can take a younger one.
-      - name: bun audit
+      # The tests of the age and audit rules below, one per outcome, against a
+      # stand-in registry on 127.0.0.1 (.github/scripts/*.test.ts).
+      - name: age and audit rule tests
         if: ${{ !cancelled() }}
-        run: bun audit
+        run: bun test --timeout 60000 ../../.github/scripts/
+      # Fails on a bun.lock release the change adds or changes against its base
+      # that is younger than bunfig.toml's minimumReleaseAge (7 days), naming its
+      # publish time on the npm registry. The base is HEAD^1.
+      - name: lock releases at least 7 days old
+        if: ${{ !cancelled() }}
+        run: |
+          base_lock="$RUNNER_TEMP/base-bun.lock"
+          git rev-parse --verify --quiet 'HEAD^1^{commit}' > /dev/null || { echo "::error title=Release age::HEAD^1, the base, is not in the checkout"; exit 1; }
+          if git cat-file -e 'HEAD^1:external_plugins/telegram/bun.lock' 2> /dev/null; then
+            git show 'HEAD^1:external_plugins/telegram/bun.lock' > "$base_lock"
+          fi
+          bun ../../.github/scripts/age.ts "$base_lock"
+      # Fails on a known advisory once a lock move within package.json's ranges
+      # can take its fix under minimumReleaseAge, as Bun's fix plan (bun audit
+      # fix --dry-run, on this lock) and Bun's resolver (bun update
+      # --lockfile-only, on a scratch copy in RUNNER_TEMP) find it, naming the
+      # command that takes it. One neither can take is a warning that says why.
+      # Fails too when the registry cannot be read.
+      - name: bun audit, failing once an advisory's fix can be taken
+        if: ${{ !cancelled() }}
+        run: bun ../../.github/scripts/audit.ts

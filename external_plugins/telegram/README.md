@@ -1775,8 +1775,11 @@ runner's processors and the suite's time on every run. A run that takes 3
 minutes or more fails it, as does any failing test. The suite runs there with
 an empty temp folder of its own, and anything a run leaves in it, on a passing
 run or a failing one, fails the job too, which names each entry left. After the
-suite, `bun audit` fails the job while the lock holds a package with a known
-advisory.
+suite, it fails on a release the change brings into `bun.lock` that is younger
+than `bunfig.toml`'s `minimumReleaseAge` (7 days), and on a known advisory once
+a lock move within `package.json`'s ranges can take its fix under that rule,
+naming the command that takes it; an advisory whose fix cannot be taken that way
+is a warning that says why.
 
 ### Live check
 
