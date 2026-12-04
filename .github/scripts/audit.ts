@@ -200,7 +200,7 @@ export type BaseFiles = Record<string, string | null> | Error;
 
 // `base`: the base's files, against which a warning is compared; null for
 // the base's own run, which compares nothing.
-export async function judge(cwd: string, env: Env, registry: string, gateS: number, scratchRoot: string, base: BaseFiles | null): Promise<Outcome[]> {
+export async function judge(cwd: string, env: Env, registry: string, gateS: number, scratchRoot: string, base: BaseFiles | null, verify = true): Promise<Outcome[]> {
   const missing = missingFiles(cwd);
   if (missing.length) return missing;
   const before = await runAudit(cwd, env);
@@ -230,16 +230,30 @@ export async function judge(cwd: string, env: Env, registry: string, gateS: numb
     rmSync(scratch, { recursive: true, force: true });
   }
   if (after instanceof Error) return [{ kind: "fail", text: after.message }];
-  const out = await decide({ before, plan, after, baseLock, updatedLock, directs }, registry, gateS);
+  // A failure's named command, taken on a fresh scratch copy, and the lock it
+  // gives judged by this rule with these files as main, one level deep.
+  const take = async (names: string[]): Promise<Outcome[] | Error> => {
+    const dir = mkdtempSync(join(scratchRoot, "audit-take-"));
+    try {
+      const here = Object.fromEntries(FILES.map((f) => [f, readFileSync(join(cwd, f), "utf8")]));
+      for (const f of FILES) copyFileSync(join(cwd, f), join(dir, f));
+      const t = await run([process.execPath, "update", "--lockfile-only", "--ignore-scripts", "--no-progress", ...names], dir, env);
+      if (t.exitCode !== 0) return new Error(`bun update ${names.join(" ")} in a scratch copy failed (exit ${t.exitCode}): ${(t.stderr + t.stdout).trim().slice(0, 400)}`);
+      return await judge(dir, env, registry, gateS, scratchRoot, here, false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const out = await decide({ before, plan, after, baseLock, updatedLock, directs, take: verify ? take : undefined }, registry, gateS);
   if (base === null || !out.some((o) => o.kind === "warn")) return out;
-  const onBase = await baseRun(base, cwd, env, registry, gateS, scratchRoot);
+  const onBase = await baseRun(base, cwd, env, registry, gateS, scratchRoot, verify);
   return out.map((o) => (o.kind === "warn" ? carried(o, onBase) : o));
 }
 
 // The base's own run, in a scratch folder under `scratchRoot`, removed
 // afterwards; a base with no bunfig.toml takes the head's. A string says why
 // there is none.
-async function baseRun(base: BaseFiles, cwd: string, env: Env, registry: string, gateS: number, scratchRoot: string): Promise<Outcome[] | string> {
+async function baseRun(base: BaseFiles, cwd: string, env: Env, registry: string, gateS: number, scratchRoot: string, verify: boolean): Promise<Outcome[] | string> {
   if (base instanceof Error) return `main's files could not be read (${base.message})`;
   for (const f of ["package.json", "bun.lock"]) if (base[f] == null) return `main has no ${f}`;
   const dir = mkdtempSync(join(scratchRoot, "audit-base-"));
@@ -247,7 +261,7 @@ async function baseRun(base: BaseFiles, cwd: string, env: Env, registry: string,
     writeFileSync(join(dir, "package.json"), base["package.json"]!);
     writeFileSync(join(dir, "bun.lock"), base["bun.lock"]!);
     writeFileSync(join(dir, "bunfig.toml"), base["bunfig.toml"] ?? readFileSync(join(cwd, "bunfig.toml"), "utf8"));
-    return await judge(dir, env, registry, gateS, scratchRoot, null);
+    return await judge(dir, env, registry, gateS, scratchRoot, null, verify);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -273,7 +287,7 @@ function carried(o: Outcome, onBase: Outcome[] | string): Outcome {
 // What Bun reported: the audit and the plan on the lock, the audit after the
 // scratch update, the lock before and after it, and package.json's direct
 // dependencies.
-export type Findings = { before: Report; plan: Plan; after: Report; baseLock: Lock; updatedLock: Lock; directs: string[] };
+export type Findings = { before: Report; plan: Plan; after: Report; baseLock: Lock; updatedLock: Lock; directs: string[]; take?: (names: string[]) => Promise<Outcome[] | Error> };
 
 // The outcome per advisory record and per installed copy it matches.
 export async function decide(g: Findings, registry: string, gateS: number, fetcher: typeof fetch = fetch): Promise<Outcome[]> {
@@ -323,9 +337,24 @@ export async function decide(g: Findings, registry: string, gateS: number, fetch
         const left = from !== null && !versionsOf(updatedLock, name).includes(from);
         if (goneAfter || (left && !to.some((v) => Bun.semver.satisfies(v, adv.vulnerable_versions)))) {
           const holders = moved.filter((d) => d !== name && holds(baseLock, d, name));
-          const take = to.length ? `take ${to.join(", ")}` : `${name}@${from} leaves the lock`;
-          push("fail", `Bun's resolver takes a fixed release within package.json's ranges under the gate: ${take} with \`${["bun update", name, ...holders].join(" ")}\``);
-          continue;
+          // The failure's own command must clear the record: the rule, run on
+          // the lock that command gives with this lock as main, fails nothing
+          // on it. Otherwise the copy takes its warning below.
+          const inner = g.take ? await g.take([name, ...holders]) : [];
+          if (inner instanceof Error) {
+            push("fail", inner.message);
+            continue;
+          }
+          const broken = inner.find((o) => o.kind === "fail" && !o.key);
+          if (broken) {
+            push("fail", `the lock \`${["bun update", name, ...holders].join(" ")}\` gives could not be judged (${broken.text})`);
+            continue;
+          }
+          if (!inner.some((o) => o.kind === "fail" && o.key!.id === adv.id)) {
+            const take = to.length ? `take ${to.join(", ")}` : `${name}@${from} leaves the lock`;
+            push("fail", `Bun's resolver takes a fixed release within package.json's ranges under the gate: ${take} with \`${["bun update", name, ...holders].join(" ")}\``);
+            continue;
+          }
         }
         const blocked = plan.blocked.filter((b) => b.name === name && b.from === from);
         const unfixable = plan.unfixable.find((u) => u.name === name && u.from === from);

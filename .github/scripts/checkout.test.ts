@@ -93,6 +93,9 @@ test("a node_modules path git tracks in any case fails both rules, naming it", a
     "external_plugins/telegram/NODE_MODULES/b/index.js": "module.exports = 1;\n",
     "External_Plugins/node_modules/c/index.js": "module.exports = 2;\n",
     "external_plugins/telegram/node_modules/d/index.js": "module.exports = 3;\n",
+    // A long s (U+017F) folds to s.
+    "external_plugins/telegram/node_module\u017f/e/index.js": "module.exports = 4;\n",
+    "external_plugin\u017f/node_modules/f/index.js": "module.exports = 5;\n",
   });
   const tracked = (f: string) => ({ kind: "fail", text: `${f} is tracked by git in a node_modules folder, so an install keeps code neither rule reads` });
   expect(await bothRules(c)).toEqual([
@@ -100,6 +103,8 @@ test("a node_modules path git tracks in any case fails both rules, naming it", a
     tracked("external_plugins/telegram/NODE_MODULES/b/index.js"),
     tracked("external_plugins/telegram/Node_Modules/a/package.json"),
     tracked("external_plugins/telegram/node_modules/d/index.js"),
+    tracked("external_plugins/telegram/node_module\u017f/e/index.js"),
+    tracked("external_plugin\u017f/node_modules/f/index.js"),
   ]);
 });
 
@@ -108,4 +113,37 @@ test("a patchedDependencies entry in package.json or bun.lock fails both rules, 
   const c = checkout({ ...pluginFiles(patched, patched), "external_plugins/telegram/patches/a@1.0.0.patch": "--- a/index.js\n+++ b/index.js\n" });
   const entry = (f: string) => ({ kind: "fail", text: `${f}: a@1.0.0 (patches/a@1.0.0.patch) is a patchedDependencies entry, so an install applies a patch neither rule reads` });
   expect(await bothRules(c)).toEqual([entry("package.json"), entry("bun.lock")]);
+});
+
+test("a top-level key bun.lock holds twice fails both rules, naming it", async () => {
+  // A second packages block first: Bun reads it, a JSON parser the last one.
+  const c = checkout({
+    ...pluginFiles(),
+    "external_plugins/telegram/bun.lock":
+      '{"lockfileVersion":1,"workspaces":{"":{"name":"t","dependencies":{"a":"^1.0.0"}}},"packages":{"a":["a@2.0.0","",{},"sha512-x"]},"packages":{"a":["a@1.0.0","",{},"sha512-y"]}}',
+  });
+  expect(await bothRules(c)).toEqual([{ kind: "fail", text: "bun.lock: packages at the top is a key its object holds twice, so Bun reads its first value and the rules its last" }]);
+});
+
+test("a second, empty patchedDependencies in package.json and bun.lock fails both rules, naming each", async () => {
+  const patch = '"patchedDependencies":{"a@1.0.0":"patches/a@1.0.0.patch"}';
+  const c = checkout({
+    "external_plugins/telegram/package.json": `{"name":"t","version":"0.0.0","dependencies":{"a":"^1.0.0"},${patch},"patchedDependencies":{}}`,
+    "external_plugins/telegram/bun.lock": `{"lockfileVersion":1,"workspaces":{"":{"name":"t","dependencies":{"a":"^1.0.0"}}},${patch},"packages":{},"patchedDependencies":{}}`,
+    "external_plugins/telegram/bunfig.toml": "[install]\nminimumReleaseAge = 604800\n",
+  });
+  const twice = (f: string) => ({ kind: "fail", text: `${f}: patchedDependencies at the top is a key its object holds twice, so Bun reads its first value and the rules its last` });
+  const entry = (f: string) => ({ kind: "fail", text: `${f}: patchedDependencies ({}) is a patchedDependencies entry, so an install applies a patch neither rule reads` });
+  expect(await bothRules(c)).toEqual([twice("package.json"), twice("bun.lock"), entry("package.json"), entry("bun.lock")]);
+});
+
+test("an empty patchedDependencies alone fails both rules", async () => {
+  const c = checkout(pluginFiles({ patchedDependencies: {} }));
+  expect(await bothRules(c)).toEqual([{ kind: "fail", text: "package.json: patchedDependencies ({}) is a patchedDependencies entry, so an install applies a patch neither rule reads" }]);
+});
+
+test("a package.json that a JSON parser cannot read fails both rules, naming it", async () => {
+  // A trailing comma, which Bun's own install accepts.
+  const c = checkout({ ...pluginFiles(), "external_plugins/telegram/package.json": '{"name":"t","version":"0.0.0","dependencies":{"a":"^1.0.0"},}' });
+  expect(await bothRules(c)).toEqual([{ kind: "fail", text: expect.stringMatching(/^package\.json could not be read \(JSON Parse error: /) }]);
 });

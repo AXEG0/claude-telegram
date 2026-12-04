@@ -1792,8 +1792,9 @@ with two rules:
   the same cause.
 - Both rules fail when a folder above the plugin's holds a `package.json` or a
   Bun lockfile, when git tracks a `node_modules` path in the plugin's folder or
-  a folder above it, when `package.json` or `bun.lock` carries
-  `patchedDependencies`, or when the registry cannot be read.
+  a folder above it, when `package.json` or `bun.lock` carries a
+  `patchedDependencies` key, even an empty one, or holds a key twice in one
+  object, or when the registry cannot be read.
 
 ### Live check
 

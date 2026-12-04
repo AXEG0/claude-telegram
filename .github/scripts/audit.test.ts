@@ -274,6 +274,40 @@ test("a copy the update moves behind a new dependent warns, as its release stays
   expect(await audit(r, p)).toEqual([{ kind: "warn", text: "https://github.com/advisories/GHSA-test-96 on q@1.0.0: held by p@1.0.0 (q@~1.0.0)" }]);
 });
 
+test("a copy the update moves behind a new dependent at another release in the range warns, as the named command would not clear it", async () => {
+  // As above, but r@1.0.0 holds q with ~1.1.0, and q@1.1.0, 300 days old, is
+  // in the record's range: `bun update q p` would leave q@1.1.0.
+  const r = reg(
+    {
+      p: { "1.0.0": { ageDays: 300, deps: { q: "~1.0.0" } }, "1.1.0": { ageDays: 100, deps: { r: "^1.0.0" } } },
+      r: { "1.0.0": { ageDays: 300, deps: { q: "~1.1.0" } } },
+      q: { "1.0.0": { ageDays: 300 }, "1.1.0": { ageDays: 300 }, "1.5.0": { ageDays: 100 } },
+    },
+    { q: [adv(97, "<1.5.0")] },
+  );
+  const p = project(r, { p: "^1.0.0" }, { p: ["p@1.0.0", { q: "~1.0.0" }], q: ["q@1.0.0"] });
+  expect(await audit(r, p)).toEqual([{ kind: "warn", text: "https://github.com/advisories/GHSA-test-97 on q@1.0.0: held by p@1.0.0 (q@~1.0.0)" }]);
+});
+
+test("as above, with a direct dependency's own copy at the release the new dependent lands on, both copies warn", async () => {
+  // x@1.0.0 holds its own x/q@1.1.0 with ~1.1.0; `bun update q p` would leave
+  // q@1.1.0 held by both x and r.
+  const r = reg(
+    {
+      p: { "1.0.0": { ageDays: 300, deps: { q: "~1.0.0" } }, "1.1.0": { ageDays: 100, deps: { r: "^1.0.0" } } },
+      r: { "1.0.0": { ageDays: 300, deps: { q: "~1.1.0" } } },
+      x: { "1.0.0": { ageDays: 300, deps: { q: "~1.1.0" } } },
+      q: { "1.0.0": { ageDays: 300 }, "1.1.0": { ageDays: 300 }, "1.5.0": { ageDays: 100 } },
+    },
+    { q: [adv(98, "<1.5.0")] },
+  );
+  const p = project(r, { p: "^1.0.0", x: "^1.0.0" }, { p: ["p@1.0.0", { q: "~1.0.0" }], x: ["x@1.0.0", { q: "~1.1.0" }], q: ["q@1.0.0"], "x/q": ["q@1.1.0"] });
+  expect(await audit(r, p)).toEqual([
+    { kind: "warn", text: "https://github.com/advisories/GHSA-test-98 on q@1.0.0: held by p@1.0.0 (q@~1.0.0)" },
+    { kind: "warn", text: "https://github.com/advisories/GHSA-test-98 on q@1.1.0: held by x@1.0.0 (q@~1.1.0)" },
+  ]);
+});
+
 test("an advisory the fix plan gives no cause for fails", async () => {
   const a = adv(60, "<2.0.0");
   const lock = { n: ["n@1.0.0", "", {}, "sha512-x"] } as any;
