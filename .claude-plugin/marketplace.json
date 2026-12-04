@@ -10,7 +10,7 @@
       "name": "telegram",
       "description": "Telegram messaging bridge with built-in access control. Manage pairing, allowlists, and policy via /telegram:access.",
       "category": "productivity",
-      "source": "./external_plugins/telegrm"
+      "source": "./external_plugins/telegram"
     }
   ]
 }
