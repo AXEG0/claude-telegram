@@ -29,6 +29,8 @@ claude plugin install telegram@claude-telegram
 claude --dangerously-load-development-channels plugin:telegram@claude-telegram
 ```
 
+⭐ If this saves you a trip to the terminal, a star helps others find it.
+
 Claude Code shows a development-channels warning at start because, while
 channels are in research preview, only the channel plugins in Anthropic's
 official marketplace are on its default allowlist
