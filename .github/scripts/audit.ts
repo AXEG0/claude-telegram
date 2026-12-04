@@ -2,9 +2,10 @@
 // external_plugins/telegram, before `bun install`:
 //   bun ../../.github/scripts/audit.ts <base revision>
 //
-// package.json, bun.lock and bunfig.toml must be there, and no folder above
-// the plugin's, up to the checkout's root, may hold a package.json or a Bun
-// lockfile. `bun audit --json` on the lock, and Bun's fix plan, `bun audit fix
+// package.json, bun.lock and bunfig.toml must be there; no folder above the
+// plugin's, up to the checkout's root, may hold a package.json or a Bun
+// lockfile; and git may track no node_modules path in the plugin's folder or
+// a folder above it. `bun audit --json` on the lock, and Bun's fix plan, `bun audit fix
 // --dry-run --json` on this lock, on every run; the plan writes nothing and
 // covers a fix by a lower release (a backport). When the audit reports
 // advisories, Bun is also asked the other way whether a lock move within
@@ -39,7 +40,7 @@
 import { mkdtempSync, copyFileSync, existsSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { aboveFailures, baseFile } from "./checkout.ts";
+import { checkoutFailures, baseFile } from "./checkout.ts";
 
 export type Advisory = { id: number; url: string; title: string; vulnerable_versions: string };
 export type Report = Record<string, Advisory[]>;
@@ -153,24 +154,39 @@ function holds(lock: Lock, direct: string, target: string): boolean {
 const versionsOf = (lock: Lock, name: string) => [...new Set(Object.values(lock).filter((e) => nameOf(e) === name).map(versionOf))];
 const depsOf = (e: LockEntry) => Object.keys({ ...e[2]?.dependencies, ...e[2]?.optionalDependencies, ...e[2]?.peerDependencies });
 
-// The keys of `lock` that `name` resolves to from each dependent: the root
-// when `name` is a direct dependency, else each entry that depends on it,
-// found by the dependent's name, since Bun re-hoists entries when the lock
-// moves. Each with the dependent's name ("" for the root).
-function resolutions(lock: Lock, directs: string[], name: string): Array<{ dependent: string; key: string | undefined }> {
-  const out: Array<{ dependent: string; key: string | undefined }> = [];
-  if (directs.includes(name)) out.push({ dependent: "", key: lock[name] ? name : undefined });
-  for (const [k, e] of Object.entries(lock)) if (depsOf(e).includes(name)) out.push({ dependent: nameOf(e), key: resolveKey(lock, k, name) });
-  return out;
-}
-
-// The dependents that resolve `name` to the copy `name@from` in `base`, and
-// the versions they resolve it to in `updated` (none when none of them holds
-// it any more).
-function movedTo(base: Lock, updated: Lock, directs: string[], name: string, from: string): { dependents: number; to: string[] } {
-  const dependents = new Set(resolutions(base, directs, name).filter((r) => r.key && versionOf(base[r.key]) === from).map((r) => r.dependent));
-  const to = resolutions(updated, directs, name).filter((r) => dependents.has(r.dependent) && r.key).map((r) => versionOf(updated[r.key!]));
-  return { dependents: dependents.size, to: [...new Set(to)] };
+// Where the copy `name@from` of `base` goes in `updated`. A dependent is the
+// chain of dependency names from the root that reaches it (`p`, or `x > p`),
+// resolved with resolveKey in each lock, so it survives Bun re-hoisting the
+// entries: both locks are walked together, from the root, along the same
+// names. `held` is whether any chain reaches the copy in `base`; `to` the
+// versions those chains reach in `updated` (none where a chain no longer
+// holds the package).
+function copyAfter(base: Lock, updated: Lock, directs: string[], name: string, from: string): { held: boolean; to: string[] } {
+  const root = "";
+  const deps = (lock: Lock, key: string | undefined) => (key === root ? directs : key === undefined ? [] : depsOf(lock[key]));
+  const step = (lock: Lock, key: string | undefined, dep: string) =>
+    key === undefined || !deps(lock, key).includes(dep) ? undefined : key === root ? (lock[dep] ? dep : undefined) : resolveKey(lock, key, dep);
+  const seen = new Set<string>();
+  const todo: Array<[string, string | undefined]> = [[root, root]];
+  const to = new Set<string>();
+  let held = false;
+  while (todo.length) {
+    const [b, u] = todo.pop()!;
+    const pair = `${b}\0${u ?? "\u0001"}`;
+    if (seen.has(pair)) continue;
+    seen.add(pair);
+    for (const dep of deps(base, b)) {
+      const nb = step(base, b, dep);
+      if (nb === undefined) continue;
+      const nu = step(updated, u, dep);
+      if (dep === name && versionOf(base[nb]) === from) {
+        held = true;
+        if (nu !== undefined) to.add(versionOf(updated[nu]));
+      }
+      todo.push([nb, nu]);
+    }
+  }
+  return { held, to: [...to] };
 }
 
 const FILES = ["package.json", "bun.lock", "bunfig.toml"];
@@ -301,10 +317,11 @@ export async function decide(g: Findings, registry: string, gateS: number, fetch
           push("fail", `take ${fix.to}${fix.downgrade ? " (a downgrade)" : ""} with \`${auditFix}\``);
           continue;
         }
-        // Cleared per copy: what this copy's dependents resolve the package to
-        // after the scratch update holds no release in the record's range.
-        const { dependents, to } = from === null ? { dependents: 0, to: [] } : movedTo(baseLock, updatedLock, g.directs, name, from);
-        if (goneAfter || (dependents > 0 && !to.some((v) => Bun.semver.satisfies(v, adv.vulnerable_versions)))) {
+        // Cleared per copy: what this copy's dependents, each a chain of names
+        // from the root, resolve the package to after the scratch update holds
+        // no release in the record's range.
+        const { held, to } = from === null ? { held: false, to: [] } : copyAfter(baseLock, updatedLock, g.directs, name, from);
+        if (goneAfter || (held && !to.some((v) => Bun.semver.satisfies(v, adv.vulnerable_versions)))) {
           const holders = moved.filter((d) => d !== name && holds(baseLock, d, name));
           const take = to.length ? `take ${to.join(", ")}` : `${name}@${from} leaves the lock`;
           push("fail", `Bun's resolver takes a fixed release within package.json's ranges under the gate: ${take} with \`${["bun update", name, ...holders].join(" ")}\``);
@@ -335,7 +352,7 @@ export async function decide(g: Findings, registry: string, gateS: number, fetch
 export async function auditRule(cwd: string, rev: string, env: Env, registry: string, scratchRoot: string): Promise<Outcome[]> {
   const missing = missingFiles(cwd);
   if (missing.length) return missing;
-  const above = aboveFailures(cwd);
+  const above = checkoutFailures(cwd);
   if (above.length) return above.map((text) => ({ kind: "fail", text }));
   const cfg = Bun.TOML.parse(readFileSync(join(cwd, "bunfig.toml"), "utf8")) as { install?: { minimumReleaseAge?: unknown } };
   const gate = cfg?.install?.minimumReleaseAge;

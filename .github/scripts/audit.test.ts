@@ -232,6 +232,33 @@ test("a copy the update fixes fails, though another copy under the same record o
   ]);
 });
 
+test("a copy the update fixes fails, though its dependent's name also sits at another key whose copy only warns", async () => {
+  // The root's p@1.0.0 holds q@1.0.0 with ~1.0.0, and p@1.1.0, in our range,
+  // takes q@^1.5.0; x's own x/p is p@0.9.0, which holds x/p/q = q@0.8.0 with
+  // ~0.8.0, and x has no other release.
+  const r = reg(
+    {
+      p: { "0.9.0": { ageDays: 300, deps: { q: "~0.8.0" } }, "1.0.0": { ageDays: 300, deps: { q: "~1.0.0" } }, "1.1.0": { ageDays: 100, deps: { q: "^1.5.0" } } },
+      x: { "1.0.0": { ageDays: 300, deps: { p: "~0.9.0" } } },
+      q: { "0.8.0": { ageDays: 300 }, "1.0.0": { ageDays: 300 }, "1.5.0": { ageDays: 100 } },
+    },
+    { q: [adv(93, "<1.5.0")] },
+  );
+  const p = project(
+    r,
+    { p: "^1.0.0", x: "^1.0.0" },
+    { p: ["p@1.0.0", { q: "~1.0.0" }], x: ["x@1.0.0", { p: "~0.9.0" }], q: ["q@1.0.0"], "x/p": ["p@0.9.0", { q: "~0.8.0" }], "x/p/q": ["q@0.8.0"] },
+  );
+  const held = "https://github.com/advisories/GHSA-test-93 on q@0.8.0: held by p@0.9.0 (q@~0.8.0)";
+  const o = await audit(r, p);
+  expect(o).toEqual([
+    { kind: "fail", text: "https://github.com/advisories/GHSA-test-93 on q@1.0.0: Bun's resolver takes a fixed release within package.json's ranges under the gate: take 1.5.0 with `bun update q p`" },
+    { kind: "warn", text: held },
+  ]);
+  const copy = await take(p, o[0].text);
+  expect(await audit(r, { ...p, dir: copy })).toEqual([{ kind: "warn", text: held }]);
+});
+
 test("an advisory the fix plan gives no cause for fails", async () => {
   const a = adv(60, "<2.0.0");
   const lock = { n: ["n@1.0.0", "", {}, "sha512-x"] } as any;

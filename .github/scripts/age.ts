@@ -11,13 +11,14 @@
 // install.minimumReleaseAge, naming the package, its version and its publish
 // time (the npm registry's `time`). A registry read that fails fails the rule,
 // as do a missing bunfig.toml or bun.lock, a base revision the checkout lacks,
-// and a package.json or Bun lockfile in a folder above the plugin's.
+// a package.json or Bun lockfile in a folder above the plugin's, and a
+// node_modules path git tracks in the plugin's folder or one above it.
 // bunfig.toml keeps `bun update` and `bun add` to old enough releases, but not
 // a lock moved another way: `bun audit fix` takes a younger release with only
 // a note, and a frozen install accepts whatever the lock holds.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { aboveFailures, baseFile } from "./checkout.ts";
+import { checkoutFailures, baseFile } from "./checkout.ts";
 
 export type Outcome = { kind: "fail" | "pass"; text: string };
 // A lock entry's release: its tarball URL field is "" for the npm registry's
@@ -116,7 +117,7 @@ export async function judgeAges(changed: Release[], registry: string, gateS: num
 export async function ageRule(cwd: string, rev: string, registry: string, nowMs: number): Promise<Outcome[]> {
   const missing = ["bunfig.toml", "bun.lock"].filter((f) => !existsSync(join(cwd, f)));
   if (missing.length) return missing.map((f) => ({ kind: "fail", text: `${f} is missing` }));
-  const above = aboveFailures(cwd);
+  const above = checkoutFailures(cwd);
   if (above.length) return above.map((text) => ({ kind: "fail", text }));
   const baseText = baseFile(cwd, rev, "bun.lock");
   if (baseText instanceof Error) return [{ kind: "fail", text: baseText.message }];

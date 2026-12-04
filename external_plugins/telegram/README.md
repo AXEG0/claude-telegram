@@ -1791,7 +1791,8 @@ with two rules:
   passes only when `main` carries the same warning, on the same release, for
   the same cause.
 - Both rules fail when a folder above the plugin's holds a `package.json` or a
-  Bun lockfile, or when the registry cannot be read.
+  Bun lockfile, when git tracks a `node_modules` path in the plugin's folder or
+  a folder above it, or when the registry cannot be read.
 
 ### Live check
 

@@ -1,7 +1,9 @@
 // What the age and audit rules read from the checkout around the plugin's
-// folder: a file as the base revision holds it, and any package.json or Bun
+// folder: a file as the base revision holds it; any package.json or Bun
 // lockfile in a folder above the plugin's, up to the checkout's root, where
-// Bun would audit and install from that folder's lock instead.
+// Bun would audit and install from that folder's lock instead; and any
+// node_modules path git tracks in the plugin's folder or a folder above it,
+// whose code an install keeps though neither rule reads it.
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 
@@ -17,26 +19,59 @@ export function baseFile(cwd: string, rev: string, name: string): string | null 
   return show.stdout.toString();
 }
 
-// Each package.json, bun.lock or bun.lockb in a folder above `cwd`, up to and
-// including the checkout's root, as a path from that root; an Error when the
-// root cannot be read or `cwd` is not inside it.
-export function filesAbove(cwd: string): string[] | Error {
+// The checkout's root and `cwd` as a path from it, or why they cannot be read.
+function placeOf(cwd: string): { root: string; here: string } | Error {
   const top = git(cwd, "rev-parse", "--show-toplevel");
   if (top.exitCode !== 0) return new Error(`the checkout's root could not be read: ${top.stderr.toString().trim().slice(0, 400)}`);
   const root = realpathSync(top.stdout.toString().trim());
-  let dir = realpathSync(cwd);
+  const dir = realpathSync(cwd);
   if (dir !== root && !dir.startsWith(root + "/")) return new Error(`${dir} is not inside the checkout ${root}`);
+  return { root, here: relative(root, dir) };
+}
+
+// Each package.json, bun.lock or bun.lockb in a folder above `cwd`, up to and
+// including the checkout's root, as a path from that root.
+export function filesAbove(cwd: string): string[] | Error {
+  const place = placeOf(cwd);
+  if (place instanceof Error) return place;
   const found: string[] = [];
-  while (dir !== root) {
-    dir = dirname(dir);
-    for (const f of ["package.json", "bun.lock", "bun.lockb"]) if (existsSync(join(dir, f))) found.push(join(relative(root, dir), f));
+  for (let dir = place.here; dir !== ""; ) {
+    dir = dirname(dir) === "." ? "" : dirname(dir);
+    for (const f of ["package.json", "bun.lock", "bun.lockb"]) if (existsSync(join(place.root, dir, f))) found.push(join(dir, f));
   }
   return found;
 }
 
-// The failures `filesAbove` gives, as each rule reports them.
-export function aboveFailures(cwd: string): string[] {
-  const found = filesAbove(cwd);
-  if (found instanceof Error) return [found.message];
-  return found.map((f) => `${f} is in a folder above the plugin's, so Bun would audit and install from that folder's lock`);
+// Each path git tracks with a node_modules part whose folder is `cwd`, a
+// folder inside it, or a folder above it up to the checkout's root, as a path
+// from that root: one `git ls-files` read.
+export function trackedModules(cwd: string): string[] | Error {
+  const place = placeOf(cwd);
+  if (place instanceof Error) return place;
+  const files = git(place.root, "ls-files", "-z");
+  if (files.exitCode !== 0) return new Error(`git ls-files failed: ${files.stderr.toString().trim().slice(0, 400)}`);
+  const here = place.here === "" ? [] : place.here.split("/");
+  return files.stdout
+    .toString()
+    .split("\0")
+    .filter((path) => {
+      const parts = path.split("/");
+      const at = parts.indexOf("node_modules");
+      if (at < 0) return false;
+      const folder = parts.slice(0, at);
+      const n = Math.min(folder.length, here.length);
+      return folder.slice(0, n).join("/") === here.slice(0, n).join("/");
+    });
+}
+
+// The failures both checks give, as each rule reports them.
+export function checkoutFailures(cwd: string): string[] {
+  const above = filesAbove(cwd);
+  if (above instanceof Error) return [above.message];
+  const modules = trackedModules(cwd);
+  if (modules instanceof Error) return [modules.message];
+  return [
+    ...above.map((f) => `${f} is in a folder above the plugin's, so Bun would audit and install from that folder's lock`),
+    ...modules.map((f) => `${f} is tracked by git in a node_modules folder, so an install keeps code neither rule reads`),
+  ];
 }
