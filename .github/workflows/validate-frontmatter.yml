@@ -9,7 +9,7 @@ on:
 
 jobs:
   validate:
-    # Skip pull requests from forks, so untrusted filenames from a fork never
+    # Skipped for fork PRs, so that untrusted filenames from forks never
     # reach the shell steps below.
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest

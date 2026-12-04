@@ -1,0 +1,41 @@
+name: Plugin validate
+
+# The marketplace and the plugin as Claude Code reads and installs them:
+# `claude plugin validate` on both, then `claude plugin marketplace add` on this
+# checkout and `claude plugin install` of its entry, which fails when the
+# entry's source folder is missing (validate alone passes it). Runs with a
+# scratch HOME, no key and no login. Required on main, so it runs on every pull
+# request, with no path filter.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  plugin-validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (sha-pinned)
+        with:
+          persist-credentials: false
+      # 2.1.332 is the newest release at least 7 days old when pinned; the pin
+      # moves by hand under the same 7-day rule. The package's postinstall stays
+      # off, and the platform binary it ships runs directly.
+      - name: Claude Code CLI 2.1.332 from npm
+        run: npm install --prefix "$RUNNER_TEMP/cc" --ignore-scripts --no-audit --no-fund @anthropic-ai/claude-code@2.1.332
+      - name: claude plugin validate, marketplace add, plugin install
+        env:
+          HOME: ${{ runner.temp }}/home
+        run: |
+          claude="$RUNNER_TEMP/cc/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
+          mkdir -p "$HOME"
+          "$claude" --version
+          "$claude" plugin validate .
+          "$claude" plugin validate external_plugins/telegram
+          "$claude" plugin marketplace add "$GITHUB_WORKSPACE"
+          "$claude" plugin install telegram@claude-telegram
