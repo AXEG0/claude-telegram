@@ -18,8 +18,9 @@
 //     release.
 // Per advisory record and per installed copy it matches (the plan's entries
 // name the copy they move, as `from`):
-//   - the plan has a fix for the copy at least that old, or the update moves
-//     what the copy's dependents resolve to out of the record's range: fail,
+//   - the plan has a fix for the copy at least that old, or the update takes
+//     the copy's release out of the lock and what its dependents resolve to
+//     there is outside the record's range: fail,
 //     naming the advisory, the release to take and the command that takes it
 //     with nothing younger: `bun audit fix --ignore <record> ...` (every record
 //     whose own copy's planned fix is younger) for the plan's fix, or
@@ -158,10 +159,11 @@ const depsOf = (e: LockEntry) => Object.keys({ ...e[2]?.dependencies, ...e[2]?.o
 // chain of dependency names from the root that reaches it (`p`, or `x > p`),
 // resolved with resolveKey in each lock, so it survives Bun re-hoisting the
 // entries: both locks are walked together, from the root, along the same
-// names. `held` is whether any chain reaches the copy in `base`; `to` the
-// versions those chains reach in `updated` (none where a chain no longer
-// holds the package).
-function copyAfter(base: Lock, updated: Lock, directs: string[], name: string, from: string): { held: boolean; to: string[] } {
+// names. It gives the versions the chains that reach the copy in `base`
+// reach in `updated` (none where a chain no longer holds the package; the
+// release itself may still be there, behind another dependent, which the
+// caller reads from the lock).
+function copyAfter(base: Lock, updated: Lock, directs: string[], name: string, from: string): string[] {
   const root = "";
   const deps = (lock: Lock, key: string | undefined) => (key === root ? directs : key === undefined ? [] : depsOf(lock[key]));
   const step = (lock: Lock, key: string | undefined, dep: string) =>
@@ -169,7 +171,6 @@ function copyAfter(base: Lock, updated: Lock, directs: string[], name: string, f
   const seen = new Set<string>();
   const todo: Array<[string, string | undefined]> = [[root, root]];
   const to = new Set<string>();
-  let held = false;
   while (todo.length) {
     const [b, u] = todo.pop()!;
     const pair = `${b}\0${u ?? "\u0001"}`;
@@ -179,14 +180,11 @@ function copyAfter(base: Lock, updated: Lock, directs: string[], name: string, f
       const nb = step(base, b, dep);
       if (nb === undefined) continue;
       const nu = step(updated, u, dep);
-      if (dep === name && versionOf(base[nb]) === from) {
-        held = true;
-        if (nu !== undefined) to.add(versionOf(updated[nu]));
-      }
+      if (dep === name && versionOf(base[nb]) === from && nu !== undefined) to.add(versionOf(updated[nu]));
       todo.push([nb, nu]);
     }
   }
-  return { held, to: [...to] };
+  return [...to];
 }
 
 const FILES = ["package.json", "bun.lock", "bunfig.toml"];
@@ -317,11 +315,13 @@ export async function decide(g: Findings, registry: string, gateS: number, fetch
           push("fail", `take ${fix.to}${fix.downgrade ? " (a downgrade)" : ""} with \`${auditFix}\``);
           continue;
         }
-        // Cleared per copy: what this copy's dependents, each a chain of names
-        // from the root, resolve the package to after the scratch update holds
-        // no release in the record's range.
-        const { held, to } = from === null ? { held: false, to: [] } : copyAfter(baseLock, updatedLock, g.directs, name, from);
-        if (goneAfter || (held && !to.some((v) => Bun.semver.satisfies(v, adv.vulnerable_versions)))) {
+        // Cleared per copy, by its own release: the copy's version has left
+        // the lock after the scratch update, and what its dependents, each a
+        // chain of names from the root, resolve the package to there holds no
+        // release in the record's range.
+        const to = from === null ? [] : copyAfter(baseLock, updatedLock, g.directs, name, from);
+        const left = from !== null && !versionsOf(updatedLock, name).includes(from);
+        if (goneAfter || (left && !to.some((v) => Bun.semver.satisfies(v, adv.vulnerable_versions)))) {
           const holders = moved.filter((d) => d !== name && holds(baseLock, d, name));
           const take = to.length ? `take ${to.join(", ")}` : `${name}@${from} leaves the lock`;
           push("fail", `Bun's resolver takes a fixed release within package.json's ranges under the gate: ${take} with \`${["bun update", name, ...holders].join(" ")}\``);

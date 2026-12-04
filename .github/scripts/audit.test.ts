@@ -259,6 +259,21 @@ test("a copy the update fixes fails, though its dependent's name also sits at an
   expect(await audit(r, { ...p, dir: copy })).toEqual([{ kind: "warn", text: held }]);
 });
 
+test("a copy the update moves behind a new dependent warns, as its release stays in the lock", async () => {
+  // The root's p@1.0.0 holds q@1.0.0 with ~1.0.0; p@1.1.0, in our range, drops
+  // q and takes r@^1.0.0, and r@1.0.0 holds q with ~1.0.0, so q@1.0.0 stays.
+  const r = reg(
+    {
+      p: { "1.0.0": { ageDays: 300, deps: { q: "~1.0.0" } }, "1.1.0": { ageDays: 100, deps: { r: "^1.0.0" } } },
+      r: { "1.0.0": { ageDays: 300, deps: { q: "~1.0.0" } } },
+      q: { "1.0.0": { ageDays: 300 }, "1.5.0": { ageDays: 100 } },
+    },
+    { q: [adv(96, "<1.5.0")] },
+  );
+  const p = project(r, { p: "^1.0.0" }, { p: ["p@1.0.0", { q: "~1.0.0" }], q: ["q@1.0.0"] });
+  expect(await audit(r, p)).toEqual([{ kind: "warn", text: "https://github.com/advisories/GHSA-test-96 on q@1.0.0: held by p@1.0.0 (q@~1.0.0)" }]);
+});
+
 test("an advisory the fix plan gives no cause for fails", async () => {
   const a = adv(60, "<2.0.0");
   const lock = { n: ["n@1.0.0", "", {}, "sha512-x"] } as any;
