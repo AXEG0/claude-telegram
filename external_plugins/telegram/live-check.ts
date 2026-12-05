@@ -12,7 +12,8 @@
 // animation cases send a GIF of twenty frames that moves and one of a single
 // frame by sendAnimation, as the plugin sends a .gif, and read whether the
 // answer holds an animation, or a document alone and its type.
-// Rich messages, whose answers the stand-in also shapes, are not covered.
+// Rich messages, whose answers the stand-in also shapes, are not covered by
+// these cases: --rich-breaks, below, reads them from Telegram alone.
 //
 //   TELEGRAM_LIVE_CHECK_TOKEN=<bot token> bun live-check.ts --chat <chat id> [--pace <ms>]
 //   TELEGRAM_LIVE_CHECK_TOKEN=<bot token> bun live-check.ts --chat <chat id> [--pace <ms>] --photo-edge
@@ -22,6 +23,23 @@
 // PHOTO_MAX_BYTES, up to the plugin's own 50MB cap (photoEdge, below). It
 // exits 0 when it prints that size, and 2 when it settles nothing or refuses
 // its arguments, always saying why.
+//
+//   TELEGRAM_LIVE_CHECK_TOKEN=<bot token> bun live-check.ts --chat <chat id> [--pace <ms>] --rich-breaks
+//
+// With --rich-breaks it runs no case and no stand-in, since the stand-in
+// parses no Markdown: it sends each line-break shape of rich-breaks.ts as a
+// rich message, as rich.ts's pass writes it, and each shape the pass changes
+// once more as it went before the pass, and reads how Telegram parsed each
+// from its answer (richBreaks, below). It exits 0 when every line the pass
+// breaks comes back on its own line, each such shape as written before comes
+// back joined, a <details> summary written across two lines comes back as the
+// same one line in both forms, as Telegram shows every summary, and a shape
+// the pass leaves because a <br> already breaks the line or a formula or
+// picture stands as a block there comes back that way;
+// 1 when any differs, or, before any call, when the pass changes a shape it
+// should leave; and 2 when it could not run every shape or delete every
+// message. A shape that differs is printed with Telegram's reading of each
+// form, and one Telegram refused with each form's answer.
 //
 // The token comes only from TELEGRAM_LIVE_CHECK_TOKEN and the chat only from
 // --chat, both named by the person running it: without either it refuses
@@ -46,6 +64,8 @@ import { join } from 'path'
 import { crc32, deflateSync } from 'zlib'
 import { botTextPieces, telegramClean, telegramTrim } from './bots.ts'
 import { PHOTO_MAX_BYTES } from './photo.ts'
+import { richMarkdown, richTextPlain } from './rich.ts'
+import { BREAK_SHAPES, passChanges, type BreakShape } from './rich-breaks.ts'
 
 type Method = 'sendMessage' | 'sendPhoto' | 'sendDocument' | 'sendMediaGroup' | 'sendAnimation' | 'editMessageText' | 'editMessageCaption'
 // A case sends its value as a text, a document's caption or the first
@@ -668,6 +688,185 @@ export async function photoEdge(run: EdgeRun): Promise<number> {
   }
 }
 
+// Each piece of rich text Telegram's reading of a rich message holds, in
+// order, at any depth of its blocks: its plain text, line breaks kept. A
+// block's text sits under text, a details block's summary under summary, and
+// a caption's text and credit under caption and credit (Bot API, Rich
+// messages), so each is read; a caption that holds a text and a credit is
+// walked. A piece with no text of its own, such as an anchor, reads as
+// nothing, so it never hides the text around it.
+const TEXT_FIELDS = new Set(['text', 'summary', 'caption', 'credit'])
+export function readingTexts(blocks: unknown): string[] {
+  const out: string[] = []
+  const walk = (v: unknown) => {
+    if (Array.isArray(v)) {
+      for (const x of v) walk(x)
+      return
+    }
+    if (!v || typeof v !== 'object') return
+    for (const [key, x] of Object.entries(v)) {
+      const richText = typeof x === 'string' || Array.isArray(x) || (!!x && typeof x === 'object' && 'type' in x)
+      if (TEXT_FIELDS.has(key) && richText) out.push(plainOf(x))
+      else walk(x)
+    }
+  }
+  walk(blocks)
+  return out
+}
+function plainOf(v: unknown): string {
+  if (typeof v === 'string') return v
+  if (Array.isArray(v)) return v.map(plainOf).join('')
+  if (!v || typeof v !== 'object') return ''
+  return 'text' in v ? plainOf((v as { text?: unknown }).text) : richTextPlain(v) ?? ''
+}
+const breaksIn = (texts: string[]) => texts.join('').split('\n').length - 1
+// What a reader sees of the texts, line breaks and spacing aside.
+const seenAs = (texts: string[]) => texts.map(t => t.replace(/\s+/g, ' ').trim()).filter(Boolean).join(' | ')
+
+// The verdict on one shape, from Telegram's reading of what was sent: the
+// blocks of the pass's form, and, for a shape the pass changes, of the form
+// before it. ok is undefined for a shape whose reading is only shown.
+export function judgeBreaks(shape: BreakShape, added: number, pass: unknown, before?: unknown): { ok: boolean | undefined; line: string } {
+  const texts = readingTexts(pass)
+  const types = Array.isArray(pass) ? pass.map(b => (b as { type?: unknown })?.type) : []
+  const shown = `${types.length} block(s) ${JSON.stringify(types)}, text ${texts.map(quote).join(' | ')}`
+  if (shape.judge === 'shown') return { ok: undefined, line: shown }
+  if (shape.judge === 'br') {
+    const lines = texts.length === 1 ? texts[0]!.split('\n').map(l => l.trim()) : []
+    return { ok: lines.length === 2 && lines.every(Boolean), line: `one line break at the <br> wanted; ${shown}` }
+  }
+  if (shape.judge === 'block') {
+    const ends = Array.isArray(pass) && pass.length === 3 ? [readingTexts([pass[0]]), readingTexts([pass[2]])].map(seenAs) : []
+    const ok = ends.length === 2 && types[0] === 'paragraph' && types[2] === 'paragraph' && types[1] !== 'paragraph' &&
+      ends[0] === 'intro' && ends[1] === 'after'
+    return { ok, line: `a block of its own between the two lines wanted; ${shown}` }
+  }
+  const beforeTexts = readingTexts(before)
+  // A shape Telegram shows on one line whatever is sent, a <details> summary:
+  // both forms read the same, character for character, so a space the pass
+  // adds there shows, and no line breaks.
+  if (shape.judge === 'one-line') {
+    const ok = texts.length > 0 && JSON.stringify(texts) === JSON.stringify(beforeTexts) && breaksIn(texts) === 0
+    return { ok, line: `the same one line in both forms wanted; with the pass ${texts.map(quote).join(' | ')}, before it ${beforeTexts.map(quote).join(' | ')}` }
+  }
+  const got = breaksIn(texts) - breaksIn(beforeTexts)
+  const same = seenAs(texts) === seenAs(beforeTexts)
+  return {
+    ok: got === added && same,
+    line: `${added} line break(s) added by the pass, ${got} read (${breaksIn(texts)} with the pass, ${breaksIn(beforeTexts)} before it)` +
+      `${same ? '' : `; the text differs besides: ${quote(seenAs(texts))} against ${quote(seenAs(beforeTexts))}`}`,
+  }
+}
+
+// Each form's answer to a shape one of whose forms Telegram refused: the
+// pass's form and the form before it, or the form a shape the pass leaves
+// went in. An edit whose first form was refused sent no edit.
+type Form = { blocks: unknown } | { refused: string }
+const answerOf = (f: Form) => 'refused' in f ? `refused ${f.refused}` : 'taken'
+function refusals(shape: BreakShape, pass: Form, earlier: Form | undefined): string {
+  if (earlier === undefined) return answerOf(pass)
+  if (shape.edit && 'refused' in earlier) return `before the pass ${answerOf(earlier)}, so the pass's edit was not sent`
+  return `with the pass ${answerOf(pass)}; before it ${answerOf(earlier)}`
+}
+
+export type BreakRun = Pick<Run, 'raw' | 'sendTo' | 'editIn' | 'pace'> & {
+  say: (line: string) => void
+  warn: (line: string) => void
+  // The pass's form of a text, and with breaks false the form before it:
+  // richMarkdown unless a test gives its own.
+  render?: (md: string, breaks: boolean) => string
+}
+// The line-break mode: each shape of rich-breaks.ts, as the pass writes it,
+// and each shape the pass changes as it went before the pass, sent silently
+// as rich messages (an edit shape's pass form as an edit of its earlier form),
+// each read from Telegram's answer and judged (judgeBreaks), and each message
+// deleted once read. Before any call it checks that the pass leaves byte for
+// byte every shape it should leave and changes every shape it should change,
+// and returns 1 when it does not. It returns 0 when every judged shape holds,
+// 1 when any differs, and 2 when a call got no clean answer or a message
+// could not be deleted.
+export async function richBreaks(run: BreakRun): Promise<number> {
+  const render = run.render ?? richMarkdown
+  const wrong = BREAK_SHAPES.filter(s => (render(s.md, true) === render(s.md, false)) === passChanges(s))
+  if (wrong.length) {
+    run.warn(`live-check: the pass ${wrong.map(s => passChanges(s) ? `leaves ${s.name}, which it should change` : `changes ${s.name}, which it should leave`).join('; ')}; nothing was sent`)
+    return 1
+  }
+  const { ask, state } = asker({ raw: run.raw, pace: run.pace, note: run.say })
+  const taken = new Set<number>()
+  const undeleted: number[] = []
+  const remove = async () => {
+    for (const id of [...taken]) {
+      taken.delete(id)
+      let gone = false
+      try { gone = (await ask('deleteMessage', { chat_id: run.editIn, message_id: id })).ok } catch {}
+      if (!gone) undeleted.push(id)
+    }
+  }
+  // Sends one form, or edits message to it, and returns Telegram's blocks,
+  // or its refusal.
+  const send = async (markdown: string, message?: number): Promise<{ blocks: unknown } | { refused: string }> => {
+    const a = message === undefined
+      ? await ask('sendRichMessage', { chat_id: run.sendTo, rich_message: { markdown }, disable_notification: true })
+      : await ask('editMessageText', { chat_id: run.editIn, message_id: message, rich_message: { markdown } })
+    if (!a.ok) return { refused: `${a.code}: ${a.description}` }
+    if (message === undefined && typeof a.result?.message_id === 'number') taken.add(a.result.message_id)
+    return { blocks: a.result?.rich_message?.blocks }
+  }
+  const differ: string[] = []
+  let done = 0
+  try {
+    for (const shape of BREAK_SHAPES) {
+      const passed = render(shape.md, true)
+      const before = render(shape.md, false)
+      const added = (passed.length - before.length) / 2
+      let pass: { blocks: unknown } | { refused: string }
+      let earlier: { blocks: unknown } | { refused: string } | undefined
+      if (!passChanges(shape)) pass = await send(passed)
+      else if (shape.edit) {
+        earlier = await send(before)
+        const id = [...taken].at(-1)
+        pass = 'blocks' in earlier && id !== undefined ? await send(passed, id) : earlier
+      } else {
+        earlier = await send(before)
+        await remove()
+        pass = await send(passed)
+      }
+      await remove()
+      done++
+      // A refusal names each form's answer, so a refusal the pass brings is
+      // told from one of the shape as written.
+      if ('refused' in pass || (earlier && 'refused' in earlier)) {
+        differ.push(shape.name)
+        run.say(`DIFFERS  ${shape.name}: ${refusals(shape, pass, earlier)}`)
+        continue
+      }
+      const verdict = judgeBreaks(shape, added, (pass as { blocks: unknown }).blocks, earlier && (earlier as { blocks: unknown }).blocks)
+      if (verdict.ok === false) differ.push(shape.name)
+      run.say(`${verdict.ok === undefined ? 'shown   ' : verdict.ok ? 'ok      ' : 'DIFFERS '} ${shape.name}: ${verdict.line}`)
+      // A shape that differs is printed with Telegram's reading of each form,
+      // so its case is read in the log.
+      if (verdict.ok === false) {
+        run.say(`         with the pass, Telegram read: ${JSON.stringify((pass as { blocks: unknown }).blocks)}`)
+        if (earlier) run.say(`         before it, Telegram read: ${JSON.stringify((earlier as { blocks: unknown }).blocks)}`)
+      }
+    }
+  } catch (err) {
+    await remove()
+    run.warn(`live-check: the line-break run stopped after ${done} of ${BREAK_SHAPES.length} shapes: ${err instanceof Error ? err.message : err}`)
+    if (state.thrownBy?.startsWith('send')) run.warn(`live-check: the ${state.thrownBy} it stopped on got no clean answer, so Telegram may have taken it: one silent message it cannot name may be left in the chat; delete it by hand`)
+    if (undeleted.length) run.warn(`live-check: ${undeleted.length} messages it sent could not be deleted: ${undeleted.join(', ')}`)
+    return 2
+  }
+  const judged = BREAK_SHAPES.filter(s => s.judge !== 'shown').length
+  run.say(`${judged - differ.length} of ${judged} judged shapes hold` + (differ.length ? `; ${differ.length} differ: ${differ.join(', ')}` : ''))
+  if (undeleted.length) {
+    run.warn(`live-check: ${undeleted.length} messages it sent could not be deleted: ${undeleted.join(', ')}`)
+    return 2
+  }
+  return differ.length ? 1 : 0
+}
+
 // Every part of a token a line could hold: the whole, the bot's id before
 // its colon and the secret after it.
 function masker(token: string): (line: string) => string {
@@ -675,7 +874,7 @@ function masker(token: string): (line: string) => string {
   return line => parts.reduce((l, p) => l.split(p).join('<token>'), line)
 }
 
-const USAGE = 'usage: TELEGRAM_LIVE_CHECK_TOKEN=<bot token> bun live-check.ts --chat <chat id> [--pace <ms>] [--photo-edge]'
+const USAGE = 'usage: TELEGRAM_LIVE_CHECK_TOKEN=<bot token> bun live-check.ts --chat <chat id> [--pace <ms>] [--photo-edge] [--rich-breaks]'
 
 async function main(): Promise<number> {
   const token = process.env.TELEGRAM_LIVE_CHECK_TOKEN ?? ''
@@ -686,10 +885,13 @@ async function main(): Promise<number> {
   const args = process.argv.slice(2)
   let chat: string | undefined
   let pace = 1000
-  // --photo-edge is a bare flag; every other option takes a value.
+  // --photo-edge and --rich-breaks are bare flags; every other option takes a
+  // value.
   let edge = false
+  let breaks = false
   for (let i = 0; i < args.length; i += 2) {
     if (args[i] === '--photo-edge') { edge = true; i--; continue }
+    if (args[i] === '--rich-breaks') { breaks = true; i--; continue }
     const [flag, value] = [args[i], args[i + 1]]
     if (flag === '--chat' && value !== undefined && /^(-?\d+|@\w+)$/.test(value)) chat = value
     else if (flag === '--pace' && value !== undefined && /^\d+$/.test(value)) pace = Number(value)
@@ -697,6 +899,13 @@ async function main(): Promise<number> {
   }
   if (!token) { warn(`live-check: no token: set TELEGRAM_LIVE_CHECK_TOKEN to the bot's token; nothing was sent\n${USAGE}`); return 2 }
   if (!chat) { warn(`live-check: no chat: name it with --chat; nothing was sent\n${USAGE}`); return 2 }
+  if (edge && breaks) { warn(`live-check: --photo-edge and --rich-breaks are two runs; name one; nothing was sent\n${USAGE}`); return 2 }
+  // The line-break mode compares nothing with the stand-in, so it runs none.
+  if (breaks) {
+    const bot = new Bot(token)
+    const target = /^-?\d+$/.test(chat) ? Number(chat) : chat
+    return richBreaks({ raw: (method, payload) => (bot.api.raw as any)[method](payload), sendTo: target, editIn: target, pace, say, warn })
+  }
   // The edge search compares nothing, so it runs no stand-in.
   if (edge) {
     const bot = new Bot(token)

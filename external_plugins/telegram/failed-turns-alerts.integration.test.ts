@@ -6,9 +6,9 @@
 // call of a model answer, or a clean turn end), whatever started the turn.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { idleText, RECOVERED_TEXT, stuckText } from './alerts.ts'
-import { failing, notice, NOTHING_MS, QUIET_MS, RESTORED_TEXT } from './fixtures/failing.ts'
-import { cleanup, deliver, driveClock, state, until, wait } from './fixtures/harness.ts'
-import { apiError, CREDITS, prompt, recorded, reply, upTo } from './fixtures/turns.ts'
+import { failing, notice, NOTHING_MS, QUIET_MS, RESTORED_TEXT, type Failing } from './fixtures/failing.ts'
+import { calls, cleanup, deliver, driveClock, state, until, wait } from './fixtures/harness.ts'
+import { apiError, CREDITS, inTopic, prompt, recorded, reply, upTo } from './fixtures/turns.ts'
 import turnHooks from './fixtures/turn-hooks.json'
 
 beforeEach(driveClock)
@@ -251,4 +251,105 @@ describe.skipIf(process.platform !== 'linux')('the failure notice and the stuck 
     expect(await s.settled('1', 2)).toEqual([stuckText(9000), RECOVERED_TEXT])
     await s.channel.close()
   }, 120000)
+
+  // The owner's private chat with topics: each message names its topic.
+  const fromOwnerIn = (dir: string, text: string, topic: number) => deliver(dir, [{
+    message: { message_id: 1, date: Math.floor(Date.now() / 1000), text, from: { id: 1, is_bot: false, first_name: 'Owner' }, chat: { id: 1, type: 'private' }, message_thread_id: topic, is_topic_message: true },
+  }])
+  // Each message chat 1 took, with the topic it named.
+  const placedIn = (s: Failing) => s.sent().filter(c => c.payload.chat_id === '1')
+    .map(c => [c.payload.message_thread_id === undefined ? undefined : String(c.payload.message_thread_id), c.payload.text])
+
+  test('a message in a topic types there, and its stuck notice and recovery go there', async () => {
+    const dir = state()
+    fromOwnerIn(dir, 'stuck in a topic', 7)
+    const s = await failing(STUCK, dir)
+    expect(await s.arrived('1', 1)).toEqual([stuckText(600)])
+    const typed = calls(dir).filter(c => c.method === 'sendChatAction')
+    expect(typed.length).toBeGreaterThan(0)
+    expect(new Set(typed.map(c => String(c.payload.message_thread_id)))).toEqual(new Set(['7']))
+    expect(new Set(s.hook('PreToolUse', busy))).toEqual(new Set([0]))
+    expect(await s.settled('1', 2)).toEqual([stuckText(600), RECOVERED_TEXT])
+    expect(placedIn(s)).toEqual([['7', stuckText(600)], ['7', RECOVERED_TEXT]])
+    await s.channel.close()
+  }, 60000)
+
+  test('a turn from topic 10 stuck while a turn from topic 9 of the same chat fails: topic 9 gets the failure notice and back to normal, and topic 10 still gets its recovery once its model answers', async () => {
+    const dir = state()
+    fromOwnerIn(dir, 'stuck in topic 10', 10)
+    const s = await failing(STUCK, dir)
+    expect(await s.arrived('1', 1)).toEqual([stuckText(600)])
+    s.write(inTopic(prompt('p9', Date.now() - 500, '1', 2), '9'), apiError('e9', Date.now() - 50, CREDITS))
+    expect(s.fail()).toEqual([0, 0])
+    expect(await s.arrived('1', 2)).toEqual([stuckText(600), notice()])
+    // Topic 10's model answers while the run told topic 9 and owes it back to normal.
+    expect(new Set(s.hook('PreToolUse', busy))).toEqual(new Set([0]))
+    expect(await s.arrived('1', 3)).toEqual([stuckText(600), notice(), RECOVERED_TEXT])
+    await wait(QUIET_MS)
+    s.write(inTopic(prompt('p9b', Date.now() - 500, '1', 3), '9'), reply('r9b', Date.now() - 50, 'OK-later'))
+    expect(s.stop('OK-later')).toEqual([0])
+    expect(await s.settled('1', 4)).toEqual([stuckText(600), notice(), RECOVERED_TEXT, RESTORED_TEXT])
+    expect(placedIn(s)).toEqual([['10', stuckText(600)], ['9', notice()], ['10', RECOVERED_TEXT], ['9', RESTORED_TEXT]])
+    await s.channel.close()
+  }, 60000)
+
+  // Every message to chat 1, refused or taken, with the topic it named.
+  const triedIn = (dir: string) => calls(dir).filter(c => c.method === 'sendMessage' && c.payload.chat_id === '1')
+    .map(c => [c.payload.message_thread_id === undefined ? undefined : String(c.payload.message_thread_id), c.payload.text, c.refused ? 'refused' : 'taken'])
+
+  test('topics that refuse every send with a 400, as a closed or deleted topic does: each notice goes once to its topic, then once, the same words, to the chat with no topic', async () => {
+    const dir = state()
+    fromOwnerIn(dir, 'stuck in topic 10', 10)
+    const s = await failing({
+      ...STUCK,
+      TELEGRAM_TEST_RULES: JSON.stringify([{ method: 'sendMessage', has: 'message_thread_id', error: { error_code: 400, description: 'Bad Request: message thread not found' } }]),
+    }, dir)
+    expect(await s.arrived('1', 1)).toEqual([stuckText(600)])
+    s.write(inTopic(prompt('p9', Date.now() - 500, '1', 2), '9'), apiError('e9', Date.now() - 50, CREDITS))
+    expect(s.fail()).toEqual([0, 0])
+    expect(await s.arrived('1', 2)).toEqual([stuckText(600), notice()])
+    expect(new Set(s.hook('PreToolUse', busy))).toEqual(new Set([0]))
+    expect(await s.arrived('1', 3)).toEqual([stuckText(600), notice(), RECOVERED_TEXT])
+    await wait(QUIET_MS)
+    s.write(inTopic(prompt('p9b', Date.now() - 500, '1', 3), '9'), reply('r9b', Date.now() - 50, 'OK-later'))
+    expect(s.stop('OK-later')).toEqual([0])
+    expect(await s.settled('1', 4)).toEqual([stuckText(600), notice(), RECOVERED_TEXT, RESTORED_TEXT])
+    expect(triedIn(dir)).toEqual([
+      ['10', stuckText(600), 'refused'], [undefined, stuckText(600), 'taken'],
+      ['9', notice(), 'refused'], [undefined, notice(), 'taken'],
+      ['10', RECOVERED_TEXT, 'refused'], [undefined, RECOVERED_TEXT, 'taken'],
+      ['9', RESTORED_TEXT, 'refused'], [undefined, RESTORED_TEXT, 'taken'],
+    ])
+    await s.channel.close()
+  }, 60000)
+
+  test('a stuck notice topic 7 refuses with a 429 goes nowhere else, and its recovery goes to topic 7', async () => {
+    const dir = state()
+    fromOwnerIn(dir, 'stuck in a topic', 7)
+    const s = await failing({
+      ...STUCK,
+      TELEGRAM_TEST_RULES: JSON.stringify([{ method: 'sendMessage', has: 'message_thread_id', times: 1, error: { error_code: 429, description: 'Too Many Requests: retry after 1', parameters: { retry_after: 1 } } }]),
+    }, dir)
+    await until(() => triedIn(dir).length >= 1, 10000)
+    await wait(QUIET_MS)
+    expect(new Set(s.hook('PreToolUse', busy))).toEqual(new Set([0]))
+    expect(await s.settled('1', 1)).toEqual([RECOVERED_TEXT])
+    expect(triedIn(dir)).toEqual([['7', stuckText(600), 'refused'], ['7', RECOVERED_TEXT, 'taken']])
+    await s.channel.close()
+  }, 60000)
+
+  test('a stuck notice with no topic that Telegram refuses with a 400 is tried once', async () => {
+    const dir = state()
+    fromOwner(dir, 'stuck, refused')
+    const s = await failing({
+      ...STUCK,
+      TELEGRAM_TEST_RULES: JSON.stringify([{ method: 'sendMessage', times: 1, error: { error_code: 400, description: 'Bad Request: chat not found' } }]),
+    }, dir)
+    await until(() => triedIn(dir).length >= 1, 10000)
+    await wait(QUIET_MS)
+    expect(new Set(s.hook('PreToolUse', busy))).toEqual(new Set([0]))
+    expect(await s.settled('1', 1)).toEqual([RECOVERED_TEXT])
+    expect(triedIn(dir)).toEqual([[undefined, stuckText(600), 'refused'], [undefined, RECOVERED_TEXT, 'taken']])
+    await s.channel.close()
+  }, 60000)
 })

@@ -283,6 +283,21 @@ describe('the result of an unknown send inside the record', () => {
   })
 })
 
+describe('a reply in a topic', () => {
+  test('is named by its chat and its topic in the note and in its opened line; a reply with no topic is named as before', async () => {
+    const inTopic = reply(T, T + 16_000, { topic: '7' })
+    expect(entryText(inTopic)).toBe(`chat 1, topic 7, began ${iso(T)}, "hello there"`)
+    expect(entryText(reply(T, T + 16_000))).toBe(`chat 1, began ${iso(T)}, "hello there"`)
+    expect(eventText([inTopic], T, T + 18_000)).toContain(`chat 1, topic 7, began ${iso(T)}, "hello there"`)
+    const { stall, lines } = harness()
+    stall.unknown(inTopic)
+    expect(lines).toEqual([`stall opened: ${JSON.stringify({ since: iso(T), by: { tool: 'reply', chat: '1', began: iso(T), ended: iso(T + 16_000), words: 'hello there', topic: '7', line: `chat 1, topic 7, began ${iso(T)}, "hello there"` } })}`])
+    // The timeline's reading of the line names its chat, as before.
+    expect(readStallLine(lines[0]!)).toEqual({ kind: 'opened', since: iso(T), entries: [{ chat: '1' }] })
+    stall.stop()
+  })
+})
+
 describe('the server log lines', () => {
   const entry = (words: string): Record<string, unknown> => ({ tool: 'reply', chat: '7002', bot: `@${'peer_one'}`, began: '2026-11-16T15:20:00.000Z', words })
   test('stallLine and readStallLine round-trip for each kind, an error and words holding "): {" included, and no entry\'s words are read', () => {

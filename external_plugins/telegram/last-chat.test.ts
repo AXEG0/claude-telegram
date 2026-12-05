@@ -80,6 +80,36 @@ describe('the record of the chat that last wrote', () => {
     expect(next.chats.get()).toBe('5')
   })
 
+  test('a move from a topic keeps the topic, a move to another topic of the chat writes again, and a new server serves the chat with that topic', () => {
+    const k = kept()
+    k.chats.set({ ...live('5', 77), topic: '9' })
+    expect(k.chats.place()).toEqual({ chat: '5', topic: '9' })
+    expect(k.onDisk()).toEqual(record('5', 77, { topic: '9' }))
+    k.chats.set({ ...live('5', 77), topic: '10' })
+    expect(k.writes).toHaveLength(2)
+    expect(k.onDisk()).toEqual(record('5', 77, { topic: '10' }))
+    const next = kept(k.dir)
+    expect(next.chats.restore(BOT, all)).toEqual(record('5', 77, { topic: '10' }))
+    expect(next.chats.place()).toEqual({ chat: '5', topic: '10' })
+    expect(next.chats.get()).toBe('5')
+    expect(next.log).toEqual(['typing and the subagents message go to chat 5, the private chat that last wrote before this server started, typing in its topic 10'])
+    // A move that names no topic, such as a reaction's, takes the chat alone.
+    next.chats.set(live('5', 78))
+    expect(next.chats.place()).toEqual({ chat: '5' })
+    expect(next.onDisk()).toEqual(record('5', 78))
+  })
+
+  test('a file with no topic, as a release that kept none writes, serves the chat with no topic; a topic that is not a topic\'s number makes the file unreadable', () => {
+    const k = kept()
+    put(k.file, record('5', 77))
+    expect(k.chats.restore(BOT, all)).toEqual(record('5', 77))
+    expect(k.chats.place()).toEqual({ chat: '5' })
+    for (const topic of [9, '', '0', 'x', '9:1']) {
+      put(k.file, { ...record('5', 77), topic })
+      expect(readLastChat(k.file)).toEqual({ kind: 'unreadable', reason: 'topic is not a topic\'s number' })
+    }
+  })
+
   test('a live event always moves the chat and writes once; a set that changes no field writes nothing', () => {
     const k = kept()
     k.chats.set(live('1', 10))

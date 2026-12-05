@@ -4,7 +4,9 @@
 // folder, so a server that starts later, after a restart or a release roll,
 // serves the same chat before anyone writes.
 //
-// The file holds the chat, whether its person is a bot (Telegram's is_bot on
+// The file holds the chat, in a chat with topics the topic of the event that
+// set it, which typing for a turn no message started goes to, whether its
+// person is a bot (Telegram's is_bot on
 // the sender of the event that set it), the polling bot's own user id as
 // getMe names it, and that event's update id and sent time, as the record of
 // arrivals defines sent for each kind (see arrivals.ts). Four events move the
@@ -47,6 +49,9 @@ export const AGAIN_MS = 24 * 60 * 60 * 1000
 
 export type LastChat = {
   chat_id: string
+  // The topic of the event that set it, absent for the chat with no topic
+  // and in a file written by a release that kept none.
+  topic?: string
   is_bot: boolean
   bot_id: number
   update_id: number
@@ -55,7 +60,7 @@ export type LastChat = {
 
 // The event that moves the chat: its chat, whether its sender is a bot, its
 // update id, its sent time, and whether it is handed in again.
-export type Move = { chat_id: string; is_bot: boolean; update_id: number; sent: number; again: boolean }
+export type Move = { chat_id: string; topic?: string; is_bot: boolean; update_id: number; sent: number; again: boolean }
 
 export type LastChatIo = {
   read: (file: string) => string
@@ -86,11 +91,12 @@ export function parseLastChat(text: string): LastChat | { unreadable: string } {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return { unreadable: 'not an object' }
   const r = v as Record<string, unknown>
   if (typeof r.chat_id !== 'string' || !PRIVATE_CHAT.test(r.chat_id)) return { unreadable: 'chat_id is not a private chat\'s id' }
+  if (r.topic !== undefined && (typeof r.topic !== 'string' || !PRIVATE_CHAT.test(r.topic))) return { unreadable: 'topic is not a topic\'s number' }
   if (typeof r.is_bot !== 'boolean') return { unreadable: 'is_bot is not true or false' }
   for (const key of ['bot_id', 'update_id', 'sent'] as const) {
     if (!positive(r[key])) return { unreadable: `${key} is not a positive whole number` }
   }
-  return { chat_id: r.chat_id, is_bot: r.is_bot, bot_id: r.bot_id as number, update_id: r.update_id as number, sent: r.sent as number }
+  return { chat_id: r.chat_id, ...(typeof r.topic === 'string' ? { topic: r.topic } : {}), is_bot: r.is_bot, bot_id: r.bot_id as number, update_id: r.update_id as number, sent: r.sent as number }
 }
 
 export type Read = { kind: 'none' } | { kind: 'unreadable'; reason: string } | { kind: 'record'; record: LastChat }
@@ -125,6 +131,8 @@ const WAIT = 'typing and the subagents message wait for a private chat to write'
 export type LastChats = {
   // The chat served, or undefined.
   get(): string | undefined
+  // The chat served with the topic its event came from, or undefined.
+  place(): { chat: string; topic?: string } | undefined
   // An event moves the chat, under the order rule for one handed in again.
   set(move: Move): void
   // Reads the file and serves the chat it names when the record is this
@@ -160,7 +168,7 @@ export function createLastChats(opts: {
   let closed = false
 
   const same = (a: LastChat | undefined, b: LastChat) => a !== undefined
-    && a.chat_id === b.chat_id && a.is_bot === b.is_bot && a.bot_id === b.bot_id && a.update_id === b.update_id && a.sent === b.sent
+    && a.chat_id === b.chat_id && a.topic === b.topic && a.is_bot === b.is_bot && a.bot_id === b.bot_id && a.update_id === b.update_id && a.sent === b.sent
 
   function write(record: LastChat): void {
     try {
@@ -175,12 +183,13 @@ export function createLastChats(opts: {
 
   return {
     get: () => served?.chat_id,
+    place: () => served && { chat: served.chat_id, ...(served.topic !== undefined ? { topic: served.topic } : {}) },
     set(move) {
       if (closed) return
       if (move.again && served && now() - served.sent < AGAIN_MS && move.update_id <= served.update_id) return
       marked = undefined
       const bot_id = opts.botId()
-      const record: LastChat = { chat_id: move.chat_id, is_bot: move.is_bot === true, bot_id: bot_id ?? 0, update_id: move.update_id, sent: move.sent }
+      const record: LastChat = { chat_id: move.chat_id, ...(move.topic !== undefined ? { topic: move.topic } : {}), is_bot: move.is_bot === true, bot_id: bot_id ?? 0, update_id: move.update_id, sent: move.sent }
       served = record
       // No bot named yet: nothing to bind the file to, so memory alone.
       if (bot_id === undefined || same(written, record)) return
@@ -208,7 +217,7 @@ export function createLastChats(opts: {
       served = record
       written = record
       marked = record.chat_id
-      opts.log(`typing and the subagents message go to chat ${record.chat_id}, the private chat that last wrote before this server started`)
+      opts.log(`typing and the subagents message go to chat ${record.chat_id}, the private chat that last wrote before this server started${record.topic !== undefined ? `, typing in its topic ${record.topic}` : ''}`)
       return record
     },
     refused(chatId, err) {

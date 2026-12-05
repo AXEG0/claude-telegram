@@ -117,5 +117,14 @@ export function apiError(uuid: string, t: number, said: string, error = 'unknown
   return { ...e, uuid, timestamp: iso(t), error, message: { ...e.message, id: `msg-${uuid}`, content: [{ type: 'text', text: said }] } }
 }
 
+// A prompt line whose channel tag, or own-words copy's tag, names the topic
+// its message came from beside its chat.
+export const inTopic = (line: Line, topic: string): Line => ({
+  ...line,
+  message: { ...line.message, content: typeof line.message.content === 'string'
+    ? line.message.content.replace(/chat_id="(-?\d+)"/, `chat_id="$1" message_thread_id="${topic}"`)
+    : line.message.content.map((b: any) => b?.type === 'text' ? { ...b, text: b.text.replace(/chat_id="(-?\d+)"/, `chat_id="$1" message_thread_id="${topic}"`) } : b) },
+})
+
 // Claude Code's text for the recorded 402.
 export const CREDITS = 'API Error: 402 Insufficient credits. Add more credits to continue.'

@@ -143,6 +143,32 @@ describe.skipIf(process.platform !== 'linux')('the private chat that last wrote,
     await s.close()
   }, 20000)
 
+  // The private chat's event of each kind that moves the chat, from topic 7.
+  const inTopic7 = (u: Update): Update => {
+    Object.assign(u.message ?? u.edited_message ?? u.callback_query.message, { message_thread_id: 7, is_topic_message: true })
+    return u
+  }
+  const topicEvent: [string, (dir: string, s: Server) => Promise<Update>][] = [
+    ['a message', async () => inTopic7(message(1, OWNER, 'in topic 7'))],
+    ['an edit', async () => inTopic7(edited(1, OWNER, 'in topic 7, edited'))],
+    ['an answer-button press', async (dir, s) => inTopic7(await buttonPress(dir, s, 1, OWNER, dmOf(OWNER)))],
+  ]
+  test.each(topicEvent)('after a restart, typing for a turn no message started goes to the topic the private chat last wrote from by %s, and the subagents message to the chat with no topic', async (_, event) => {
+    const dir = state(ONE)
+    const s1 = await polling(dir)
+    deliver(dir, [await event(dir, s1)])
+    await until(() => done(dir, 1), 6000)
+    await s1.close()
+    expect(kept(dir)).toMatchObject({ chat_id: '1', topic: '7', update_id: 1 })
+    const s = await polling(dir)
+    expect(await served(dir, s, '1')).toEqual({ typed: ['1'], panels: ['1'] })
+    const typed = calls(dir).filter(c => c.pid === s.serverPid() && c.method === 'sendChatAction')
+    expect(new Set(typed.map(c => c.payload.message_thread_id))).toEqual(new Set([7]))
+    expect(panelSends(dir, s).map(c => c.payload.message_thread_id)).toEqual([undefined])
+    expect(s.stderr()).toContain(`${SERVING('1')}, typing in its topic 7\n`)
+    await s.close()
+  }, 20000)
+
   test('a first start with no chat kept types nowhere and streams nowhere, as before', async () => {
     const dir = state(ONE)
     const s = await polling(dir)
@@ -401,6 +427,22 @@ describe.skipIf(process.platform !== 'linux')('a kept chat Telegram refuses afte
     await wait(REFRESH_MS + 500)
     expect(typing(dir, s).length).toBeGreaterThan(typed)
     expect(kept(dir)).toMatchObject({ chat_id: '1', update_id: 2 })
+    await s.close()
+  }, 20000)
+
+  test('a kept person chat Telegram answers 403 in the topic it last wrote from gets no further typing in that topic or any other, and its file goes', async () => {
+    const dir = state(ONE)
+    const inTopic = message(1, OWNER, 'in topic 7')
+    Object.assign(inTopic.message, { message_thread_id: 7, is_topic_message: true })
+    await first(dir, [inTopic])
+    const s = await polling(dir, rules([{ method: 'sendChatAction', error: BLOCKED }]))
+    busy(dir, s)
+    await until(() => typing(dir, s).length > 0, REFRESH_MS + 1000)
+    await wait(REFRESH_MS + 500)
+    const typed = calls(dir).filter(c => c.pid === s.serverPid() && c.method === 'sendChatAction')
+    expect(typed.map(c => [String(c.payload.chat_id), c.payload.message_thread_id])).toEqual([['1', 7]])
+    expect(kept(dir)).toBeUndefined()
+    expect(s.stderr()).toContain(`telegram channel: chat 1, kept from before this server started, was refused (${BLOCKED.error_code}: ${BLOCKED.description})`)
     await s.close()
   }, 20000)
 

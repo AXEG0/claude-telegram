@@ -306,6 +306,88 @@ describe('createTyping', () => {
   })
 })
 
+// Typing in a chat with topics: each chat and topic types, is capped and comes
+// back on its own, and the last chat keeps the topic its message came from.
+describe('typing per chat and topic', () => {
+  function topical(capMs = 10_000) {
+    let t = 1_000, ended = 0, busy = 0, answered = 0
+    let last: { chat: string; topic?: string } | undefined
+    const sent: string[] = [], capped: string[] = [], recovered: string[] = []
+    const shown = (chat: string, topic?: string) => topic === undefined ? chat : `${chat} topic ${topic}`
+    const typing = createTyping({
+      send: (chat, topic) => sent.push(shown(chat, topic)),
+      onCap: (chat, topic) => capped.push(shown(chat, topic)),
+      onRecover: (chat, topic) => recovered.push(shown(chat, topic)),
+      turnEndedAt: () => ended, busyAt: () => busy, answeredAt: () => answered, chat: () => last, now: () => t, capMs,
+    })
+    return {
+      typing, sent, capped, recovered,
+      advance(ms: number) { t += ms }, endTurn() { ended = t }, work() { busy = t }, answer() { answered = t },
+      setLast(chat: string, topic?: string) { last = { chat, ...(topic !== undefined ? { topic } : {}) } },
+    }
+  }
+
+  test('a message in a topic types in that topic, one in General in the chat alone, and two topics of one chat type and stop on their own', () => {
+    const h = topical()
+    h.typing.start('-1001', '9')
+    h.typing.start('-1001')
+    expect(h.sent).toEqual(['-1001 topic 9', '-1001'])
+    h.advance(5_000)
+    h.typing.start('-1001', '10')
+    h.advance(1); h.typing.tick()
+    expect(h.sent.slice(2)).toEqual(['-1001 topic 10', '-1001 topic 9', '-1001', '-1001 topic 10'])
+    expect(h.typing.active()).toEqual(['-1001:9', '-1001', '-1001:10'])
+    // Topic 9 and General reach the cap first; topic 10, five seconds later.
+    h.advance(5_000); h.typing.tick()
+    expect(h.capped).toEqual(['-1001 topic 9', '-1001'])
+    expect(h.typing.active()).toEqual(['-1001:10'])
+    h.advance(5_000); h.typing.tick()
+    expect(h.capped).toEqual(['-1001 topic 9', '-1001', '-1001 topic 10'])
+    h.advance(1); h.answer()
+    h.advance(4_000); h.typing.tick()
+    expect(h.recovered).toEqual(['-1001 topic 9', '-1001', '-1001 topic 10'])
+  })
+
+  test('with the last chat at topic 9 of a private chat, a message there and the busy session after it keep one typing, one stuck notice and one back to normal, and so with no topic', () => {
+    for (const topic of ['9', undefined]) {
+      const h = topical()
+      h.setLast('5', topic)
+      h.typing.start('5', topic)
+      h.advance(1_000); h.work(); h.typing.tick()
+      expect([topic, h.typing.active()]).toEqual([topic, [topic ? '5:9' : '5']])
+      h.advance(10_000); h.typing.tick()
+      h.advance(1); h.answer()
+      h.advance(4_000); h.typing.tick()
+      const at = topic ? '5 topic 9' : '5'
+      expect([topic, h.capped, h.recovered]).toEqual([topic, [at], [at]])
+    }
+  })
+
+  test('a reaction after a message in topic 9 sets the last chat with no topic, the key its own typing took, so the busy session types nowhere else', () => {
+    const h = topical()
+    h.setLast('5', '9')
+    h.typing.start('5', '9')
+    // The reaction names no topic: its typing and the last chat take the chat alone.
+    h.setLast('5')
+    h.typing.start('5')
+    h.advance(1_000); h.work(); h.typing.tick()
+    expect(h.typing.active()).toEqual(['5:9', '5'])
+  })
+
+  test('a forgotten chat stops typing, and gets no stuck notice, in every topic and in the chat with no topic, while another chat types on', () => {
+    const h = topical()
+    h.typing.start('5', '9'); h.typing.start('5', '10'); h.typing.start('5'); h.typing.start('7', '9')
+    h.advance(4_000); h.typing.tick()
+    h.typing.forget('5')
+    expect(h.typing.active()).toEqual(['7:9'])
+    const before = h.sent.length
+    h.advance(4_000); h.typing.tick()
+    expect(h.sent.slice(before)).toEqual(['7 topic 9'])
+    h.advance(10_000); h.typing.tick()
+    expect(h.capped).toEqual(['7 topic 9'])
+  })
+})
+
 describe('typing for a turn no message started', () => {
   test('types into the last chat while the session is busy, until the turn ends', () => {
     const h = harness(60_000, '42')

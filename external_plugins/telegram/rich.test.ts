@@ -5,8 +5,10 @@ import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { gfm } from 'micromark-extension-gfm'
 import { editRich, paragraphsText, plainFallback, RICH_INSTRUCTIONS, richEditParse, richEnabled, richMarkdown, richParts, richPartsAsync, richTextPlain, sendRich, type RawApi } from './rich.ts'
+import { BREAK_SHAPES, passChanges, TIME } from './rich-breaks.ts'
 import { STALL_EVENT } from './stall.ts'
 import { OWNER_WORDS_INSTRUCTIONS } from './owner-words.ts'
+import { TOPIC_INSTRUCTIONS } from './topics.ts'
 import { telegramTrim } from './bots.ts'
 
 describe('richEnabled', () => {
@@ -27,7 +29,7 @@ describe('richEnabled', () => {
 describe('server instructions', () => {
   const src = readFileSync(join(import.meta.dir, 'server.ts'), 'utf8')
   const body = /instructions: \[([\s\S]*?)\]\.join\('\\n'\)/.exec(src)![1]!
-  const parts = (RICH: boolean) => Function('RICH', 'RICH_INSTRUCTIONS', 'OWNER_WORDS_INSTRUCTIONS', `return [${body}]`)(RICH, RICH_INSTRUCTIONS, OWNER_WORDS_INSTRUCTIONS) as string[]
+  const parts = (RICH: boolean) => Function('RICH', 'RICH_INSTRUCTIONS', 'OWNER_WORDS_INSTRUCTIONS', 'TOPIC_INSTRUCTIONS', `return [${body}]`)(RICH, RICH_INSTRUCTIONS, OWNER_WORDS_INSTRUCTIONS, TOPIC_INSTRUCTIONS) as string[]
   const build = (RICH: boolean) => parts(RICH).join('\n')
 
   // On a failure the case names each part's length, so the part that outgrew
@@ -67,6 +69,17 @@ describe('server instructions', () => {
 
   // A received rich message and a message the server cannot show arrive
   // whatever the rich setting, so their line is in both.
+  // A message in a topic carries it, and reply takes it back; the sentence
+  // stands as a paragraph of its own, whatever the rich setting.
+  test('hold the topic sentence whole as a paragraph of its own, with rich on and off, inside the cut', () => {
+    expect(TOPIC_INSTRUCTIONS).toBe('In a chat with topics, the tag carries message_thread_id and, when known, topic_name: pass message_thread_id back with chat_id to answer in that topic, or omit it for General unless reply_to names a message in a topic; list_topics names a chat\'s known topics.')
+    for (const rich of [true, false]) {
+      const text = build(rich)
+      expect(text.length).toBeLessThanOrEqual(4096)
+      expect(text).toContain(`\n\n${TOPIC_INSTRUCTIONS}\n\n`)
+    }
+  })
+
   test('hold the line on rich and unsupported messages whole, with rich on and off, after the press line', () => {
     const line = 'With rich="true", the content is a rich message read as Markdown; file N is the Nth of attachment_file_ids, or attachment_file_id alone. With unsupported="…", the message is of that kind, which this server cannot show: the content is its caption, if any, and that notice.'
     for (const rich of [true, false]) {
@@ -511,6 +524,37 @@ const tree = (md: string): unknown => {
   return shape(fromMarkdown(md, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] }))
 }
 
+// How many times out holds two spaces before a line ending where base holds
+// the line ending alone, when out is base but for those; undefined when out
+// differs from base in any other way.
+const spacesAdded = (out: string, base: string): number | undefined => {
+  let i = 0, j = 0, n = 0
+  while (i < base.length || j < out.length) {
+    if (i < base.length && out[j] === base[i]) { i++; j++; continue }
+    if (out.startsWith('  ', j) && (out[j + 2] === '\n' || out[j + 2] === '\r') && base[i] === out[j + 2]) { j += 2; n++; continue }
+    return undefined
+  }
+  return n
+}
+// The line endings, a lone CR aside, inside the text of md's paragraphs.
+const softBreaks = (md: string): number => {
+  let n = 0
+  const walk = (node: any, inParagraph: boolean) => {
+    if (node.type === 'text' && inParagraph) n += (node.value.match(/\r\n|\n/g) ?? []).length
+    for (const c of node.children ?? []) walk(c, inParagraph || node.type === 'paragraph')
+  }
+  walk(fromMarkdown(md, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] }), false)
+  return n
+}
+// md's tree with a break in place of each of those line endings.
+const hardTree = (md: string): unknown => {
+  const shape = (n: any, inParagraph: boolean): unknown[] => {
+    if (n.type === 'text' && inParagraph) return n.value.split(/\r\n|\n/).flatMap((v: string, i: number) => [...(i ? [['break']] : []), ...(v ? [['text', v]] : [])])
+    return ['value' in n ? [n.type, n.value] : [n.type, ...(n.children ?? []).flatMap((c: any) => shape(c, inParagraph || n.type === 'paragraph'))]]
+  }
+  return shape(fromMarkdown(md, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] }), false)[0]
+}
+
 const q = (n: number) => '> '.repeat(n)
 const cols = (n: number, cell = ' c |') => '|' + cell.repeat(n)
 const delim = (n: number) => '|' + '---|'.repeat(n)
@@ -715,15 +759,26 @@ const SAME: string[] = [
 ]
 
 describe('a table right under a paragraph', () => {
-  test('corpus: one inserted line where it fires, byte-identical elsewhere, the GFM tree kept', () => {
+  test('corpus: one inserted line where it fires, byte-identical elsewhere but for each line break, the GFM tree kept but for each line break', () => {
+    // The text with the line-break pass off is the table pass's alone, held as
+    // before; with it on, the same text but for two spaces before each line
+    // ending inside a paragraph, which the parser reads as a break in place of
+    // each soft break.
     for (const [md, line] of FIRES) {
-      const out = richMarkdown(md)
+      const out = richMarkdown(md), base = richMarkdown(md, false)
       let i = 0
-      while (i < md.length && out[i] === md[i]) i++
-      expect([md, out.slice(i, i + line.length), out.slice(i + line.length)]).toEqual([md, line, md.slice(i)])
-      expect([md, tree(out)]).toEqual([md, tree(md)])
+      while (i < md.length && base[i] === md[i]) i++
+      expect([md, base.slice(i, i + line.length), base.slice(i + line.length)]).toEqual([md, line, md.slice(i)])
+      expect([md, tree(base)]).toEqual([md, tree(md)])
+      expect([md, spacesAdded(out, base)]).toEqual([md, softBreaks(md)])
+      expect([md, tree(out)]).toEqual([md, hardTree(md)])
     }
-    for (const md of SAME) expect([md, richMarkdown(md)]).toEqual([md, md])
+    for (const md of SAME) {
+      const out = richMarkdown(md)
+      expect([md, richMarkdown(md, false)]).toEqual([md, md])
+      expect([md, spacesAdded(out, md)]).toEqual([md, softBreaks(md)])
+      expect([md, tree(out)]).toEqual([md, hardTree(md)])
+    }
     // Head rows near a list marker, generated, at the top level: bare and with cells, after an LF, and bare after a CRLF.
     // A table to the parser gains its line exactly when a blank line above it keeps the tree, and is as written otherwise.
     const parse = (s: string) => fromMarkdown(s, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] })
@@ -750,7 +805,9 @@ describe('a table right under a paragraph', () => {
       expect([md, richMarkdown(md)]).toEqual([md, want])
     }
     expect(swept).toBeGreaterThan(800)
-  })
+    // Each text is rendered with the line-break pass and without it, and its
+    // tree read again, which can pass Bun's 5 s default on a busy machine.
+  }, 20000)
 
   test('fires: exact output', () => {
     expect(richMarkdown('**The real risks**\n| Risk | Impact |\n|---|---|\n| a | b |'))
@@ -940,5 +997,153 @@ describe('a table right under a paragraph', () => {
     const calls: Record<string, unknown>[] = []
     await editRich({ raw: raw(calls), chatId: '1', messageId: 7, text: 'para\n| a | b |\n|---|---|' })
     expect(calls).toEqual([{ chat_id: '1', message_id: 7, rich_message: { markdown: 'para\n\n| a | b |\n|---|---|' } }])
+  })
+})
+
+// A line written right under another inside a paragraph is a soft break,
+// which Telegram shows as a space; the pass sends it with two spaces before
+// its line ending, Markdown's hard break. Each expected text is also what the
+// live check's line-break mode sends (rich-breaks.ts).
+describe('line breaks', () => {
+  const parse = (s: string) => fromMarkdown(s, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] })
+  const shape = BREAK_SHAPES.find(s => s.name === 'reported')!.md
+
+  test('the reported shape gets two spaces before each line ending, and parses as one paragraph with three breaks', () => {
+    expect(shape).toBe('line\n• a\n• b\nclosing')
+    expect(richMarkdown(shape)).toBe('line  \n• a  \n• b  \nclosing')
+    const root = parse(richMarkdown(shape))
+    expect(root.children.map(c => c.type)).toEqual(['paragraph'])
+    expect((root.children[0] as any).children.map((c: any) => c.type)).toEqual(['text', 'break', 'text', 'break', 'text', 'break', 'text'])
+  })
+
+  // [the shape's name in rich-breaks.ts, the text the pass sends for it]
+  const CHANGED: [string, string][] = [
+    ['list-item', '- a  \n  continued\n- b  \nclosing'],
+    ['quote-lazy', '> a  \nb'],
+    ['details', '<details><summary>S</summary>\n\nline a  \nline b\n\n</details>'],
+    ['bold', '**a  \nb**'],
+    ['link-text', '[a  \nb](https://x.y)'],
+    ['u-element', '<u>a  \nb</u>'],
+    ['img-mid-line', 'intro <img src="https://telegram.org/example/photo.jpg"> more  \nline two  \nline three'],
+    ['void-mid-line', 'intro <input type="checkbox"> more  \nline two  \nline three'],
+    ['image-mid-line', 'intro ![](https://telegram.org/example/photo.jpg) more  \nline two  \nline three'],
+    ['time-image-format', `at ![12:37](tg://time?unix=${TIME}&format=t)  \nnext`],
+    ['summary-two-lines', '<details><summary>first  \nsecond</summary>\n\nbody\n</details>'],
+    ['escaped-backslash', 'x\\\\  \ny'],
+    ['crlf', 'a  \r\nb'],
+    ['marks', '==a==  \n==b=='],
+    ['corpus-two-lines', 'line one  \nline two\n\n| a | b |\n|---|---|'],
+    ['corpus-quote-lazy', '> para  \nlazy\n>\n> | a | b |\n> |---|---|'],
+    ['corpus-indented', 'para  \n    | a | b |  \n    |---|---|'],
+    ['corpus-lone-cr', 'para  \n| a | b |\r\r|---|---|'],
+  ]
+
+  test('every container gets the spaces: a list item and the line under a list, a quote\'s lazy line, <details>, emphasis, link text, an inline element, a line after a tag or image in mid-line, a time written as an image, an escaped backslash', () => {
+    const changed = BREAK_SHAPES.filter(s => passChanges(s) && !s.edit && s.name !== 'reported' && s.name !== 'bare-link')
+    expect(changed.map(s => s.name).sort()).toEqual(CHANGED.map(([name]) => name).sort())
+    for (const [name, want] of CHANGED) {
+      const md = BREAK_SHAPES.find(s => s.name === name)!.md
+      expect([name, richMarkdown(md)]).toEqual([name, want])
+    }
+    // A time written with no format takes the same rule as the page's form,
+    // any tg://time address, though Telegram refuses it whatever the pass does.
+    expect(richMarkdown(`at ![12:37](tg://time?unix=${TIME})\nnext`)).toBe(`at ![12:37](tg://time?unix=${TIME})  \nnext`)
+    // An escaped backslash ends the line as text: main leaves it a soft break.
+    expect((parse('x\\\\\ny').children[0] as any).children.map((c: any) => c.type)).toEqual(['text'])
+  })
+
+  // Guards of what stays: each goes as written.
+  const LEFT: string[] = [
+    '```\nx\ny\n```',
+    '    x\n    y',
+    'run `a\nb` ok',
+    '| a | b |\n|---|---|\n| 1 | 2 |',
+    '# H\n## I',
+    'Title\nmore\n===',
+    '<div>\nx\ny\n</div>',
+    'intro\n<details><summary>S</summary>\n\nbody\n</details>',
+    'intro\n</details>',
+    'intro\n<summary>S</summary> more',
+    'intro\n</summary>',
+    'a<br>\nb',
+    'a<br/>  \nb',
+    'a\n<br>b',
+    'intro\n<tg-math-block>x^2</tg-math-block>\nafter',
+    'intro\n<img src="https://telegram.org/example/photo.jpg">\nafter',
+    'intro\n<tg-thinking>t</tg-thinking>\nafter',
+    'intro\n![](https://telegram.org/example/photo.jpg)\nafter',
+    '[![CI](https://x.y/ci.svg)](https://x.y/ci)\n[![CD](https://x.y/cd.svg)](https://x.y/cd)\ntext under',
+    'intro\n**![](https://telegram.org/example/photo.jpg)**\nafter',
+    'See <a href="https://u">link</a>\nnext',
+    'See <a href="https://u">two\nlines</a> here',
+    'intro\n<tg-thinking>\nline one\nline two\n</tg-thinking>\nafter',
+    'x <aside>a\nb</aside> y',
+    'a <code>x\ny</code> b',
+    'a <pre>x\ny</pre> b',
+    'a <tg-math>x +\ny</tg-math> b',
+    'a <tg-math-block>x +\ny</tg-math-block> b',
+    'two  \nspaces',
+    'back\\\nslash',
+    'one\n\ntwo',
+    'lone\rcr',
+  ]
+
+  test('guards: code, tables, headings, HTML blocks, the line above a <details> or <summary> tag, beside a <br>, a block tag or an image, inside a block element or <code>, <pre>, <tg-math>, a line that already breaks, blank lines and a lone CR go as written', () => {
+    for (const md of LEFT) expect([md, richMarkdown(md)]).toEqual([md, md])
+    // A table right under a paragraph keeps issue 80's blank line, and the
+    // paragraph's line gains no spaces.
+    expect(richMarkdown('para\n| a | b |\n|---|---|')).toBe('para\n\n| a | b |\n|---|---|')
+    for (const name of ['br-end', 'br-start', 'math-block', 'photo', 'math-two-lines', 'code-two-lines', 'above-details']) {
+      const md = BREAK_SHAPES.find(s => s.name === name)!.md
+      expect([name, LEFT.includes(md), richMarkdown(md)]).toEqual([name, true, md])
+    }
+  })
+
+  // Telegram ends a footnote at its first line, so every line inside a
+  // footnote definition goes as written; its $ is still escaped, and the
+  // paragraph after it still gets its spaces.
+  test('guards: every line inside a footnote definition goes as written, a second line right under it and a second paragraph indented under it, its $ still escaped', () => {
+    for (const name of ['footnote', 'footnote-paragraph']) {
+      const md = BREAK_SHAPES.find(s => s.name === name)!.md
+      expect([name, richMarkdown(md)]).toEqual([name, md])
+    }
+    expect(richMarkdown('Text[^1]\n\n[^1]: costs $5\nmore')).toBe('Text[^1]\n\n[^1]: costs \\$5\nmore')
+    expect(richMarkdown('Text[^1]\n\n[^1]: first\n\nnext\nline')).toBe('Text[^1]\n\n[^1]: first\n\nnext  \nline')
+  })
+
+  test('a bare link at a line\'s end gets a break after it and keeps its address', () => {
+    const md = BREAK_SHAPES.find(s => s.name === 'bare-link')!.md
+    expect(richMarkdown(md)).toBe('see https://x.y/z  \nnext')
+    const para = parse(richMarkdown(md)).children[0] as any
+    expect(para.children.map((c: any) => c.type)).toEqual(['text', 'link', 'break', 'text'])
+    expect(para.children[1].url).toBe('https://x.y/z')
+  })
+
+  test('a part counts the spaces in its bytes: a text that fits only without them is cut where they say', () => {
+    const first = 'x'.repeat(20) + '\n' + 'y'.repeat(5)
+    const md = first + '\n\nz'
+    const spaced = 'x'.repeat(20) + '  \n' + 'y'.repeat(5)
+    expect(Buffer.byteLength(md)).toBe(29)
+    expect(richParts(md, { bytes: 29, blocks: 400 })).toEqual([{ rich: spaced, plain: first }, { rich: 'z', plain: 'z' }])
+    expect(richParts(md, { bytes: 31, blocks: 400 })).toEqual([{ rich: spaced + '\n\nz', plain: md }])
+  })
+
+  test('sendRich and editRich send the spaces; the plain fallback and the text reported for each message go as written', async () => {
+    const f = fakeRaw()
+    const reported: string[] = []
+    await sendRich({ raw: f.raw, chatId: '7', text: shape, replyTo: () => undefined, plainChunks: t => [t], progress: progress(), sent: (_, t) => reported.push(t) })
+    expect(f.calls).toEqual([{ method: 'sendRichMessage', params: { chat_id: '7', rich_message: { markdown: 'line  \n• a  \n• b  \nclosing' } } }])
+    expect(reported).toEqual([shape])
+    const plain = fakeRaw(m => (m === 'sendRichMessage' ? rejected : undefined))
+    const plainReported: string[] = []
+    await sendRich({ raw: plain.raw, chatId: '7', text: shape, replyTo: () => undefined, plainChunks: t => [t], progress: progress(), sent: (_, t) => plainReported.push(t) })
+    expect(plain.calls.map(c => [c.method, c.params.text])).toEqual([['sendRichMessage', undefined], ['sendMessage', shape]])
+    expect(plainReported).toEqual([shape])
+    const e = fakeRaw()
+    await editRich({ raw: e.raw, chatId: '7', messageId: 9, text: shape })
+    expect(e.calls).toEqual([{ method: 'editMessageText', params: { chat_id: '7', message_id: 9, rich_message: { markdown: 'line  \n• a  \n• b  \nclosing' } } }])
+    const ep = fakeRaw(m => (m === 'editMessageText' && ep.calls.length === 1 ? rejected : undefined))
+    await editRich({ raw: ep.raw, chatId: '7', messageId: 9, text: shape })
+    expect(ep.calls.map(c => c.params.text ?? (c.params.rich_message as { markdown: string }).markdown)).toEqual(['line  \n• a  \n• b  \nclosing', shape])
   })
 })

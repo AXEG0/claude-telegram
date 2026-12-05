@@ -69,6 +69,7 @@ TELEGRAM_STT_OPENAI_KEY=sk-...
 | ⚠️ **Failed turns** | No hooks, no notice | The bot tells you once when a turn ends on an error, and again when turns work again |
 | 📄 **Messages from files** | Claude types every message out | Claude sends a Markdown file it already wrote as the message, and each message it gets is saved as a file too |
 | 📦 **Bursts** | Each message reaches Claude on its own | Quick texts, a split long paste, and photos with their text arrive as one message, so Claude answers once |
+| 🧵 **Topics** | No topic is read or kept, so in a group with topics an answer lands in General, except a quote reply's first part and its files | Claude answers in the topic each message came from, and typing, the stuck notice and the failed-turn notice go there too |
 | 🗣️ **Your word while Claude works** | Claude Code marks it as not from you, and it stays that way | It comes back marked as yours when the turn ends |
 | 🔐 **Permission prompts** | Sent to everyone on the allowlist | Sent to you alone, and only your tap or `yes <code>` answers |
 | 🗒️ **Logs and diagnostics** | Only stderr, which Claude Code keeps until the plugin has started | A log file, a record of every call to Telegram and rate limit, and one command that prints what happened in a time window |
