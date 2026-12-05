@@ -1,0 +1,4 @@
+[install]
+# 7 days, in seconds: `bun update` and `bun add` resolve only releases at least
+# this old. CI's age and audit rules read it too.
+minimumReleaseAge = 604800
