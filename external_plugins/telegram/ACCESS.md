@@ -55,13 +55,13 @@ Groups are off by default. Opt each one in individually.
 /telegram:access group add -1001654782309
 ```
 
-Supergroup IDs are negative numbers with a `-100` prefix, e.g. `-1001654782309`. They're not shown in the Telegram UI. To find one, either add [@RawDataBot](https://t.me/RawDataBot) to the group temporarily (it dumps a JSON blob including the chat ID), or add your bot and run `/telegram:access` to see recent dropped-from groups.
+Supergroup IDs are negative numbers with a `-100` prefix, e.g. `-1001654782309`. To find one, add your bot to the group, then send `/group` to the bot in your private chat with it and pick the group from the list Telegram shows: the bot answers with the `/telegram:access group add <id>` line to run in Claude Code, and keeps nothing. Picking a group already on the allowlist says so. Only a sender on `allowFrom` gets the button. Adding [RawDataBot](https://t.me/RawDataBot) to the group temporarily also works (it dumps a JSON blob including the chat ID).
 
 With the default `requireMention: true`, the bot responds only when @mentioned or replied to. Pass `--no-mention` to process every message, or `--allow id1,id2` to restrict which members can trigger it.
 
 A group's settings cover all its topics. In a group with topics, the server records each topic's number and name from the notices of a topic's creation, rename, close and reopen, in every allowlisted group, one that needs a mention included, while a group that needs a mention drops the notices themselves, as it drops a pin (see the README's [Topics](./README.md#topics)).
 
-When Telegram moves a group to a new ID, as it does when a group becomes a supergroup, a send, edit or reaction to the old ID fails naming the new one and the command that allowlists it with the old group's settings, such as `group add <new id> --no-mention --allow <ids>`; an entry in a shape the command cannot write is named for copying in `access.json` by hand. Until then the group's new messages are dropped, since the new ID has no entry. Keep the old ID on the allowlist: while it stays and the new ID is allowlisted, a send to the old ID fails saying a new message to that group goes to the new ID, with no command; once the old ID is removed, such a send is refused as any group not on the list is, naming `group add` for the old ID.
+When Telegram moves a group to a new ID, as it does when a group becomes a supergroup, a send, edit or reaction to the old ID fails naming the new one and the command that allowlists it with the old group's settings, such as `group add <new id> --no-mention --allow <ids>`; an entry in a shape the command cannot write is named for copying in `access.json` by hand. Until then the group's new messages are dropped, since the new ID has no entry. Picking the group with `/group` shows the new ID, but its line is the plain `group add`, which does not keep the old group's settings; admit a moved group with the command a send to the old ID names, or with `group add <new id>` and the old entry's `--no-mention` and `--allow` flags. Keep the old ID on the allowlist: while it stays and the new ID is allowlisted, a send to the old ID fails saying a new message to that group goes to the new ID, with no command; once the old ID is removed, such a send is refused as any group not on the list is, naming `group add` for the old ID.
 
 A press on [answer buttons](./README.md#button-presses) Claude put under a message in the group counts from any member the group admits, with no mention needed. The first press answers for everyone.
 
@@ -122,7 +122,7 @@ Neither applies to a reply to [another bot](#other-bots), with files or none: it
 
 | Command | Effect |
 | --- | --- |
-| `/telegram:access` | Print current state: policy, allowlist, pending pairings, enabled groups. |
+| `/telegram:access` | Print current state: policy, allowlist, pending pairings, enabled groups, and how to find a group's ID with `/group`. |
 | `/telegram:access pair a4f91c` | Approve pairing code `a4f91c`. Adds the sender to `allowFrom` and sends a confirmation on Telegram. |
 | `/telegram:access deny a4f91c` | Discard a pending code. The sender is not notified. |
 | `/telegram:access allow 412587349` | Add a user ID directly. Takes a numeric ID only. |

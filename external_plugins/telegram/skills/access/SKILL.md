@@ -102,6 +102,9 @@ Parse `$ARGUMENTS` (space-separated). If empty or unrecognized, show status.
    server admits nobody from it". When `botUsernames` is present and not a
    plain object (a string, an array, a number), show it as "not a map: the
    server uses none of it".
+5. Show how to find a group's id: send `/group` to the bot in a private chat
+   with it and pick the group; the bot answers with the `group add` line to
+   type here.
 
 ### `pair <code>`
 

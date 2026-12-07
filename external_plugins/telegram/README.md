@@ -102,6 +102,8 @@ See **[ACCESS.md](./ACCESS.md)** for DM policies, groups, mention detection, del
 
 Quick reference: IDs are **numeric user IDs** (get yours from [@userinfobot](https://t.me/userinfobot)). The default policy is `pairing`. `ackReaction` accepts Telegram's fixed set of reaction emoji.
 
+To admit a group, add the bot to it, send `/group` to the bot in your private chat with it and pick the group: the bot answers with the `/telegram:access group add <id>` line to run in Claude Code, and keeps nothing. Only a sender on `allowFrom` gets the button. For a group Telegram moved, the command a send to its old ID names, as the next paragraph says, keeps the old group's settings, which the picked line does not; see [ACCESS.md](./ACCESS.md#groups).
+
 A send, edit or reaction to a group Telegram moved to a new ID, as it does when a group becomes a supergroup, fails naming the new ID and the command that allowlists it with the old group's settings, and asks that the old ID stay on the allowlist, so a later send to it still names the new one; once the new ID is allowlisted, such a send says a new message goes there; see [ACCESS.md](./ACCESS.md#groups).
 
 ## Other bots
@@ -346,7 +348,9 @@ messages reach Claude as a `<channel source="plugin:telegram:telegram" chat_id="
 tag around the message's text or caption, a rich message's read as Markdown
 whether or not rich messages are on, with further attributes for what the
 message carries. A message of any other kind reaches Claude by name, so nothing
-the server admits is dropped. A message whose content holds words, typed,
+the server admits is dropped, apart from a group picked after `/group`, which
+the server answers itself (see [ACCESS.md](./ACCESS.md#groups)). A message
+whose content holds words, typed,
 spoken or in a caption, also carries `text_path`, a file holding exactly the
 text inside the tag (see [Text as a file](#text-as-a-file)). In a group with
 topics, or a private chat with topics, a message in a topic also carries
@@ -1315,11 +1319,12 @@ conflict (409) has its own line. The server asks Telegram for its own list of
 update kinds, the twenty grammY asked for up to version 1.41 and reactions, so a
 grammY release that adds kinds changes nothing it receives.
 
-The replies to `/start`, `/help` and `/status`, the pairing reply, and the
-answers and edits after a tap run beside the update loop, so a call Telegram
-never answers holds up no message. A pairing reply still on its way when the
-server restarts is lost, and the sender writes again. Sends from the tools keep
-grammY's own limit of 500 seconds.
+The replies to `/start`, `/help`, `/status` and `/group`, the pairing reply,
+the answer to a group picked after `/group`, and the answers and edits after a
+tap run beside the update loop, so a call Telegram never answers holds up no
+message. A pairing reply still on its way when the server restarts is lost, and
+the sender writes again. Sends from the tools keep grammY's own limit of 500
+seconds.
 
 ## Flood control
 
