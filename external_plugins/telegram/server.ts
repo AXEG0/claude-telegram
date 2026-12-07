@@ -16,7 +16,7 @@ import {
   CallToolRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
-import { Bot, BotError, Context, GrammyError, InlineKeyboard, InputFile, InputMediaBuilder } from 'grammy'
+import { Bot, BotError, Context, GrammyError, InlineKeyboard, InputFile, InputMediaBuilder, Keyboard } from 'grammy'
 import type { Message, ReactionTypeEmoji, Update } from 'grammy/types'
 import { randomBytes } from 'crypto'
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, renameSync, realpathSync, chmodSync } from 'fs'
@@ -240,6 +240,7 @@ const COMMANDS = [
   { command: 'start', description: 'Welcome and setup guide' },
   { command: 'help', description: 'What this bot can do' },
   { command: 'status', description: 'Check your pairing status' },
+  { command: 'group', description: "Find a group's ID to admit it" },
 ]
 const COMMAND_SCOPE = { scope: { type: 'all_private_chats' as const } }
 // The record of the session's replies and edits whose outcome is unknown,
@@ -2122,9 +2123,19 @@ bot.command('help', async ctx => {
     `Messages you send here route to a paired Claude Code session. ` +
     `Text and photos are forwarded; replies and reactions come back.\n\n` +
     `/start — pairing instructions\n` +
-    `/status — check your pairing state`
+    `/status — check your pairing state\n` +
+    `/group — find a group's ID to admit it`
   ))
 })
+
+// What /status and /group answer a sender the command gate lets through who
+// is not on allowFrom: the sender's pending pairing code, or how to get one.
+function unpaired(access: Access, senderId: string): string {
+  for (const [code, p] of Object.entries(access.pending)) {
+    if (p.senderId === senderId) return `Pending pairing — run in Claude Code:\n\n/telegram:access pair ${code}`
+  }
+  return `Not paired. Send me a message to get a pairing code.`
+}
 
 bot.command('status', async ctx => {
   const gated = dmCommandGate(ctx)
@@ -2137,16 +2148,57 @@ bot.command('status', async ctx => {
     return
   }
 
-  for (const [code, p] of Object.entries(access.pending)) {
-    if (p.senderId === senderId) {
-      beside('/status reply', () => ctx.reply(
-        `Pending pairing — run in Claude Code:\n\n/telegram:access pair ${code}`
-      ))
-      return
-    }
-  }
+  const text = unpaired(access, senderId)
+  beside('/status reply', () => ctx.reply(text))
+})
 
-  beside('/status reply', () => ctx.reply(`Not paired. Send me a message to get a pairing code.`))
+// /group finds a group's id through Telegram's own chat picker. A sender on
+// allowFrom gets a one-time keyboard of one button, which opens Telegram's
+// list of the sender's groups and supergroups that the bot is a member of;
+// picking one sends the bot a chat_shared message, answered below. Any other
+// sender the command gate lets through, which under pairing is anyone, gets
+// what /status answers a sender who is not paired, and no button. In a group,
+// /group ends at the command gate with nothing sent, as the other commands do.
+// The button asks for no title, username or photo, and nothing is kept.
+const GROUP_PICK = 1
+bot.command('group', async ctx => {
+  const gated = dmCommandGate(ctx)
+  if (!gated) return
+  const { access, senderId } = gated
+  if (!listed(access.allowFrom, senderId)) {
+    const text = unpaired(access, senderId)
+    beside('/group reply', () => ctx.reply(text))
+    return
+  }
+  const keyboard = new Keyboard()
+    .requestChat('Pick a group', GROUP_PICK, { chat_is_channel: false, bot_is_member: true })
+    .oneTime()
+  beside('/group reply', () => ctx.reply('Pick the group to admit; add me to it first if it is not listed.', { reply_markup: keyboard }))
+})
+
+// The answer to a group picked after /group, in the same private chat, the
+// keyboard removed: the access command that admits the group, in the shape of
+// the pairing reply, or, for a group that has an entry, that it is already on
+// the allowlist, with no command. A group has an entry when groups holds one
+// for it, the check admitted() makes; an id on allowFrom alone, or a groups
+// key set to null, is none. Only a sender whose private message would be
+// admitted gets an answer, read-only, as with an edit or a reaction: it never
+// pairs, never writes access.json, writes no line in the record of arrivals
+// and hands nothing to the session. Any other chat_shared ends here, dropped,
+// and never reaches the catch-all message handler, whose gate would pair its
+// sender. With access pinned at start (TELEGRAM_ACCESS_MODE=static), a line of
+// its own after the command says the change waits for a restart, so the
+// command's line holds the command alone. Telegram sends a chat_shared only
+// for a button the bot sent, and the bot sends one only after /group.
+const PINNED_PICK = 'This server reads access.json only at its start (TELEGRAM_ACCESS_MODE=static), so the change reaches it once the session restarts, and until then a pick of this group shows this line again.'
+bot.on('message:chat_shared', async ctx => {
+  const access = loadAccess()
+  if (ctx.chat.type !== 'private' || !admitted(access, ctx)) return
+  const id = String(ctx.message.chat_shared.chat_id)
+  const text = access.groups[id]
+    ? `Group ${id} is already on the allowlist.`
+    : `Run in Claude Code:\n\n/telegram:access group add ${id}${STATIC ? `\n\n${PINNED_PICK}` : ''}`
+  beside('group pick answer', () => ctx.reply(text, { reply_markup: { remove_keyboard: true } }))
 })
 
 // Why a press's start line closes with nothing handed over: the record of
