@@ -350,12 +350,12 @@ whether or not rich messages are on, with further attributes for what the
 message carries. A message of any other kind reaches Claude by name, so nothing
 the server admits is dropped, apart from a group picked after `/group`, which
 the server answers itself (see [ACCESS.md](./ACCESS.md#groups)). A message
-whose content holds words, typed,
-spoken or in a caption, also carries `text_path`, a file holding exactly the
-text inside the tag (see [Text as a file](#text-as-a-file)). In a group with
-topics, or a private chat with topics, a message in a topic also carries
-`message_thread_id`, the topic's number, and `topic_name` when the [record of
-topics](#topics) knows the name; a message in General carries neither.
+whose content holds words, typed, spoken or in a caption, also carries
+`text_path`, a file holding exactly the text inside the tag (see [Text as a
+file](#text-as-a-file)). In a group with topics, or a private chat with topics,
+a message in a topic also carries `message_thread_id`, the topic's number, and
+`topic_name` when the [record of topics](#topics) knows the name; a message in
+General carries neither.
 
 ### Rich messages and other kinds
 
