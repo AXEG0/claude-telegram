@@ -27,6 +27,10 @@ const PICKED = -(10 ** 12 + 3517)
 const ADMITTED = -(10 ** 12 + 2963)
 const OLD = -4073
 const MOVED = -(10 ** 12 + 4073)
+// A group id kept on allowFrom alone, and one under a groups key set to
+// null: neither is an entry, since admitted() drops their messages.
+const ALONE = -(10 ** 12 + 5821)
+const NULLED = -(10 ** 12 + 6197)
 const supergroup = (id: number) => ({ id, type: 'supergroup', title: 'g' })
 
 // Update and message ids grow across the file, so the record of arrivals
@@ -212,6 +216,19 @@ test('a pick from a sender not on allowFrom, or under a disabled policy, sends n
   expect(recorded(off, mine)).toEqual([])
   await t.close()
 }, 30000)
+
+test('a group id on allowFrom alone, or under a groups key set to null, has no entry: its pick gets the line that admits it', async () => {
+  const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1', String(ALONE)], groups: { [String(NULLED)]: null } })
+  const s = start(dir, fixture.argv, LIVE)
+  await s.ready()
+  deliver(dir, [pick(OWNER, ALONE)])
+  await until(() => sends(dir).length === 1, 8000)
+  expect(sends(dir)[0]!.payload).toEqual({ chat_id: OWNER.id, text: ADD(ALONE), reply_markup: REMOVED })
+  deliver(dir, [pick(OWNER, NULLED)])
+  await until(() => sends(dir).length === 2)
+  expect(sends(dir)[1]!.payload).toEqual({ chat_id: OWNER.id, text: ADD(NULLED), reply_markup: REMOVED })
+  await s.close()
+}, 20000)
 
 test('with access pinned at start, the restart note follows the command on a line of its own, and a group access.json gained since the start gets that line again', async () => {
   const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: { [String(ADMITTED)]: { requireMention: true, allowFrom: [] } } })
