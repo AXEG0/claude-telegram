@@ -971,7 +971,9 @@ tool calls, and turn ends.
   that runs a turn on a schedule shorter than the idle time, such as a heartbeat
   every 30 minutes; a session that can sit idle longer than that gets the alert
   each time it does. The time counts from the server's start, so a new session
-  waits the full time, and leaves out the time a permission prompt waits.
+  waits the full time, and leaves out the time a permission prompt waits,
+  unless `TELEGRAM_HEALTH_CHAT` is set while the prompt reaches no one on
+  Telegram: then a session waiting on the terminal alone is idle to it.
 
 Each alert goes once per silence and once per chat, with Telegram's notification.
 "✅ Back to normal: Claude is active again." goes once to each chat that got an

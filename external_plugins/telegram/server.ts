@@ -982,8 +982,11 @@ mcp.setNotificationHandler(
   async ({ params }) => {
     const { request_id, tool_name, description, input_preview } = params
     // The prompt waits in the terminal too, with or without an owner chat.
+    // The idle clock leaves its wait out, unless a health chat is set while
+    // the prompt reaches no one on Telegram: then a session that waits on the
+    // terminal alone is idle to the health chat.
     typing.pause()
-    idle?.pause()
+    if (ASKER || !ALERTS.health) idle?.pause()
     if (!ASKER) return
     pendingPermissions.set(request_id, { tool_name, description, input_preview })
     const text = `🔐 Permission: ${tool_name}`

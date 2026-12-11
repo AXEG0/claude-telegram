@@ -222,6 +222,27 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await channel.close()
   }, 35000)
 
+  test('a permission prompt the owner gets holds the health chat\'s idle alert, and one that reaches no one on Telegram does not', async () => {
+    const ask = { request_id: 'fghij', tool_name: 'Write', description: 'Write a file', input_preview: '{"file_path":"/w/b.txt"}' }
+    const sent = (dir: string, chat: string) => calls(dir).filter(c => c.method === 'sendMessage' && c.payload.chat_id === chat)
+    const held = state()
+    const owned = start(held, fixture.argv, { TELEGRAM_ALERT_CHAT: '1', TELEGRAM_HEALTH_CHAT: '77', TELEGRAM_ALERT_IDLE_MINUTES: '0.1' })
+    await owned.ready()
+    owned.notify('notifications/claude/channel/permission_request', ask)
+    await until(() => sent(held, '1').length > 0, 2 * REFRESH_MS + 4000)
+    expect(sent(held, '1')[0]!.payload.text).toBe('🔐 Permission: Write')
+    await wait(6000 + 2 * REFRESH_MS + 4000)
+    expect(sent(held, '77')).toEqual([])
+    await owned.close()
+    const lone = state()
+    const alone = start(lone, fixture.argv, { TELEGRAM_HEALTH_CHAT: '77', TELEGRAM_ALERT_IDLE_MINUTES: '0.1' })
+    await alone.ready()
+    alone.notify('notifications/claude/channel/permission_request', ask)
+    await until(() => sent(lone, '77').length > 0, 6000 + 2 * REFRESH_MS + 4000)
+    expect(sent(lone, '77').map(c => c.payload.text)).toEqual([idleText(6000)])
+    await alone.close()
+  }, 60000)
+
   test('a send-only instance never sends the idle alert', async () => {
     const dir = state()
     const sender = start(dir, ['claude', 'mcp', 'list'], { TELEGRAM_ALERT_CHAT: '77', TELEGRAM_ALERT_IDLE_MINUTES: '0.01' })
