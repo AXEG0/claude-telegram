@@ -91,7 +91,8 @@ The server reads `.env` in its state directory when it starts, so a change takes
 | `TELEGRAM_STT_MODEL` | The transcription model, `gpt-transcribe` unless set. |
 | `TELEGRAM_STT_LANGUAGES` | Languages to pin, comma-separated, such as `en,zh`. |
 | `TELEGRAM_STUCK_MINUTES` | Minutes a turn goes without activity before the [stuck notice](#stuck-alerts), `10` unless set. |
-| `TELEGRAM_ALERT_CHAT` | The owner's chat ID, the owner's own user ID. It turns on the [idle alert](#stuck-alerts) and receives it, the [permission prompts](#permission-prompts), which only the owner answers, the notices of what the permission hook allowed, and the notices that would go to [another bot](#other-bots), the [failure notice](#failed-turns) included. It also names whose own words come back when they reach a working session (see [While Claude works](#while-claude-works)). |
+| `TELEGRAM_ALERT_CHAT` | The owner's chat ID, the owner's own user ID. It turns on the [idle alert](#stuck-alerts) and receives it unless `TELEGRAM_HEALTH_CHAT` is set, the [permission prompts](#permission-prompts), which only the owner answers, the notices of what the permission hook allowed, and the notices that would go to [another bot](#other-bots), the [failure notice](#failed-turns) included. It also names whose own words come back when they reach a working session (see [While Claude works](#while-claude-works)). |
+| `TELEGRAM_HEALTH_CHAT` | A chat ID that gets the [idle alert](#stuck-alerts) and its "Back to normal" in place of `TELEGRAM_ALERT_CHAT`, such as the chat of someone who watches the session's health without owning it. It turns the idle alert on by itself and gets nothing else: no permission prompt, no notice of what the permission hook allowed, no notice of a bot's turn, and its sender's words never count as the owner's. Unset, the idle alert goes to `TELEGRAM_ALERT_CHAT`. Telegram lets the bot reach a person only once they have written to it. |
 | `TELEGRAM_ALERT_IDLE_MINUTES` | Minutes the session goes without activity before the idle alert, `45` unless set. |
 | `TELEGRAM_ACCESS_MODE` | `static` pins access to `access.json` as it was at start; see [ACCESS.md](./ACCESS.md). |
 | `TELEGRAM_STATE_DIR` | The state directory, set in the shell environment. A directory per instance runs several bots on one machine, each with its own token and allowlist. |
@@ -961,11 +962,12 @@ tool calls, and turn ends.
   next answer, or the turn's clean end, after it, not at the call's end nor at
   the next call of the same answer. A typing chat that is [another bot's](#other-bots) has its notice go
   to `TELEGRAM_ALERT_CHAT` instead.
-- **The idle alert** goes to `TELEGRAM_ALERT_CHAT`, when the session shows no
+- **The idle alert** goes to `TELEGRAM_HEALTH_CHAT`, or to `TELEGRAM_ALERT_CHAT`
+  when that is unset, when the session shows no
   activity at all for 45 minutes (`TELEGRAM_ALERT_IDLE_MINUTES`), whether or not
   a turn is typing: "⚠️ No activity in this Claude Code session for 45 minutes:
-  no prompt, tool call or turn end. It may be stuck." It is off unless that chat
-  is set, and runs only in the server that polls the bot. It suits a session
+  no prompt, tool call or turn end. It may be stuck." It is off unless one of
+  those chats is set, and runs only in the server that polls the bot. It suits a session
   that runs a turn on a schedule shorter than the idle time, such as a heartbeat
   every 30 minutes; a session that can sit idle longer than that gets the alert
   each time it does. The time counts from the server's start, so a new session

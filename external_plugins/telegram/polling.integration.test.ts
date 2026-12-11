@@ -8,7 +8,7 @@ import fixture from './fixtures/channel-argv.json'
 import { SENDS } from './fixtures/sends.ts'
 import { AGENT_TICK_MS, appendAgentEvent, agentEventFile, CHAT_GAP_MS } from './agents.ts'
 import { appendPermit, permitDetail, permitFile, permitText, type PermitEvent } from './permit.ts'
-import { idleText, NO_OWNER, RECOVERED_TEXT, stuckText } from './alerts.ts'
+import { idleText, NO_OWNER, NO_OWNER_BUT_HEALTH, RECOVERED_TEXT, stuckText } from './alerts.ts'
 import { NO_ASKS } from './asks.ts'
 import { REFRESH_MS } from './typing.ts'
 import { MAX_WAIT_MS } from './batch.ts'
@@ -188,6 +188,40 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await channel.close()
   }, 35000)
 
+  test('with a health chat, the idle alert and its back to normal go there alone, and the owner chat keeps what the hook allowed', async () => {
+    const dir = state()
+    const channel = start(dir, fixture.argv, { TELEGRAM_ALERT_CHAT: '1', TELEGRAM_HEALTH_CHAT: '77', TELEGRAM_ALERT_IDLE_MINUTES: '0.1' })
+    await channel.ready()
+    const sent = (chat: string) => calls(dir).filter(c => c.method === 'sendMessage' && c.payload.chat_id === chat)
+    await until(() => sent('77').length > 0, 6000 + 2 * REFRESH_MS + 4000)
+    expect(sent('77')[0]!.payload.text).toBe(idleText(6000))
+    // What the hook allowed still goes to the owner chat, and never to the health chat.
+    const ev: PermitEvent = { t: Date.now(), event: 'allowed', tool_name: 'Bash', description: 'List the work folder', command: 'ls -la /w', agent_type: 'general-purpose' }
+    appendPermit(permitFile(dir, channel.child.pid!), ev)
+    await until(() => sent('1').length > 0, 2 * REFRESH_MS + 4000)
+    expect(sent('1').map(c => c.payload.text)).toEqual([permitText(ev)])
+    await wait(50)
+    mkdirSync(join(dir, 'turns'), { recursive: true })
+    writeFileSync(join(dir, 'turns', `answer-${channel.child.pid}`), String(Date.now()))
+    await until(() => sent('77').length > 1, 2 * REFRESH_MS + 4000)
+    await wait(REFRESH_MS + 500)
+    expect(sent('77').map(c => c.payload.text)).toEqual([idleText(6000), RECOVERED_TEXT])
+    expect(sent('1').map(c => c.payload.text)).toEqual([permitText(ev)])
+    expect(calls(dir).filter(c => c.method === 'sendMessage' && !['1', '77'].includes(c.payload.chat_id))).toEqual([])
+    await channel.close()
+  }, 35000)
+
+  test('a health chat alone turns the idle alert on, with no owner chat', async () => {
+    const dir = state()
+    const channel = start(dir, fixture.argv, { TELEGRAM_HEALTH_CHAT: '77', TELEGRAM_ALERT_IDLE_MINUTES: '0.1' })
+    await channel.ready()
+    const alerts = () => calls(dir).filter(c => c.method === 'sendMessage' && c.payload.chat_id === '77')
+    await until(() => alerts().length > 0, 6000 + 2 * REFRESH_MS + 4000)
+    expect(alerts()[0]!.payload.text).toBe(idleText(6000))
+    expect(channel.stderr()).toContain(`TELEGRAM_ALERT_CHAT is not set; ${NO_OWNER_BUT_HEALTH}`)
+    await channel.close()
+  }, 35000)
+
   test('a send-only instance never sends the idle alert', async () => {
     const dir = state()
     const sender = start(dir, ['claude', 'mcp', 'list'], { TELEGRAM_ALERT_CHAT: '77', TELEGRAM_ALERT_IDLE_MINUTES: '0.01' })
@@ -256,6 +290,23 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     const dir = state(PEERS)
     writeFileSync(join(dir, 'inbound.json'), updates(dm(OWNER, 1, 'from the owner'), dm(BOT, 2, 'from the other bot')))
     const channel = start(dir, fixture.argv, { TELEGRAM_ALERT_CHAT: '1', TELEGRAM_STUCK_MINUTES: '0.01' })
+    await channel.ready()
+    const notices = () => calls(dir).filter(c => c.method === 'sendMessage' && c.payload.chat_id === '1')
+    await until(() => notices().length > 0, 2 * REFRESH_MS + 4000)
+    mkdirSync(join(dir, 'turns'), { recursive: true })
+    writeFileSync(join(dir, 'turns', `pid-${channel.child.pid}`), String(Date.now()))
+    writeFileSync(join(dir, 'turns', `answer-${channel.child.pid}`), String(Date.now()))
+    await until(() => notices().some(c => c.payload.text === RECOVERED_TEXT), 2 * REFRESH_MS + 4000)
+    await wait(REFRESH_MS + 500)
+    expect(notices().map(c => c.payload.text)).toEqual([stuckText(600), RECOVERED_TEXT])
+    expect(calls(dir).filter(c => c.method === 'sendMessage' && c.payload.chat_id !== '1')).toEqual([])
+    await channel.close()
+  }, 25000)
+
+  test('with a health chat, a bot\'s stuck notice and its back to normal still go to the owner chat alone', async () => {
+    const dir = state(PEERS)
+    writeFileSync(join(dir, 'inbound.json'), updates(dm(BOT, 1, 'from the other bot')))
+    const channel = start(dir, fixture.argv, { TELEGRAM_ALERT_CHAT: '1', TELEGRAM_HEALTH_CHAT: '77', TELEGRAM_STUCK_MINUTES: '0.01' })
     await channel.ready()
     const notices = () => calls(dir).filter(c => c.method === 'sendMessage' && c.payload.chat_id === '1')
     await until(() => notices().length > 0, 2 * REFRESH_MS + 4000)

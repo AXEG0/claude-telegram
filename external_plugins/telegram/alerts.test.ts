@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { alertConfig, createIdleAlarm, duration, idleText, IDLE_MINUTES, NO_OWNER, RECOVERED_TEXT, STUCK_MINUTES, stuckText } from './alerts.ts'
+import { alertConfig, createIdleAlarm, duration, idleText, IDLE_MINUTES, NO_OWNER, NO_OWNER_BUT_HEALTH, RECOVERED_TEXT, STUCK_MINUTES, stuckText } from './alerts.ts'
 import { PROMPT_GRACE_MS } from './typing.ts'
 
 const MIN = 60_000
@@ -42,6 +42,36 @@ describe('alertConfig', () => {
     expect(c.warnings).toEqual([`telegram channel: TELEGRAM_ALERT_CHAT=@owner is not a chat id; ${NO_OWNER}\n`])
     expect(NO_OWNER).toContain('permission hook allowed')
     expect(NO_OWNER).toContain('permission prompts are answered only in the terminal')
+  })
+
+  test('a health chat is named apart from the owner chat, and the owner chat stays as it was', () => {
+    expect(alertConfig({ TELEGRAM_ALERT_CHAT: '1', TELEGRAM_HEALTH_CHAT: ' 77 ' })).toEqual({
+      capMs: 10 * MIN, owner: '1', health: '77', idleMs: 45 * MIN, warnings: [],
+    })
+    expect(alertConfig({ TELEGRAM_ALERT_CHAT: '1', TELEGRAM_HEALTH_CHAT: '-1001234' }).health).toBe('-1001234')
+  })
+
+  test('a health chat alone keeps the idle alert and its time, with no owner chat', () => {
+    expect(alertConfig({ TELEGRAM_HEALTH_CHAT: '77', TELEGRAM_ALERT_IDLE_MINUTES: '0.5' })).toEqual({
+      capMs: 10 * MIN, health: '77', idleMs: 30_000, warnings: [],
+    })
+  })
+
+  test('a health chat that is not a chat id is none, and says where the idle alert goes instead', () => {
+    const c = alertConfig({ TELEGRAM_ALERT_CHAT: '1', TELEGRAM_HEALTH_CHAT: '@watcher' })
+    expect(c.health).toBeUndefined()
+    expect(c.owner).toBe('1')
+    expect(c.warnings).toEqual(['telegram channel: TELEGRAM_HEALTH_CHAT=@watcher is not a chat id; the idle alert goes to TELEGRAM_ALERT_CHAT\n'])
+    expect(alertConfig({ TELEGRAM_HEALTH_CHAT: '@watcher' }).warnings).toEqual(['telegram channel: TELEGRAM_HEALTH_CHAT=@watcher is not a chat id; the idle alert is off\n'])
+  })
+
+  test('an alert chat that is not a chat id beside a health chat says the idle alert stays on', () => {
+    const c = alertConfig({ TELEGRAM_ALERT_CHAT: '@owner', TELEGRAM_HEALTH_CHAT: '77' })
+    expect(c.owner).toBeUndefined()
+    expect(c.health).toBe('77')
+    expect(c.warnings).toEqual([`telegram channel: TELEGRAM_ALERT_CHAT=@owner is not a chat id; ${NO_OWNER_BUT_HEALTH}\n`])
+    expect(NO_OWNER_BUT_HEALTH).not.toContain('idle alert')
+    expect(NO_OWNER_BUT_HEALTH).toContain('permission prompts are answered only in the terminal')
   })
 })
 

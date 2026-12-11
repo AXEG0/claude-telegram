@@ -9,10 +9,14 @@
 // - The idle backstop: no activity at all for TELEGRAM_ALERT_IDLE_MINUTES (45
 //   unless set), whether or not a turn types. It catches a session that hangs
 //   with no message waiting, so it suits a session that runs a turn on a
-//   schedule, such as a heartbeat every 30 minutes. It runs only with an owner
-//   chat, only in the server that polls, and goes to the owner chat.
+//   schedule, such as a heartbeat every 30 minutes. It runs only with a chat to
+//   tell, only in the server that polls, and goes to the health chat, or to the
+//   owner chat with none.
 //
-// TELEGRAM_ALERT_CHAT names the owner chat. The first sign after either
+// TELEGRAM_ALERT_CHAT names the owner chat. TELEGRAM_HEALTH_CHAT names the
+// health chat, which gets the idle alert and its back to normal alone, and
+// nothing else: no permission prompt, no answer, no owner's words and no
+// notice that stands in for a bot's chat. The first sign after either
 // notice that Claude's model answered, the first tool call of a model answer
 // (hooks/answer.ts) or a turn that ends without an error, sends one "back to
 // normal" message to each chat that got one. A prompt, a tool call's end and
@@ -30,13 +34,19 @@ export const IDLE_MINUTES = 45
 
 // What goes missing without an owner chat.
 export const NO_OWNER = `the idle alert is off, ${NO_ASKS}, and the notices of what the permission hook allowed and of a bot's turn go nowhere`
+// What goes missing without an owner chat while a health chat keeps the idle alert.
+export const NO_OWNER_BUT_HEALTH = `${NO_ASKS}, and the notices of what the permission hook allowed and of a bot's turn go nowhere`
 
 export type AlertConfig = {
   capMs: number
-  // The owner's chat, from TELEGRAM_ALERT_CHAT: the idle alert, permission
-  // prompts (see asks.ts), the notices of what the permission hook allowed
-  // (see permit.ts), and a bot's notices.
+  // The owner's chat, from TELEGRAM_ALERT_CHAT: the idle alert without a
+  // health chat, permission prompts (see asks.ts), the notices of what the
+  // permission hook allowed (see permit.ts), and a bot's notices.
   owner?: string
+  // The health chat, from TELEGRAM_HEALTH_CHAT: the idle alert and its back to
+  // normal, in the owner chat's place, and nothing else. Set only when that
+  // variable names a chat; without it they go to the owner chat.
+  health?: string
   idleMs: number
   warnings: string[]
 }
@@ -52,13 +62,21 @@ export function alertConfig(env: NodeJS.ProcessEnv = process.env): AlertConfig {
     return fallback
   }
   const capMs = minutes('TELEGRAM_STUCK_MINUTES', STUCK_MINUTES) * 60_000
-  const chat = env.TELEGRAM_ALERT_CHAT?.trim()
-  if (!chat) return { capMs, idleMs: IDLE_MINUTES * 60_000, warnings }
-  if (!/^-?\d+$/.test(chat)) {
-    warnings.push(`telegram channel: TELEGRAM_ALERT_CHAT=${chat} is not a chat id; ${NO_OWNER}\n`)
-    return { capMs, idleMs: IDLE_MINUTES * 60_000, warnings }
+  const chatOf = (name: string) => {
+    const raw = env[name]?.trim()
+    return { raw, id: raw && /^-?\d+$/.test(raw) ? raw : undefined }
   }
-  return { capMs, owner: chat, idleMs: minutes('TELEGRAM_ALERT_IDLE_MINUTES', IDLE_MINUTES) * 60_000, warnings }
+  const owner = chatOf('TELEGRAM_ALERT_CHAT')
+  const health = chatOf('TELEGRAM_HEALTH_CHAT')
+  if (owner.raw && !owner.id) {
+    warnings.push(`telegram channel: TELEGRAM_ALERT_CHAT=${owner.raw} is not a chat id; ${health.id ? NO_OWNER_BUT_HEALTH : NO_OWNER}\n`)
+  }
+  if (health.raw && !health.id) {
+    warnings.push(`telegram channel: TELEGRAM_HEALTH_CHAT=${health.raw} is not a chat id; the idle alert ${owner.id ? 'goes to TELEGRAM_ALERT_CHAT' : 'is off'}\n`)
+  }
+  // The idle time is read only when the idle alert has a chat to go to.
+  const idleMs = (health.id ?? owner.id) ? minutes('TELEGRAM_ALERT_IDLE_MINUTES', IDLE_MINUTES) * 60_000 : IDLE_MINUTES * 60_000
+  return { capMs, ...(owner.id ? { owner: owner.id } : {}), ...(health.id ? { health: health.id } : {}), idleMs, warnings }
 }
 
 export function duration(ms: number): string {

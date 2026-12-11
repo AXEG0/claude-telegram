@@ -45,7 +45,7 @@ import { createTexts } from './inbound-text.ts'
 import { createTextMemory, editEvent } from './edit.ts'
 import { opening, reactionEvent } from './reaction.ts'
 import { channelMode, UPDATE_KINDS } from './polling.ts'
-import { alertConfig, createIdleAlarm, idleText, NO_OWNER, RECOVERED_TEXT, stuckText } from './alerts.ts'
+import { alertConfig, createIdleAlarm, idleText, NO_OWNER, NO_OWNER_BUT_HEALTH, RECOVERED_TEXT, stuckText } from './alerts.ts'
 import { channelState, filesArgument, filesLine, readTextFiles, stateRefusal, textArgument, TEXT_FILES_MAX, type FileText } from './textfiles.ts'
 import { allowlisted, asText, BOT_CAPTION_MAX, botReply, captionLength, CHAT_ID, chunk, createBotLookup, createConfirm, createPeers, groupMoved, listed, notAllowlisted, noticeChat, notNumeric, sendStyle, telegramTrim } from './bots.ts'
 import { cleanFiles, createFailureWatch, failureFiles, HOLD_MS, readClean } from './failures.ts'
@@ -289,8 +289,12 @@ const ALERTS = alertConfig()
 for (const warning of ALERTS.warnings) process.stderr.write(warning)
 // The owner's chat, TELEGRAM_ALERT_CHAT.
 const OWNER = ALERTS.owner
+// The chat the idle alert and its back to normal go to: TELEGRAM_HEALTH_CHAT,
+// or the owner's chat without it. It gets nothing else: every other notice,
+// prompt and check below names OWNER or ASKER. See alerts.ts.
+const HEALTH = ALERTS.health ?? OWNER
 if (POLLING && !OWNER && !process.env.TELEGRAM_ALERT_CHAT?.trim()) {
-  process.stderr.write(`telegram channel: TELEGRAM_ALERT_CHAT is not set; ${NO_OWNER}\n`)
+  process.stderr.write(`telegram channel: TELEGRAM_ALERT_CHAT is not set; ${ALERTS.health ? NO_OWNER_BUT_HEALTH : NO_OWNER}\n`)
 }
 // The owner, who alone gets and answers permission prompts. See asks.ts.
 const ASKER = askOwner(OWNER)
@@ -368,12 +372,12 @@ const typing = createTyping({
 })
 // Only the server that polls watches for a session gone idle: any other
 // instance belongs to a probe or a session that is not the channel.
-const idle = POLLING && OWNER ? createIdleAlarm({
+const idle = POLLING && HEALTH ? createIdleAlarm({
   activityAt: () => Math.max(readBusyAt(busyMarkers), readBusyAt(subagentMarkers), readTurnEnd(turnEndFiles)),
   answeredAt,
   idleMs: ALERTS.idleMs,
-  onIdle: () => alert(OWNER, idleText(ALERTS.idleMs)),
-  onRecover: () => recovered.add(OWNER),
+  onIdle: () => alert(HEALTH, idleText(ALERTS.idleMs)),
+  onRecover: () => recovered.add(HEALTH),
 }) : undefined
 // A turn that ends on an error: one notice to the chats whose messages started
 // it, per run of failures, and back to normal when a turn ends without one.

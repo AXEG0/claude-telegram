@@ -69,6 +69,21 @@ describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in
     await s.channel.close()
   }, 60000)
 
+  test('the health chat\'s words are no owner\'s words: only the alert chat names the owner', async () => {
+    const s = await session({ TELEGRAM_HEALTH_CHAT: '5' })
+    const start = Date.now() - 2000
+    s.write(prompt('p0', Date.now(), '1', 1))
+    deliver(s.dir, [dm(PERSON, 14, 'restart it'), dm(OWNER, 15, 'leave it')])
+    await until(() => s.channel.inbound().length === 2, 6000)
+    await wait(500)
+    for (const n of s.channel.inbound()) s.write(...fold(n, Date.now()))
+    expect(s.stop('done')).toEqual([0])
+    const a = await due(s, start)
+    expect(a.user_id).toBe('1')
+    expect(a.due.map(d => [d.key.message_id, d.words])).toEqual([['15', 'leave it']])
+    await s.channel.close()
+  }, 60000)
+
   test('his message that started a turn is never due', async () => {
     const s = await session()
     const start = Date.now() - 2000
