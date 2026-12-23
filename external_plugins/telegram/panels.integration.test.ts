@@ -48,7 +48,7 @@ const RUNNING = /^🤖 Subagents\n1\. 🔌 No longer followed after \d+s · gene
 // A second polling server on the same state folder.
 async function nextServer(dir: string, env: Record<string, string> = {}) {
   const next = start(dir, fixture.argv, env)
-  await next.ready()
+  await next.connect()
   return next
 }
 const swept = async (dir: string, rec: { message: number; text: string }, pid?: number): Promise<Call> => {

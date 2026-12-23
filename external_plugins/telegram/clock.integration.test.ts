@@ -134,6 +134,9 @@ describe('on the driven clock', () => {
       TELEGRAM_TEST_RULES: JSON.stringify([{ method: 'sendMessage', preMs: 2000 }]),
     })
     await sender.ready()
+    // Half a second off the receiver's own timers, so the send, 2 s on, is
+    // what the drive jumps to.
+    await wait(500)
     const sent = sender.request('tools/call', { name: 'reply', arguments: { chat_id: String(RECEIVER.id), text: 'from the sender' } }, 10_000)
     // After each settle, the receiver is held stopped for 300 ms of real time,
     // so the sender's part of the jump that follows, its send at the jump's
