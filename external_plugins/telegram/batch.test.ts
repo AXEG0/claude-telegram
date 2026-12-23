@@ -252,13 +252,13 @@ describe('createBatcher', () => {
     expect(h.out.map(o => o.meta.message_id)).toEqual(['1'])
   })
 
-  test('flushAll sends every waiting batch and waits for the sends', async () => {
-    const sent: string[] = []
-    const b = createBatcher({ deliver: async item => { await Bun.sleep(5); sent.push(item.meta.message_id!) } })
-    b.handOn('a', 'c', msg(1, 'one'), TEXT_GAP_MS)
-    b.handOn('b', 'd', msg(2, 'two'), TEXT_GAP_MS)
-    await b.flushAll()
-    expect(sent.sort()).toEqual(['1', '2'])
+  test('close drops every waiting batch, for the next server to replay', () => {
+    const h = harness()
+    h.b.handOn('a', 'c', msg(1, 'one'), TEXT_GAP_MS)
+    h.b.handOn('b', 'd', msg(2, 'two'), TEXT_GAP_MS)
+    h.b.close()
+    h.advance(MAX_WAIT_MS)
+    expect(h.out).toEqual([])
   })
 })
 
@@ -397,17 +397,16 @@ describe('the per-sender lane', () => {
     expect(h.out.map(o => o.content)).toEqual(['at once'])
   })
 
-  test('U7 after flushAll nothing is handed on, a lane\'s message or an item alone after the chat\'s batches, and handOn says so, while batches formed before still go out', async () => {
+  test('U7 after close nothing is handed on, a batch formed before, a lane\'s message or an item alone after the chat\'s batches, and handOn says so', async () => {
     const h = harness()
     h.b.handOn('k', 'c', msg(1, 'formed before'), TEXT_GAP_MS)
-    void h.b.flushAll()
-    expect(h.out.map(o => o.content)).toEqual(['formed before'])
+    h.b.close()
     expect(h.b.handOn('k', 'c', msg(2, 'after the stop'), TEXT_GAP_MS)).toBe(false)
     expect(h.b.handOn('k', 'c', msg(3, 'a note after the stop'), undefined)).toBe(false)
     // A reaction's or a press's hand-on, alone after every batch of the chat.
     expect(h.b.handOn('k', 'c', msg(4, '👍 on message 9'), undefined, true)).toBe(false)
     h.advance(MAX_WAIT_MS)
-    expect(h.out.map(o => o.content)).toEqual(['formed before'])
+    expect(h.out).toEqual([])
   })
 
   test('U8 a text sent between two notes\' finishes waits for the second note', async () => {

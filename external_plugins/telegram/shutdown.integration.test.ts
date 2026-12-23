@@ -39,7 +39,7 @@ describe.skipIf(process.platform !== 'linux')('the server\'s shutdown', () => {
     expect(polls.some(c => (c as { aborted?: boolean }).aborted && c.payload.offset === 2)).toBe(true)
   }, 20000)
 
-  test('with Claude Code alive, a text message still waiting in its batch at shutdown reaches Claude Code', async () => {
+  test('a text message still waiting in its batch at shutdown is left to the next server, which hands it on once', async () => {
     const dir = state()
     ownerWrites(dir, 'waiting in its batch')
     const channel = start(dir, fixture.argv)
@@ -47,7 +47,12 @@ describe.skipIf(process.platform !== 'linux')('the server\'s shutdown', () => {
     await until(() => longPoll(dir, 2), 6000)
     channel.child.stdin.end()
     await until(() => channel.exited(), EXIT_MS)
-    expect(channel.inbound().map(n => n.content)).toEqual(['waiting in its batch'])
+    expect(channel.inbound()).toEqual([])
+    const next = start(dir, fixture.argv)
+    await next.ready()
+    await until(() => next.inbound().length > 0)
+    await wait(5000)
+    expect(next.inbound().map(n => n.content)).toEqual(['waiting in its batch'])
   }, 20000)
 
   test('the input ending with the output readers gone, as when Claude Code crashes, still gives one closing edit and an exit within the time limit', async () => {

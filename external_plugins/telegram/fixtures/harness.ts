@@ -8,6 +8,7 @@ import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSy
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { CHAT_GAP_MS, CLOSING_EDIT_MS } from '../agents.ts'
+import { CHANNEL_ENTRY, LISTEN_MS } from '../polling.ts'
 
 // The longest a server takes to exit once its input closes: its closing edit
 // of the subagents message may wait for the chat's next slot first.
@@ -703,9 +704,15 @@ export function start(dir: string, argv: string[], env: Record<string, string> =
     },
     notifications,
     inbound: () => notifications.filter(n => n.method === 'notifications/claude/channel').map(n => n.params),
-    async ready() {
+    // The handshake alone: the server's first event waits LISTEN_MS from here.
+    async connect() {
       await request('initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1' } })
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
+    },
+    // The handshake and, for a server that polls, that wait.
+    async ready() {
+      await this.connect()
+      if (argv.includes(CHANNEL_ENTRY)) await wait(LISTEN_MS)
     },
     async close() { child.stdin.end(); await until(() => child.exitCode !== null, EXIT_MS) },
     // The production server's own pid: the one child of the process named claude.

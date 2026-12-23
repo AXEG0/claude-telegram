@@ -131,7 +131,6 @@ type Pending = { chat: string; items: Inbound[]; chars: number; first: number; t
 const replyOf = (item: Inbound) => item.meta.reply_to_message_id ?? item.meta.reply_quote
 
 export function createBatcher(opts: {
-  // May return a promise, which flushAll waits for.
   deliver: (item: Inbound) => unknown
   now?: () => number
   setTimer?: (fn: () => void, ms: number) => unknown
@@ -247,11 +246,12 @@ export function createBatcher(opts: {
     flushChat(chat: string) {
       for (const [k, p] of [...pending]) if (p.chat === chat) flush(k)
     },
-    // Every waiting batch, now: the server is stopping, and Telegram counts
-    // the updates as delivered.
-    flushAll(): Promise<unknown> {
+    // The server is stopping: every waiting batch is dropped, its messages
+    // left to the next server's replay.
+    close(): void {
       closing = true
-      return Promise.allSettled([...pending.keys()].map(k => flush(k)))
+      for (const p of pending.values()) clearTimer(p.timer)
+      pending.clear()
     },
   }
 }

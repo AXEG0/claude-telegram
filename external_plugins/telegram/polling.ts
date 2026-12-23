@@ -34,6 +34,13 @@ export const UPDATE_KINDS = [
   'message_reaction',
 ] as const
 
+// How long after Claude Code's initialized notification the server hands on its
+// first event. Claude Code drops a channel event that comes before it listens,
+// with no error, and names no moment from which it keeps one. On 25 starts it
+// listened within 0.9 s of that notification; the rest is room for a slow
+// machine. Telegram and arrivals.jsonl keep what waits.
+export const LISTEN_MS = 10_000
+
 export type ChannelMode = { poll: boolean; warning?: string }
 
 export function channelMode(start: number = process.ppid, proc: string = '/proc'): ChannelMode {

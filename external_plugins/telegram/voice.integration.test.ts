@@ -14,6 +14,7 @@ import { row, session } from './fixtures/session.ts'
 import { failing } from './fixtures/failing.ts'
 import { prompt, type Line } from './fixtures/turns.ts'
 import { metaText } from './reply.ts'
+import { LISTEN_MS } from './polling.ts'
 
 beforeEach(driveClock)
 afterEach(cleanup)
@@ -1307,7 +1308,7 @@ describe.skipIf(process.platform !== 'linux')('an owed entry at a start, and dow
     const dir = state(PEOPLE)
     const note = voice(1, OWNER, 'v1')
     const near = voice(2, OTHER, 'v2')
-    writeRecord(dir, [startLine(note), owedDone(note, Date.now() + 30 * 60_000), startLine(near), owedDone(near, Date.now() + 15_000)])
+    writeRecord(dir, [startLine(note), owedDone(note, Date.now() + 30 * 60_000), startLine(near), owedDone(near, Date.now() + LISTEN_MS + 15_000)])
     const s = await failing({
       TELEGRAM_STT_OPENAI_KEY: 'test-key',
       TELEGRAM_TEST_FILES: JSON.stringify(FILES),

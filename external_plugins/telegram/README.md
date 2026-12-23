@@ -529,8 +529,7 @@ already reached Claude. It carries the message's reply context,
 chat, never before the message's own first event, and never waits behind the
 sender's newer messages. It passes the same read-only access check as an edit,
 since access can change within the hour: a sender no longer let in gets none.
-A late event sent right as a server starts can be lost as any event replayed
-at a start can be. A restart in the hour loses nothing the [record of
+A restart in the hour loses nothing the [record of
 arrivals](#record-of-arrivals) keeps: the next server sends what the last one
 made, runs the work again until the hour's end, or, once the hour has passed,
 sends the give-up at once.
@@ -1560,7 +1559,19 @@ event's notification resolved, or once the access check found its sender no
 longer let in. Each of these lines carries `tries`, each step's count of
 tries, when any step was tried more than once.
 
-When the polling server starts, it hands every message, edit, reaction and
+The polling server waits 10 seconds after Claude Code's `initialized`
+notification before it replays anything or polls Telegram: Claude Code drops,
+with no error, a channel event that comes before it listens, which on 25
+starts took up to 0.9 s after that notification. Telegram and this file keep
+what arrives meanwhile, so the first message after a start can take those 10
+seconds. Messages still waiting in a burst when the server stops are left to
+the next server, since a Claude Code that is exiting takes an event no session
+gets. What the plugin cannot see is still lost: an event Claude Code had
+queued, but not yet read, when it exited, one handed on as Claude Code begins
+to exit, and one handed on before a start slower than those 10 seconds
+listens.
+
+After that wait, it hands every message, edit, reaction and
 press with no closing line yet, and which is under 24 hours old, the time
 Telegram keeps an update, back through the access check, a message or an edit
 also through its sender's order, so one a crash, a restart or a shutdown cut
@@ -1580,7 +1591,7 @@ skipped. At its start, the polling server also reads from both files which
 messages came in, by chat and message ID alone, so a reaction on one of your
 own messages sends nothing after a restart too ([Reactions](#reactions)).
 After a rare crash a message, edit, reaction or press can arrive
-twice; it is never lost, save a press whose buttons cannot be recorded as the
+twice; the record never loses it, save a press whose buttons cannot be recorded as the
 next session starts, whose buttons then stay live
 ([Button presses](#button-presses)). Read together with its copy
 `arrivals.jsonl.1` (below), the file lists every message, edit, reaction,

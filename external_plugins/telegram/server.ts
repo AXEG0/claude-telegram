@@ -44,7 +44,7 @@ import { batchGap, createBatcher } from './batch.ts'
 import { createTexts } from './inbound-text.ts'
 import { createTextMemory, editEvent } from './edit.ts'
 import { opening, reactionEvent } from './reaction.ts'
-import { channelMode, UPDATE_KINDS } from './polling.ts'
+import { channelMode, LISTEN_MS, UPDATE_KINDS } from './polling.ts'
 import { alertConfig, createIdleAlarm, idleText, NO_OWNER, RECOVERED_TEXT, stuckText } from './alerts.ts'
 import { channelState, filesArgument, filesLine, readTextFiles, stateRefusal, textArgument, TEXT_FILES_MAX, type FileText } from './textfiles.ts'
 import { allowlisted, asText, BOT_CAPTION_MAX, botReply, captionLength, CHAT_ID, chunk, createBotLookup, createConfirm, createPeers, groupMoved, listed, notAllowlisted, noticeChat, notNumeric, sendStyle, telegramTrim } from './bots.ts'
@@ -1923,6 +1923,13 @@ const fileStop = new AbortController()
 // download_attachment's fetches, joined by file_id. See stt.ts.
 const downloads = createDownloads({ api: bot.api, token: TOKEN!, inboxDir: INBOX_DIR, signal: fileStop.signal })
 
+// Resolves LISTEN_MS after Claude Code's initialized notification, or at
+// shutdown. See polling.ts.
+const listening = new Promise<void>(done => {
+  mcp.oninitialized = () => { setTimeout(done, LISTEN_MS) }
+  fileStop.signal.addEventListener('abort', () => done())
+})
+
 await mcp.connect(new StdioServerTransport())
 
 // When Claude Code closes the MCP connection, stdin gets EOF. Without this
@@ -2035,10 +2042,10 @@ function shutdown(): void {
   // The subagents message's last edit: a row still running reads as no longer
   // followed. The server cannot tell why it shuts down, so it says no more.
   const closing = agentStream.close(Date.now() + CHAT_GAP_MS)
-  // Messages still waiting in a batch go now: Telegram has counted them
-  // delivered. The exit never waits for them, since a write to a Claude Code
-  // that has gone never completes.
-  void batcher.flushAll()
+  // Messages still waiting in a batch stay unfinished in the record, and the
+  // next server replays them: the pipe of a Claude Code that is exiting still
+  // takes a write, whose event no session gets.
+  batcher.close()
   // grammY works through the batch it fetched, and a press in it gets the
   // notice to press again, whose answer goes out before the exit.
   void pollLoop
@@ -3174,6 +3181,9 @@ if (POLLING) pollLoop = (async () => {
           restoreLastChat(info.id)
           // After botUsername and botId, which the gate reads; before the
           // first poll.
+          // Neither hands Claude Code an event before it listens.
+          await listening
+          if (shuttingDown) return
           await replayArrivals()
         },
       })
