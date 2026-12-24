@@ -71,4 +71,20 @@ describe.skipIf(process.platform !== 'linux')('the server\'s shutdown', () => {
     expect(closing[0]!.payload.message_id).toBe(sent.message_id)
     expect(closing[0]!.payload.text).toMatch(/^🤖 Subagents\n1\. 🔌 No longer followed after \d+s · general-purpose · Long job · last: Starting…$/)
   }, 20000)
+
+  test('a write to the output that fails leaves the input read: calls still run, and the input\'s end still ends the server', async () => {
+    const dir = state()
+    const channel = start(dir, fixture.argv)
+    await channel.ready()
+    // Nobody reads the server's output, so its answers to these fail.
+    channel.child.stdout.destroy()
+    for (const id of [101, 102]) {
+      channel.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'ping' }) + '\n')
+      await wait(500)
+    }
+    channel.child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 103, method: 'tools/call', params: { name: 'reply', arguments: { chat_id: '1', text: 'still served' } } }) + '\n')
+    await until(() => calls(dir).some(c => c.method === 'sendMessage' && c.payload.text === 'still served'))
+    channel.child.stdin.end()
+    await until(() => channel.exited(), EXIT_MS)
+  }, 20000)
 })
