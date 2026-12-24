@@ -9,12 +9,8 @@
  * Telegram's Bot API has no history or search. Reply-only tools.
  */
 
-import { Server } from '@modelcontextprotocol/sdk/server/index.js'
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
-import {
-  ListToolsRequestSchema,
-  CallToolRequestSchema,
-} from '@modelcontextprotocol/sdk/types.js'
+import { Server } from '@modelcontextprotocol/server'
+import { StdioServerTransport } from '@modelcontextprotocol/server/stdio'
 import { z } from 'zod'
 import { Bot, BotError, Context, GrammyError, InlineKeyboard, InputFile, InputMediaBuilder, Keyboard } from 'grammy'
 import type { Message, ReactionTypeEmoji, Update } from 'grammy/types'
@@ -972,16 +968,16 @@ const pendingPermissions = new Map<string, { tool_name: string; description: str
 // without the owner's private chat the prompt waits in the terminal alone.
 // See asks.ts.
 mcp.setNotificationHandler(
-  z.object({
-    method: z.literal('notifications/claude/channel/permission_request'),
+  'notifications/claude/channel/permission_request',
+  {
     params: z.object({
       request_id: z.string(),
       tool_name: z.string(),
       description: z.string(),
       input_preview: z.string(),
     }),
-  }),
-  async ({ params }) => {
+  },
+  async params => {
     const { request_id, tool_name, description, input_preview } = params
     // The prompt waits in the terminal too, with or without an owner chat.
     typing.pause()
@@ -1105,7 +1101,7 @@ const toolList = (state: string) => ({
     },
   ],
 })
-mcp.setRequestHandler(ListToolsRequestSchema, async () => toolList(stateWords()))
+mcp.setRequestHandler('tools/list', async () => toolList(stateWords()))
 
 // Answer buttons. The record every server on the state folder shares, and
 // the lock it is changed under. See buttons.ts.
@@ -1400,7 +1396,7 @@ function notedEdit(copy: Copy | undefined, message_id: number, limit: <T>(run: (
   }
 }
 
-mcp.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
+mcp.setRequestHandler('tools/call', async (req, ctx) => {
   const args = (req.params.arguments ?? {}) as Record<string, unknown>
   // The hooks module's call at a turn's end is no sign of Claude running: it
   // lifts no pause and marks no activity. See owner-words.ts.
@@ -1800,7 +1796,7 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
         // The fetch a message's file work makes, under the same retry rule:
         // one per file_id at a time, each call answering within its bound,
         // its cancel ending only its own wait. See stt.ts.
-        const path = await downloads.get(args.file_id as string, extra?.signal)
+        const path = await downloads.get(args.file_id as string, ctx.mcpReq.signal)
         return { content: [{ type: 'text', text: path }] }
       }
       case 'edit_message': {
@@ -1936,7 +1932,14 @@ const listening = new Promise<void>(done => {
   fileStop.signal.addEventListener('abort', () => done())
 })
 
-await mcp.connect(new StdioServerTransport())
+// The transport closes itself when the input ends, when a write to the output
+// fails, and on a message over its 10 MB limit. That close cuts every running
+// call and stops reading the input, so after a failed write the input's end is
+// never seen: the server keeps polling with no Claude Code behind it. Here the
+// server's own shutdown alone ends the connection, so the close does nothing.
+const transport = new StdioServerTransport()
+transport.close = async () => {}
+await mcp.connect(transport)
 
 // When Claude Code closes the MCP connection, stdin gets EOF. Without this
 // the bot keeps polling forever as a zombie, holding the token and blocking
