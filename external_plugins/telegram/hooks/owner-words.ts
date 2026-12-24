@@ -1,9 +1,8 @@
-// The plugin's hooks module (a Claude Code mod, declared under "modules" in
-// hooks.json): at the end of each main-session turn it asks this plugin's own
-// server which of the owner's messages the turn took in mid-turn, under Claude
-// Code's label saying they are not from the user, and submits them once more
-// as the user's own words, which Claude Code delivers when the session is
-// idle. See owner-words.ts beside the server for who the owner is and how the
+// A part of the plugin's hooks module (module.ts): at the end of each
+// main-session turn it asks this plugin's own server which of the owner's
+// messages the turn took in mid-turn, under Claude Code's label saying they are
+// not from the user, and submits them once more as the user's own words, which
+// Claude Code delivers when the session is idle. See owner-words.ts beside the server for who the owner is and how the
 // server decides.
 //
 // The prompt holds each due message in a <telegram_owner_message> tag with its
@@ -31,14 +30,15 @@ export const CLOSING_LINE = "The Telegram plugin resends the owner's messages ab
 // ran that a later turn end may submit again.
 export const RETRIED = ['the session was stopped and nobody has sent input since', 'was removed from the queue before it ran', 'an earlier prompt in the batch failed']
 
-const MARKS = ['edited', 'late', 'reaction', 'button'] as const
+const MARKS = ['edited', 'late', 'reaction', 'button', 'sent_again'] as const
 export type Key = { chat_id: string; message_id: string; ts: string } & Partial<Record<(typeof MARKS)[number], string>>
 // message_thread_id: the topic the message came from, in a chat with topics,
 // beside the key; never its name.
 export type Due = { key: Key; words: string; transcribed_by?: string; message_ids?: string; message_thread_id?: string }
 export type Answer = { user_id: string; due: Due[]; keys: Key[] }
 
-export const keyId = (k: Key) => JSON.stringify([k.chat_id, k.message_id, k.ts, ...MARKS.map(m => k[m] ?? null)])
+// sent_again counts by its presence alone: its value is a sentence.
+export const keyId = (k: Key) => JSON.stringify([k.chat_id, k.message_id, k.ts, ...MARKS.map(m => m === 'sent_again' && k[m] ? '1' : k[m] ?? null)])
 
 // An attribute value as Claude Code escapes one.
 const attr = (v: string) => v.replace(/[&"<>]/g, c => ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' })[c]!)

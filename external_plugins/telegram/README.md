@@ -1566,12 +1566,32 @@ starts took up to 0.9 s after that notification. Telegram and this file keep
 what arrives meanwhile, so the first message after a start can take those 10
 seconds. Messages still waiting in a burst when the server stops are left to
 the next server, since a Claude Code that is exiting takes an event no session
-gets. What the plugin cannot see is still lost: an event Claude Code had
-queued, but not yet read, when it exited, one handed on as Claude Code begins
-to exit, and one handed on before a start slower than those 10 seconds
-listens.
+gets. One handed on before a start slower than those 10 seconds listens is
+still lost.
 
-After that wait, it hands every message, edit, reaction and
+Claude Code can also end with events it took and never read. On Linux the
+plugin's hooks module ([hooks/reads.ts](./hooks/reads.ts), from Claude Code
+2.1.333) notes each event in `reads/` in the state directory just before Claude
+reads it, by chat, message and time, never its text, though a reaction's emoji
+or a pressed button's label is part of it. Once that Claude Code process has
+ended, the next polling server sends again what it was handed after the last
+event it noted: not joined to another message, with an `again` line in the
+record first, and with a `sent_again` attribute that says why it comes again and
+not to act on it twice. If that session too ends before reading it, it comes
+again only when that session had noted another event. A late event whose first
+event was read goes without it. In doubt nothing is sent, and the event stays
+lost: when the session noted nothing itself, as with mods turned off; when more
+than ten events are unread; when `arrivals.jsonl` is gone or unreadable; when
+the module was loaded again after the hand-over, as by a `/reload-plugins` that
+changes it; when `/tui` restarts the same process; when a file in `reads/`
+cannot be read; and past 24 hours. An event Claude did read can come back after
+a power cut, on a full disk, or when its notes stopped partway, ten at most
+from one session. Do not share the state directory with a container: neither
+side sees the other's processes.
+A file in `reads/` unchanged for seven days is deleted at a polling server's
+start.
+
+After those 10 seconds, it hands every message, edit, reaction and
 press with no closing line yet, and which is under 24 hours old, the time
 Telegram keeps an update, back through the access check, a message or an edit
 also through its sender's order, so one a crash, a restart or a shutdown cut
@@ -1620,13 +1640,14 @@ write `at` as UTC text:
 | --- | --- |
 | `start` | `line`; `update_id` (number); `sent` (number: Telegram's time for the event, or for a button press or a tapped permission answer the time the server first got it); `arrived` (number: when the poll brought it, or a replay's time); `at` (number: when the line was written); `update` (object: the raw update) |
 | `result` | `line`; `update_id`; `at`; `outcome` (text: `transcribed`, `untranscribed`, `photo saved` or `photo missing`); as the work made them, `text` (text: the transcript), `path` (text: the saved recording or photo), `transcribed_by` (text: the model) and `reason` (text: why the work failed); `tries` (object of numbers: each step's tries, when any step ran more than once) |
-| `done` | `line`; `update_id`; `at`; `chat_id` (text); `message_id` (text: the message, or for a reaction or a press the bot's message); `kind` (text: the event's kind, such as `text`, `photo`, `edit` or `reaction`); `size` (number: a file's, when known); `ms` (object of numbers: `queued`, `getFile`, `download`, `transcribe`, `batched` and `total`, each step that ran); `outcome` (text); `reason` (text, when there is one); `retrying_until` (number: for a message handed on while its file was still being tried, the end of its hour); `tries` (object of numbers, as on `result`) |
+| `done` | `line`; `update_id`; `at`; `chat_id` (text); `message_id` (text: the message, or for a reaction or a press the bot's message); `kind` (text: the event's kind, such as `text`, `photo`, `edit` or `reaction`); `size` (number: a file's, when known); `ms` (object of numbers: `queued`, `getFile`, `download`, `transcribe`, `batched` and `total`, each step that ran); `outcome` (text); `reason` (text, when there is one); `retrying_until` (number: for a message handed on while its file was still being tried, the end of its hour); `tries` (object of numbers, as on `result`); `key` (text) and `session` (text: the Claude Code process's pid and start time), what was handed to whom, on Linux |
 | `late` | the `done` line's fields, with `ms` holding the steps that ran and `total`, and `outcome` `transcribed`, `photo saved`, `untranscribed`, `photo missing` or `not admitted`: closes an owed entry |
 | `done`, closing a line with nothing handed | `line`; `update_id`; `at`; `outcome` (`not replayed` or `not delivered`); `reason` |
+| `again` | `line`; `update_id`; `at`: the event is about to be sent again, since the session it was handed to ended before reading it |
 | `replayed` | `line`; `update_id`; `at`: the replay handed the update in and its handler wrote no line of its own |
 
 Every outcome but `not replayed` and `not delivered` means the pipe to Claude
-Code took the event; on a `late` line, every outcome but `not admitted`, which
+Code took the event, not that Claude read it; on a `late` line, every outcome but `not admitted`, which
 says the follow-up never went out since its sender is no longer let in; a `replayed` line, which has no outcome, closes an entry
 whose event never reached that pipe. A compaction starts the new file with each
 unfinished entry's newest first line and result line, and each owed entry's

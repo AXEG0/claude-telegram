@@ -46,6 +46,14 @@ describe('polling ownership from the server\'s own ancestors', () => {
     expect(channelMode(20, dir)).toEqual({ poll: true })
   })
 
+  test('a polling server names its Claude Code process by pid and start time, read past a name with spaces and parentheses', () => {
+    const dir = tree()
+    processAt(dir, 20, 30, ['bun'])
+    processAt(dir, 30, 1, fixture.argv)
+    writeFileSync(join(dir, '30', 'stat'), `30 (a (b) c) S 1 ${Array(17).fill(0).join(' ')} 4711 0\n`)
+    expect(channelMode(20, dir)).toEqual({ poll: true, session: '30-4711' })
+  })
+
   test('a nested claude -p does not inherit its outer session\'s channel', () => {
     const dir = tree()
     processAt(dir, 20, 30, ['claude', '-p', 'hello'])
