@@ -41,7 +41,26 @@ export const UPDATE_KINDS = [
 // machine. Telegram and arrivals.jsonl keep what waits.
 export const LISTEN_MS = 10_000
 
-export type ChannelMode = { poll: boolean; warning?: string }
+// session names the Claude Code process a polling server was started by, as
+// "<pid>-<start time>", so a pid used again is told apart. See unread.ts.
+export type ChannelMode = { poll: boolean; warning?: string; session?: string }
+
+// The fields of /proc/<pid>/stat after the process's name: its state, its
+// parent's pid, and at 19 its start time. The name is parenthesised and can
+// itself contain spaces or parentheses.
+export function statOf(pid: number, proc: string = '/proc'): string[] {
+  const stat = readFileSync(join(proc, String(pid), 'stat'), 'utf8')
+  return stat.slice(stat.lastIndexOf(')') + 1).trim().split(/\s+/)
+}
+
+function sessionOf(pid: number, proc: string): { session?: string } {
+  try {
+    const start = statOf(pid, proc)[19]
+    return start ? { session: `${pid}-${start}` } : {}
+  } catch {
+    return {}
+  }
+}
 
 export function channelMode(start: number = process.ppid, proc: string = '/proc'): ChannelMode {
   const seen = new Set<number>()
@@ -54,12 +73,10 @@ export function channelMode(start: number = process.ppid, proc: string = '/proc'
       // Stop at our nearest Claude ancestor. A nested `claude -p` must not
       // inherit channel mode from the interactive session that launched it.
       if (argv[0] && basename(argv[0]) === 'claude') {
-        return { poll: argv.slice(1).includes(CHANNEL_ENTRY) }
+        return argv.slice(1).includes(CHANNEL_ENTRY) ? { poll: true, ...sessionOf(pid, proc) } : { poll: false }
       }
-      // comm is parenthesised and can itself contain spaces or parentheses.
-      const stat = readFileSync(join(proc, String(pid), 'stat'), 'utf8')
-      const parent = Number(stat.slice(stat.lastIndexOf(')') + 1).trim().split(/\s+/)[1])
-      if (!stat.includes(')') || !Number.isSafeInteger(parent) || parent < 0) {
+      const parent = Number(statOf(pid, proc)[1])
+      if (!Number.isSafeInteger(parent) || parent < 0) {
         throw new Error(`invalid parent for pid=${pid}`)
       }
       pid = parent

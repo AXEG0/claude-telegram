@@ -547,4 +547,52 @@ describe('the record of arrivals', () => {
     expect(kinds(`${path}.1`).slice(0, 6)).toEqual(['start:1', 'start:2', 'start:3', 'done:1', 'done:2', 'replayed:3'])
     expect(kinds(path)).toEqual(['start:4', 'start:5'])
   })
+
+  test('R9 open hands in what the last session never read: whole when its first event was not, its late event alone when that was, judged by the newest line, and never past 24 h', () => {
+    const path = file()
+    const lateRec = (id: number, rest: object = {}) => ({ ...doneRec(id), line: 'late', session: 's', ...rest })
+    const owedRec = (id: number, rest: object = {}) => ({ ...doneRec(id), retrying_until: T + 1000, session: 's', ...rest })
+    const never = (all: { rec: Record<string, unknown> }[]) => new Set(all.filter(l => l.rec.never)) as never
+    const recs = [
+      // Never read; sent again and handed over since; closed with nothing handed.
+      startRec(1), { ...doneRec(1), never: 1 },
+      startRec(2), { ...doneRec(2), never: 1 }, { line: 'again', update_id: 2, at: T }, startRec(2), doneRec(2),
+      startRec(3), { ...doneRec(3), never: 1 }, replayedRec(3),
+      // An older start than 24 h.
+      startRec(4, T - KEPT_MS), { ...doneRec(4), never: 1 },
+      // Its first event never read, its late event owed or lost too; the
+      // result line written after the done line changes nothing.
+      startRec(5), owedRec(5, { never: 1 }), resultRec(5, words(5)),
+      startRec(6), owedRec(6, { never: 1 }), resultRec(6, words(6)), lateRec(6, { never: 1 }),
+      // Its first event read, its late event not; and one still owed as before.
+      startRec(7), owedRec(7), resultRec(7, words(7)), lateRec(7, { never: 1 }),
+      startRec(8), owedRec(8),
+    ]
+    build(path, recs)
+    const rec = createArrivals(path, { now: () => T, log: () => {} })
+    const open = rec.open(never)
+    expect(open.replay.map(e => [e.update_id, e.result?.text])).toEqual([[1, undefined], [5, 'the words of 5'], [6, 'the words of 6']])
+    expect(open.owed.map(e => [e.start.update_id, e.result?.text, e.done.retrying_until])).toEqual([[7, 'the words of 7', T + 1000], [8, undefined, T + 1000]])
+    expect([...open.lost].sort()).toEqual([1, 5, 6, 7])
+    expect([...open.again]).toEqual([2])
+    // The same from the copy a compaction leaves, and nothing once each has
+    // its again line.
+    copyFileSync(path, `${path}.1`)
+    writeFileSync(path, '')
+    expect([...rec.open(never).lost].sort()).toEqual([1, 5, 6, 7])
+    for (const id of open.lost) expect(rec.again(id)).toBe(true)
+    expect(rec.open(never).lost.size).toBe(0)
+    // An again line closes nothing: an unfinished entry is still replayed.
+    build(path, [startRec(9), { line: 'again', update_id: 9, at: T }])
+    expect(rec.open().replay.map(e => e.update_id)).toEqual([9])
+  })
+
+  test('R10 a closing line names the event and the session it was handed to, and again says when its line was not written', () => {
+    const path = file()
+    const rec = createArrivals(path, { now: () => T, log: () => {} })
+    rec.write(seed(1), { key: 'k', session: '7-1' })
+    expect(lines(path)[0]).toMatchObject({ line: 'done', update_id: 1, key: 'k', session: '7-1' })
+    const full = createArrivals(path, { now: () => T, log: () => {}, io: { append: () => { throw new Error('ENOSPC') } } })
+    expect(full.again(1)).toBe(false)
+  })
 })

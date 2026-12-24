@@ -85,14 +85,16 @@ describe('busy.ts, answer.ts and the hooks module\'s call', () => {
 // hooks.json, and the module reaches its own server by the name .mcp.json
 // gives that server (see hooks/owner-words.ts).
 describe('the hooks module declaration', () => {
-  test('hooks.json declares owner-words.ts beside its hooks, that file exports register, and the server the module calls is the one .mcp.json starts', async () => {
+  test('hooks.json declares one module beside its hooks, since Claude Code refuses a second and every hook with it; that file exports register, and the server the module calls is the one .mcp.json starts', async () => {
     const config = JSON.parse(readFileSync(join(ROOT, 'hooks', 'hooks.json'), 'utf8'))
-    expect(config.modules).toEqual(['./owner-words.ts'])
+    expect(config.modules).toEqual(['./module.ts'])
     expect(Object.keys(config.hooks)).toEqual(expect.arrayContaining(['Stop', 'PreToolUse', 'PermissionRequest']))
     for (const name of config.modules) {
       const file = join(ROOT, 'hooks', name)
       expect(existsSync(file)).toBe(true)
-      expect(typeof (await import(file)).register).toBe('function')
+      const events: string[] = []
+      ;(await import(file)).register((event: string) => { events.push(event) })
+      expect(events).toEqual(['turn.complete', 'session.start', 'session.append'])
     }
     const m = await loadModule()
     await m.turnComplete({ durationMs: 1000 })

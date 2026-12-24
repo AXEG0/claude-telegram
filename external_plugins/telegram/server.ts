@@ -25,7 +25,7 @@ import { execFileSync } from 'child_process'
 import { basename, join, resolve } from 'path'
 import { ancestorPids, answerFiles, busyFiles, createTyping, markerFiles, placeKey, placeOf, readBusyAt, readTurnEnd, REFRESH_MS, subagentFiles } from './typing.ts'
 import { createDownloads, failedStep, fetchPhoto, gaveUp, inboxId, STT_KINDS, sttConfig, transcribeTelegramFile, type FileWork } from './stt.ts'
-import { createArrivals, PERMISSION_NOT_REPLAYED, type DoneSeed, type OwedEntry, type ReplayEntry, type ResultLine, type ResultSeed } from './arrivals.ts'
+import { createArrivals, PERMISSION_NOT_REPLAYED, type ArrivalLine, type DoneSeed, type OwedEntry, type ReplayEntry, type ResultLine, type ResultSeed } from './arrivals.ts'
 import { createLastChats, LAST_CHAT_FILE } from './last-chat.ts'
 import { AGENT_TICK_MS, agentEventFile, CHAT_GAP_MS, CLOSING_EDIT_MS, createAgentStream, createEventReader } from './agents.ts'
 import { createPanelStore } from './panels.ts'
@@ -45,12 +45,13 @@ import { createTexts } from './inbound-text.ts'
 import { createTextMemory, editEvent } from './edit.ts'
 import { opening, reactionEvent } from './reaction.ts'
 import { channelMode, LISTEN_MS, UPDATE_KINDS } from './polling.ts'
+import { ended, loadReads, pruneReads, SENT_AGAIN, startedAt, unreadLines } from './unread.ts'
 import { alertConfig, createIdleAlarm, idleText, NO_OWNER, RECOVERED_TEXT, stuckText } from './alerts.ts'
 import { channelState, filesArgument, filesLine, readTextFiles, stateRefusal, textArgument, TEXT_FILES_MAX, type FileText } from './textfiles.ts'
 import { allowlisted, asText, BOT_CAPTION_MAX, botReply, captionLength, CHAT_ID, chunk, createBotLookup, createConfirm, createPeers, groupMoved, listed, notAllowlisted, noticeChat, notNumeric, sendStyle, telegramTrim } from './bots.ts'
 import { cleanFiles, createFailureWatch, failureFiles, HOLD_MS, readClean } from './failures.ts'
 import { askOwner, NO_ASKS, ownerAnswers } from './asks.ts'
-import { createOwnerWords, disarm, DUE_TOOL, originMeta, OWNER_WORDS_INSTRUCTIONS, ownMessage, turnRecords } from './owner-words.ts'
+import { createOwnerWords, disarm, DUE_TOOL, keyId, keyOf, originMeta, OWNER_WORDS_INSTRUCTIONS, ownMessage, turnRecords } from './owner-words.ts'
 import { createPermitReader, permitDetail, permitFile, permitText, type PermitEvent } from './permit.ts'
 import {
   chosen, CLOSED, createButtonStore, drop, judge, join as joinMessage, keyboardOf, keyboardRefused, messageGone,
@@ -102,6 +103,8 @@ const HEARTBEAT_FILE = join(STATE_DIR, 'poll-heartbeat.json')
 // Every message that has not yet reached Claude, and each delivered message's
 // step times and outcome. See arrivals.ts.
 const ARRIVALS_FILE = join(STATE_DIR, 'arrivals.jsonl')
+// What each Claude Code process read, noted by hooks/reads.ts. See unread.ts.
+const READS_DIR = join(STATE_DIR, 'reads')
 // The answer buttons' record and its lock, shared by every server on the
 // state folder. See buttons.ts.
 const BUTTONS_FILE = join(STATE_DIR, 'buttons.json')
@@ -215,6 +218,9 @@ const arrived = new WeakMap<object, number>()
 // message takes its held result. See arrivals.ts. An update the replay hands
 // in gets no own-words copy (see owner-words.ts).
 const replaying = new WeakMap<object, ReplayEntry>()
+// The updates sent again since the session they were first handed to ended
+// before reading them: their events say so. See unread.ts.
+let sentAgain = new Set<number>()
 bot.api.config.use(async (prev, method, payload, signal) => {
   const res = await prev(method, payload, signal)
   if (method === 'getUpdates' && !res.ok && res.error_code === 409) conflicted = true
@@ -1975,15 +1981,20 @@ function editInTurn(chat_id: number | undefined, message_id: number | undefined,
 // An item holding words also gets that content as a file, written before the
 // notification and named on its tag alone as text_path; the item's own meta
 // stays as it was. See inbound-text.ts.
+// Each done or late line names the event's key and this Claude Code process,
+// so the next server can tell whether it was read. See unread.ts.
 const batcher = createBatcher({
   deliver: item => {
     const content = disarm(item.content)
-    const meta = item.words ? { ...item.meta, ...messageTexts.keep(content) } : item.meta
+    const again = item.done?.some(d => sentAgain.has(d.update_id)) ? { sent_again: SENT_AGAIN } : {}
+    const meta = { ...item.meta, ...(item.words ? messageTexts.keep(content) : {}), ...again }
+    const key = keyOf(meta)
+    const to = key && mode.session ? { key: keyId(key), session: mode.session } : undefined
     return mcp.notification({
       method: 'notifications/claude/channel',
       params: { content, meta },
     }).then(() => {
-      for (const seed of item.done ?? []) arrivals.write(seed)
+      for (const seed of item.done ?? []) arrivals.write(seed, to)
       ownerWords?.handed(item)
     }, err => {
       process.stderr.write(`telegram channel: failed to deliver inbound to Claude: ${err}\n`)
@@ -2936,13 +2947,14 @@ async function handleInbound(
         ...(done?.tries ? { tries: done.tries } : {}),
       } satisfies DoneSeed],
     }
+    // A message sent again goes alone, so its key is its own.
     // A photo or a document joins the sender's batch; any other file, a rich
     // message and a notice go alone. A forward or an inline bot's message goes
     // alone too, save a forwarded album's photos and documents, which join by
     // their join key alone.
     const file = photo || attachment?.kind === 'document'
     const alone = (marks.forwarded_from !== undefined && join === undefined) || marks.via_bot !== undefined
-    const gap = alone ? undefined : batchGap({ text, file, other: reading !== undefined || (!file && attachment != null), bot: from.is_bot })
+    const gap = alone || sentAgain.has(ctx.update.update_id) ? undefined : batchGap({ text, file, other: reading !== undefined || (!file && attachment != null), bot: from.is_bot })
     const handed = batcher.handOn(batchKey, chat_id, item, gap)
     // The late event, chained on this hand-on, so it never goes before it.
     if (trying && handed && attachment) {
@@ -3041,17 +3053,39 @@ bot.catch(err => {
 // never sent again. Once per process: onStart runs again on every poll retry.
 // Nothing in it throws out of onStart. Right after it, each owed entry is
 // resumed, never awaited. See arrivals.ts.
+// Among both are the events the last session was handed and never read. Each
+// gets its again line first, and is left for the next server when that line
+// cannot be written. See unread.ts.
 let replayed = false
+function findUnread(lines: ArrivalLine[]): Set<ArrivalLine> {
+  const log = (line: string) => process.stderr.write(`telegram channel: ${line}\n`)
+  if (!mode.session) return new Set()
+  try {
+    return unreadLines(lines, loadReads(READS_DIR), { ended, born: startedAt(mode.session), now: Date.now(), log })
+  } catch (err) {
+    log(`what the last session read is unknown, so nothing is sent again: ${err}`)
+    return new Set()
+  }
+}
 async function replayArrivals(): Promise<void> {
   if (replayed) return
   replayed = true
   let owed: OwedEntry[] = []
+  let lost = new Set<number>()
+  const mayGo = (id: number): boolean => {
+    if (!lost.has(id)) return true
+    if (!arrivals.again(id)) return false
+    sentAgain.add(id)
+    return true
+  }
   try {
-    const open = arrivals.open()
-    owed = open.owed
+    const open = arrivals.open(findUnread)
+    pruneReads(READS_DIR)
+    ;({ owed, lost, again: sentAgain } = open)
     const { replay, skip, inbound } = open
     cameIn = inbound
     await arrivals.replay(replay, async (update: unknown, entry: ReplayEntry) => {
+      if (!mayGo(entry.update_id)) return
       if (update && typeof update === 'object') {
         arrived.set(update, Date.now())
         replaying.set(update, entry)
@@ -3068,6 +3102,7 @@ async function replayArrivals(): Promise<void> {
     process.stderr.write(`telegram channel: replay of arrivals.jsonl failed: ${err}\n`)
   }
   for (const entry of owed) {
+    if (!mayGo(entry.start.update_id)) continue
     void resumeOwed(entry).catch(err => { process.stderr.write(`telegram channel: resume of update ${entry.start.update_id} failed: ${err}\n`) })
   }
 }

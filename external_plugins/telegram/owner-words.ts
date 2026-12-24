@@ -116,7 +116,7 @@ export function originMeta(msg: Partial<Sent> | undefined): Record<string, strin
 
 // ---- Keys ----
 
-export const MARKS = ['edited', 'late', 'reaction', 'button'] as const
+export const MARKS = ['edited', 'late', 'reaction', 'button', 'sent_again'] as const
 export type Key = { chat_id: string; message_id: string; ts: string } & Partial<Record<(typeof MARKS)[number], string>>
 
 export function keyOf(meta: Record<string, string>): Key | undefined {

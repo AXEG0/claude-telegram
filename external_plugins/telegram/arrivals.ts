@@ -24,6 +24,13 @@
 // - A late line closes an owed entry once its late event has reached Claude,
 //   with the done line's fields, or once the access check found its sender no
 //   longer admitted, outcome not admitted, nothing handed on.
+// - A done or late line of an event that was handed over also names its key and
+//   the Claude Code process, its session. The pipe's word is not the reader's:
+//   when that process ended before reading the event, the next polling server
+//   sends it again (see unread.ts).
+// - An again line comes first when it does, so a send the record cannot hold is
+//   not made, and none is made twice. It leaves its entry as it was; every later
+//   event of that update is marked sent_again.
 //
 // The result line of a work that ran past its message's hand-on is written as
 // the work ends, before its late event. At start the polling server resumes
@@ -154,7 +161,7 @@ const realIo: ArrivalsIo = {
 // One line of the file as read: its kind, its update, its text as written and
 // its parsed object, a start or result line's also under its own kind.
 export type ArrivalLine = {
-  line: 'start' | 'result' | 'done' | 'replayed' | 'late'; update_id: number; sent?: number; text: string
+  line: 'start' | 'result' | 'done' | 'replayed' | 'late' | 'again'; update_id: number; sent?: number; text: string
   rec: Record<string, unknown>; start?: StartLine; result?: ResultLine
 }
 type Line = ArrivalLine
@@ -183,7 +190,7 @@ export function parseArrivals(text: string, name: string, log: (line: string) =>
     try { rec = JSON.parse(raw) } catch {}
     const kind = rec?.line
     const ok = rec && typeof rec === 'object' && typeof rec.update_id === 'number'
-      && (kind === 'done' || kind === 'replayed' || kind === 'result' || kind === 'late' || (kind === 'start' && typeof rec.sent === 'number'))
+      && (kind === 'done' || kind === 'replayed' || kind === 'result' || kind === 'late' || kind === 'again' || (kind === 'start' && typeof rec.sent === 'number'))
     if (!ok) {
       log(`${name} line ${i + 1} does not parse; skipped`)
       return
@@ -214,7 +221,7 @@ export function arrivalEntries(lines: ArrivalLine[]): ArrivalEntry[] {
     e.lines.push(l)
     if (l.line === 'start') e.start = l
     else if (l.line === 'result') e.result = l
-    else {
+    else if (l.line !== 'again') {
       if (!e.finished) e.closer = l
       if (l.line === 'late') e.late = l
       e.finished = true
@@ -292,7 +299,8 @@ export function createArrivals(file: string, opts: {
     }
   }
 
-  function append(rec: { line: Line['line']; update_id: number } & Record<string, unknown>): void {
+  // Whether the line was written.
+  function append(rec: { line: Line['line']; update_id: number } & Record<string, unknown>): boolean {
     const n = counting.get(rec.update_id)
     if (n !== undefined) counting.set(rec.update_id, n + 1)
     try {
@@ -301,15 +309,16 @@ export function createArrivals(file: string, opts: {
     } catch (err) {
       ragged = true
       log(`arrivals.jsonl not written: ${err}`)
-      return
+      return false
     }
     let size: number
     try {
       size = io.size(file)
     } catch {
-      return
+      return true
     }
     if (size > bound && size >= retryAt) compact(size)
+    return true
   }
 
   function close(update_id: number, outcome: 'not replayed' | 'not delivered', reason: string): void {
@@ -327,7 +336,14 @@ export function createArrivals(file: string, opts: {
     // the chat id and message id, as "<chat>:<id>", of every start line whose
     // update holds a message or an edited_message, finished or not; nothing
     // else is read from those lines for it.
-    open(): { replay: ReplayEntry[]; owed: OwedEntry[]; skip: Set<number>; inbound: Set<string> } {
+    // unread picks, from both files' lines, the done and late lines of events
+    // Claude never read. An update under 24 h old whose newest line is one of
+    // them, result lines aside, joins the entries to replay when its first
+    // event is among them, or else, its first event read, those owed a late
+    // event. Their ids are in lost, and every id with an again line in again.
+    open(unread: (lines: ArrivalLine[]) => Set<ArrivalLine> = () => new Set()): {
+      replay: ReplayEntry[]; owed: OwedEntry[]; skip: Set<number>; inbound: Set<string>; lost: Set<number>; again: Set<number>
+    } {
       let lines: Line[] = []
       try {
         const text = io.read(file)
@@ -344,31 +360,43 @@ export function createArrivals(file: string, opts: {
         if (!missing(err)) log(`arrivals.jsonl.1 not read: ${err}`)
       }
       const t = now()
-      const replay = [...byUpdate(lines).values()]
-        .filter(unfinished)
+      const all = [...older, ...lines]
+      const never = unread(all)
+      const whole: Entry[] = [], late: Entry[] = []
+      for (const e of byUpdate(all).values()) {
+        const newest = e.lines.findLast(l => l.line !== 'result')
+        if (!newest || !never.has(newest) || !e.start || t - e.start.sent! >= KEPT_MS) continue
+        (e.lines.some(l => l.line === 'done' && never.has(l)) ? whole : late).push(e)
+      }
+      const lost = new Set([...whole, ...late].map(e => e.update_id))
+      const again = new Set(all.filter(l => l.line === 'again').map(l => l.update_id))
+      const replay = [...[...byUpdate(lines).values()].filter(unfinished), ...whole]
         .map((e): ReplayEntry => ({ ...e.start!.start!, ...(e.result ? { result: e.result.result! } : {}) }))
         .sort((a, b) => a.update_id - b.update_id)
-      const owed = [...byUpdate(lines).values()]
-        .filter(e => e.owed && e.start !== undefined)
+      const owed = [...[...byUpdate(lines).values()].filter(e => e.owed && e.start !== undefined && !lost.has(e.update_id)), ...late]
         .map((e): OwedEntry => {
           const result = ownResult(e)
           return { start: e.start!.start!, done: e.closer!.rec, ...(result ? { result: result.result! } : {}) }
         })
         .sort((a, b) => a.start.update_id - b.start.update_id)
       const skip = new Set<number>()
-      for (const l of [...older, ...lines]) if (l.line === 'start' && t - l.sent! < KEPT_MS) skip.add(l.update_id)
+      for (const l of all) if (l.line === 'start' && t - l.sent! < KEPT_MS) skip.add(l.update_id)
       const inbound = new Set<string>()
-      for (const l of [...older, ...lines]) {
+      for (const l of all) {
         const u = l.start?.update as { message?: unknown; edited_message?: unknown } | null | undefined
         const m = (u && typeof u === 'object' ? u.message ?? u.edited_message : undefined) as { message_id?: unknown; chat?: { id?: unknown } } | null | undefined
         if (m && typeof m === 'object' && typeof m.message_id === 'number' && m.chat && typeof m.chat === 'object' && m.chat.id != null) inbound.add(`${String(m.chat.id)}:${m.message_id}`)
       }
-      return { replay, owed, skip, inbound }
+      return { replay, owed, skip, inbound, lost, again }
     },
 
     start(update: { update_id: number }, sent: number, arrived: number): void {
       append({ line: 'start', update_id: update.update_id, sent, arrived, at: now(), update })
     },
+
+    // Before an event Claude never read is sent again; false when it was not
+    // written, and then the event must not go.
+    again: (update_id: number): boolean => append({ line: 'again', update_id, at: now() }),
 
     // What a message's file work made, as the work ends.
     result(seed: ResultSeed): void {
@@ -386,8 +414,9 @@ export function createArrivals(file: string, opts: {
     // The one writer of a seed's closing line, the kind its line names: a
     // done line, with retrying_until for a message handed on while its file
     // work still runs, or a late line, whose ms holds the steps that ran and
-    // the total.
-    write(seed: DoneSeed): void {
+    // the total. to is what was handed to which Claude Code process, for
+    // unread.ts.
+    write(seed: DoneSeed, to?: { key: string; session: string }): void {
       const t = now()
       const { update_id, chat_id, message_id, kind, size, outcome, reason, retrying_until, tries } = seed
       const steps = {
@@ -404,6 +433,7 @@ export function createArrivals(file: string, opts: {
         ...(reason !== undefined ? { reason } : {}),
         ...(seed.line === 'done' && retrying_until !== undefined ? { retrying_until } : {}),
         ...(tries !== undefined ? { tries } : {}),
+        ...to,
       })
     },
 
