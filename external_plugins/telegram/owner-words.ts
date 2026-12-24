@@ -126,7 +126,8 @@ export function keyOf(meta: Record<string, string>): Key | undefined {
   return key
 }
 
-export const keyId = (k: Key) => JSON.stringify([k.chat_id, k.message_id, k.ts, ...MARKS.map(m => k[m] ?? null)])
+// sent_again counts by its presence alone: its value is a sentence.
+export const keyId = (k: Key) => JSON.stringify([k.chat_id, k.message_id, k.ts, ...MARKS.map(m => m === 'sent_again' && k[m] ? '1' : k[m] ?? null)])
 
 // An attribute value as Claude Code escapes it, decoded.
 export function decode(v: string): string {

@@ -6,7 +6,8 @@
 //
 // Claude Code reads its queue in order, so once a process has ended, what was
 // handed to it after the last message it noted was never read. A process that
-// noted nothing proves nothing, since the module may not run there. In doubt
+// noted nothing itself proves nothing, since the module may not run there, and
+// another process can note its messages from a quote of them. In doubt
 // nothing is sent: a message that comes back after Claude acted on it does
 // more harm than one lost.
 import { readdirSync, readFileSync, rmSync, statSync } from 'fs'
@@ -80,19 +81,16 @@ export function unreadLines(lines: ArrivalLine[], reads: Reads[], o: {
   ended: (session: string) => boolean; born: number; now: number; log: (line: string) => void
 }): Set<ArrivalLine> {
   const read = new Set(reads.flatMap(r => r.keys))
-  const sessions = new Map<string, ArrivalLine[]>()
-  for (const l of lines) {
-    if (typeof l.rec.session !== 'string' || typeof l.rec.key !== 'string') continue
-    sessions.set(l.rec.session, [...sessions.get(l.rec.session) ?? [], l])
-  }
+  const sessions = Map.groupBy(lines.filter(l => typeof l.rec.session === 'string' && typeof l.rec.key === 'string'), l => l.rec.session as string)
   const out = new Set<ArrivalLine>()
   for (const [session, own] of sessions) {
     if (!o.ended(session)) continue
-    const keys = [...new Set(own.map(l => l.rec.key as string))]
+    const keys = own.map(l => l.rec.key as string)
     const last = keys.findLastIndex(k => read.has(k))
     const tail = new Set(keys.slice(last + 1))
-    if (last < 0 || tail.size === 0) continue
-    const copied = Math.max(0, ...reads.filter(r => r.pid === Number(session.split('-')[0]) && r.loaded < o.born).map(r => r.loaded))
+    const copies = reads.filter(r => r.pid === Number(session.split('-')[0]) && r.loaded < o.born)
+    if (tail.size === 0 || !copies.some(r => r.keys.some(k => keys.includes(k)))) continue
+    const copied = Math.max(...copies.map(r => r.loaded))
     const unread = own.filter(l => tail.has(l.rec.key as string))
     const sure = tail.size > MOST_KEYS ? [] : unread.filter(l => (l.rec.at as number) > copied)
     for (const l of sure) out.add(l)

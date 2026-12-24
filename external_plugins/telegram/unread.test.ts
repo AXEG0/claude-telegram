@@ -28,6 +28,10 @@ describe('what an ended session never read', () => {
     expect(judge(to('7-1', 'a', 'b'), [noted(7, 1, 'a', 'b')]).keys).toEqual([])
   })
 
+  test('is nothing when only another process noted its messages, as from a quote of them', () => {
+    expect(judge(to('7-1', 'a', 'b', 'c'), [noted(7, 1), noted(8, 2, 'b')])).toEqual({ keys: [], log: [] })
+  })
+
   test('leaves out an event whose own note is missing when a later one was noted', () => {
     expect(judge(to('7-1', 'a', 'b', 'c'), [noted(7, 1, 'a', 'c')]).keys).toEqual([])
   })

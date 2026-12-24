@@ -7,6 +7,7 @@ import { join } from 'path'
 import { loadReader, tagOf } from './fixtures/reads.ts'
 import { KEYS_KEPT } from './hooks/reads.ts'
 import { keyId as serverKeyId, keyOf } from './owner-words.ts'
+import { SENT_AGAIN } from './unread.ts'
 
 const dirs: string[] = []
 const scratch = () => { const dir = mkdtempSync(join(tmpdir(), 'tg-reads-')); dirs.push(dir); return dir }
@@ -71,10 +72,29 @@ describe('the module that notes what Claude reads', () => {
   test('the newest keys stay, up to the bound', async () => {
     const dir = scratch()
     const m = await loadReader(dir, 77)
-    await m.reads(...Array.from({ length: KEYS_KEPT + 2 }, (_, i) => event(i)))
+    await m.row('prompt', Array.from({ length: KEYS_KEPT + 2 }, (_, i) => tagOf(event(i))).join('\n'))
     const { keys } = file(dir)
     expect(keys.length).toBe(KEYS_KEPT)
     expect([keys[0], keys.at(-1)]).toEqual([key(2), key(KEYS_KEPT + 1)])
+  })
+
+  test('a row that quotes many older tags pushes out no newer key, nor do the same tags quoted again and again', async () => {
+    const dir = scratch()
+    const m = await loadReader(dir, 77)
+    const row = (from: number, n: number) => m.row('prompt', Array.from({ length: n }, (_, i) => tagOf(event(from + i))).join('\n'))
+    await row(5000, 130)
+    for (let i = 0; i < 12; i++) {
+      await row(1, 100)
+      expect(file(dir).keys).toContain(key(5129))
+    }
+  })
+
+  test('a resent message has the key the server records, whatever Claude Code makes of the sentence in its mark', async () => {
+    const dir = scratch()
+    const m = await loadReader(dir, 77)
+    await m.reads(event(1, { sent_again: 'the session; it&#39;s cut' }), event(2))
+    expect(file(dir).keys).toEqual([key(1, { sent_again: SENT_AGAIN }), key(2)])
+    expect(key(1, { sent_again: SENT_AGAIN })).not.toBe(key(1))
   })
 
   test.each([

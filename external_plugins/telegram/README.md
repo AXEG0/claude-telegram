@@ -1575,17 +1575,19 @@ plugin's hooks module ([hooks/reads.ts](./hooks/reads.ts), from Claude Code
 reads it, by chat, message and time, never its text, though a reaction's emoji
 or a pressed button's label is part of it. Once that Claude Code process has
 ended, the next polling server sends again what it was handed after the last
-event it noted: alone, once, with an `again` line in the record first, and with
-a `sent_again` attribute that says why it comes again and not to act on it
-twice. A late event whose first event was read goes without
-it. In doubt nothing is sent, and the event stays lost: when the session noted
-nothing, as with mods turned off; when more than ten events are unread; when
+event it noted: not joined to another message, with an `again` line in the
+record first, and with a `sent_again` attribute that says why it comes again and
+not to act on it twice. If that session too ends before reading it, it comes
+again only when that session had noted another event. A late event whose first
+event was read goes without it. In doubt nothing is sent, and the event stays
+lost: when the session noted nothing itself, as with mods turned off; when more
+than ten events are unread; when `arrivals.jsonl` is gone or unreadable; when
 the module was loaded again after the hand-over, as by a `/reload-plugins` that
 changes it; when `/tui` restarts the same process; when a file in `reads/`
 cannot be read; and past 24 hours. An event Claude did read can come back after
 a power cut, on a full disk, or when its notes stopped partway, ten at most
-from one session. Do not share
-the state directory with a container: neither side sees the other's processes.
+from one session. Do not share the state directory with a container: neither
+side sees the other's processes.
 A file in `reads/` unchanged for seven days is deleted at a polling server's
 start.
 

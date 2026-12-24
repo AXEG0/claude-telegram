@@ -37,7 +37,8 @@ export type Key = { chat_id: string; message_id: string; ts: string } & Partial<
 export type Due = { key: Key; words: string; transcribed_by?: string; message_ids?: string; message_thread_id?: string }
 export type Answer = { user_id: string; due: Due[]; keys: Key[] }
 
-export const keyId = (k: Key) => JSON.stringify([k.chat_id, k.message_id, k.ts, ...MARKS.map(m => k[m] ?? null)])
+// sent_again counts by its presence alone: its value is a sentence.
+export const keyId = (k: Key) => JSON.stringify([k.chat_id, k.message_id, k.ts, ...MARKS.map(m => m === 'sent_again' && k[m] ? '1' : k[m] ?? null)])
 
 // An attribute value as Claude Code escapes one.
 const attr = (v: string) => v.replace(/[&"<>]/g, c => ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' })[c]!)

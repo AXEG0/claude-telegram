@@ -341,14 +341,17 @@ export function createArrivals(file: string, opts: {
     // them, result lines aside, joins the entries to replay when its first
     // event is among them, or else, its first event read, those owed a late
     // event. Their ids are in lost, and every id with an again line in again.
+    // With arrivals.jsonl gone or unreadable, its again lines are unknown, so
+    // unread is not asked.
     open(unread: (lines: ArrivalLine[]) => Set<ArrivalLine> = () => new Set()): {
       replay: ReplayEntry[]; owed: OwedEntry[]; skip: Set<number>; inbound: Set<string>; lost: Set<number>; again: Set<number>
     } {
-      let lines: Line[] = []
+      let lines: Line[] = [], live = false
       try {
         const text = io.read(file)
         ragged = text.length > 0 && !text.endsWith('\n')
         lines = parse(text, 'arrivals.jsonl')
+        live = true
       } catch (err) {
         ragged = !missing(err)
         if (!missing(err)) log(`arrivals.jsonl not read: ${err}`)
@@ -361,7 +364,7 @@ export function createArrivals(file: string, opts: {
       }
       const t = now()
       const all = [...older, ...lines]
-      const never = unread(all)
+      const never = live ? unread(all) : new Set<Line>()
       const whole: Entry[] = [], late: Entry[] = []
       for (const e of byUpdate(all).values()) {
         const newest = e.lines.findLast(l => l.line !== 'result')

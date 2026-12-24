@@ -582,6 +582,9 @@ describe('the record of arrivals', () => {
     expect([...rec.open(never).lost].sort()).toEqual([1, 5, 6, 7])
     for (const id of open.lost) expect(rec.again(id)).toBe(true)
     expect(rec.open(never).lost.size).toBe(0)
+    // With the file gone and its copy kept, the again lines are unknown.
+    rmSync(path)
+    expect(rec.open(never).lost.size).toBe(0)
     // An again line closes nothing: an unfinished entry is still replayed.
     build(path, [startRec(9), { line: 'again', update_id: 9, at: T }])
     expect(rec.open().replay.map(e => e.update_id)).toEqual([9])

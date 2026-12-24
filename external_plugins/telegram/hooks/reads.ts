@@ -1,7 +1,7 @@
-// A part of the plugin's hooks module (module.ts): it notes
-// each Telegram message as read just before Claude Code keeps the row that
-// holds it, and so before the model's request, since Claude Code waits for a
-// session.append hook. After Claude Code ends, the next server sends again
+// A part of the plugin's hooks module (module.ts): it notes each Telegram
+// message as read just before Claude Code keeps the row that holds it, and so
+// before the model's request, since Claude Code waits for a session.append
+// hook. After Claude Code ends, the next server sends again
 // what was handed over after the last message noted (../unread.ts).
 //
 // Each loaded copy of the module keeps one file, reads/<random>.json in the
@@ -12,8 +12,9 @@
 // the row through, and its keys go with the next.
 import { keyId, type Key } from './owner-words.ts'
 
-// The keys a file keeps: only the newest one read matters to the server.
-export const KEYS_KEPT = 100
+// The keys a file keeps, each once. Only the newest one read matters to the
+// server, but a row can quote many old tags after it.
+export const KEYS_KEPT = 1000
 // The rows a channel message comes in as: one that starts a turn and one
 // folded into a running turn, beside commands and notices. None of these
 // quotes a tag as a tool's result or the model's answer can, and naming them
@@ -64,7 +65,7 @@ export function register(on: any): void {
     const read = e.agentId !== undefined ? [] : e.message.content.flatMap((b: { type: string; text?: string }) =>
       b.type === 'text' ? keysIn(b.text ?? '') : [])
     if (read.length > 0) {
-      keys = [...keys, ...read].slice(-KEYS_KEPT)
+      keys = [...new Set([...keys, ...read])].slice(-KEYS_KEPT)
       await save($)
     }
     return next(e)
