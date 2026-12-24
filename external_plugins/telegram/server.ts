@@ -1937,6 +1937,9 @@ const listening = new Promise<void>(done => {
 // call and stops reading the input, so after a failed write the input's end is
 // never seen: the server keeps polling with no Claude Code behind it. Here the
 // server's own shutdown alone ends the connection, so the close does nothing.
+// The SDK reaches it as this.close(), which its docs do not promise: a release
+// that stops doing so fails a test in shutdown.integration.test.ts and one in
+// buttons.integration.test.ts.
 const transport = new StdioServerTransport()
 transport.close = async () => {}
 await mcp.connect(transport)
