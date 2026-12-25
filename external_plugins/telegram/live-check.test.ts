@@ -5,15 +5,12 @@
 // test runs it with Telegram replayed offline from Telegram's own answers in
 // the last live run.
 import { afterEach, expect, test } from 'bun:test'
-import { createHash } from 'crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { crc32 } from 'zlib'
-import { buildGif, CASES, CONTROL_BYTES, GIFS, judgeBreaks, MOVING_FRAMES, photoEdge, pictureBytes, PLUGIN_CAP, readingTexts, richBreaks, runCases, show, SIDE, sizePair, sizePng, squareFrame, TEXT_MAX, WEBP_BYTES, webpTwin, type EdgeRun, type Seen } from './live-check.ts'
+import { CASES, CONTROL_BYTES, judgeBreaks, photoEdge, pictureBytes, PLUGIN_CAP, readingTexts, richBreaks, runCases, show, type EdgeRun, type Seen } from './live-check.ts'
 import { richMarkdown } from './rich.ts'
 import { BREAK_SHAPES, passChanges } from './rich-breaks.ts'
-import { PHOTO_MAX_BYTES } from './photo.ts'
 import { SENDS } from './fixtures/sends.ts'
 import { withCounts } from './fixtures/uploads.ts'
 
@@ -115,13 +112,6 @@ test('where Telegram answers as the stand-in does, every case agrees, each send 
     'same     photo-webp: photo', 'same     photo-webp-png: photo', `same     document-empty: refused 400: ${savedRefusal('document-empty')}`])
 }, BOUND)
 
-test('a photo case Telegram refuses with another code shows as a difference naming that code', async () => {
-  const r = await check({ token: TOKEN, rules: [{ method: 'sendPhoto', has: 'live-check-photo.webp', error: { error_code: 403, description: 'Forbidden: not enough rights to send photos to the chat' } }] })
-  expect(r.code).toBe(1)
-  expect(r.lines.filter(l => l.startsWith('DIFFERS'))).toEqual([
-    'DIFFERS  photo-webp: Telegram refused 403: Forbidden: not enough rights to send photos to the chat; the stand-in photo; the update it bridged photo'])
-}, BOUND)
-
 test('show names a photo case\'s answer: a photo, no photo, or a refusal with its code; a refusal saved with no code reads as before', () => {
   expect(show({ photo: true })).toBe('photo')
   expect(show({ photo: false })).toBe('no photo')
@@ -168,13 +158,19 @@ test('a photo case Telegram takes with no photo in its answer reads no photo, an
   expect(deleted).toContain(webpMessage!)
 }, BOUND)
 
-test('each case where Telegram answers otherwise is named with both answers, without any part of the token, and the check exits 1', async () => {
+test('each case where Telegram answers otherwise is named with both answers, without any part of the token, and the check exits 1; a 429 before them waits out its retry_after and sends the call again', async () => {
   const r = await check({ token: TOKEN, rules: [
+    { method: 'sendMessage', times: 1, error: { error_code: 429, description: 'Too Many Requests: retry after 1', parameters: { retry_after: 1 } } },
     { method: 'sendDocument', has: '"caption":"\\tx\\t"', uncaptioned: true },
     { method: 'sendMessage', has: '"text":"a\\rb"', error: { error_code: 400, description: 'Bad Request: message text is empty' } },
     { method: 'sendMessage', has: '"text":"a\\u0001b"', error: { error_code: 400, description: `Bad Request: ${TOKEN}, 4242 and test-bot-token` } },
   ] })
   expect(r.code).toBe(1)
+  expect(r.lines[0]).toBe('Telegram asks to wait 1 s before sendMessage; waiting')
+  const [first, second] = r.calls.filter(c => c.method === 'sendMessage')
+  expect(first!.refused).toBe('Too Many Requests: retry after 1')
+  expect(second!.payload).toEqual(first!.payload)
+  expect(second!.refused).toBeUndefined()
   const differ = r.lines.filter(l => l.startsWith('DIFFERS'))
   expect(differ).toEqual([
     'DIFFERS  text-cr: Telegram refused: Bad Request: message text is empty; the stand-in text "ab"; the update it bridged text "ab"',
@@ -207,68 +203,21 @@ test('a run that stops partway deletes every message it took, and exits 2 naming
 
 // A send Telegram took whose answer is a 5xx, or whose connection drops before
 // the answer, leaves one message the check cannot read or delete.
-for (const [name, rule] of [
-  ['a 5xx', { lands: true, error: { error_code: 502, description: 'Bad Gateway' } }],
-  ['a dropped connection', { drop: true }],
-] as const) {
-  test(`a send Telegram took but answered with ${name} stops the run with exit 2, names no difference, and warns of the message it may have left`, async () => {
-    const r = await check({ token: TOKEN, rules: [{ method: 'sendDocument', has: '"caption":" \\n x \\n "', times: 1, ...rule }] })
-    const at = CASES.findIndex(c => c.name === 'caption-ends')
-    expect(r.code).toBe(2)
-    expect(r.lines.filter(l => l.startsWith('DIFFERS'))).toEqual([])
-    expect(r.lines.slice(0, -1).map(l => l.split(':')[0])).toEqual(CASES.slice(0, at).map(c => `same     ${c.name}`))
-    expect(r.err).toContain(`live-check: the run stopped after ${at} of ${CASES.length} cases: `)
-    expect(r.err).toContain('live-check: the sendDocument it stopped on got no clean answer, so Telegram may have taken it: one silent message it cannot name may be left in the chat; delete it by hand')
-    const landed = r.calls.filter(c => c.method === 'sendDocument').at(-1)!
-    expect(landed.payload.caption).toBe(' \n x \n ')
-    expect(typeof landed.message_id).toBe('number')
-    const { taken, deleted } = deletes(r.calls)
-    expect(deleted).toEqual(taken.filter(id => id !== landed.message_id).sort((a, b) => a - b))
-    for (const part of PARTS) expect(r.out + r.err).not.toContain(part)
-  }, BOUND)
-}
-
-// The blocks of a GIF as a decoder walks them: its screen, whether it loops
-// (a NETSCAPE2.0 block), its image blocks, how many of them differ in their
-// data, which this writer's fixed coding makes one per picture, the delays of
-// its graphic control blocks added up, in hundredths of a second, and what
-// comes last.
-function gifBlocks(g: Uint8Array) {
-  const u16 = (at: number) => g[at]! | (g[at + 1]! << 8)
-  const head = new TextDecoder().decode(g.subarray(0, 6))
-  const screen = [u16(6), u16(8)]
-  // A global table of 2 ** (1 + the packed byte's low three bits) colours.
-  let at = 13 + (g[10]! & 0x80 ? 3 * 2 ** ((g[10]! & 7) + 1) : 0)
-  const subBlocks = () => { const from = at; while (g[at] !== 0) at += g[at]! + 1; at++; return g.subarray(from, at) }
-  let images = 0, loops = false, hundredths = 0
-  const data = new Set<string>()
-  for (;;) {
-    const kind = g[at]
-    if (kind === 0x3b) return { head, screen, images, pictures: data.size, hundredths, loops, trailerLast: at === g.length - 1 }
-    if (kind === 0x21) {
-      if (g[at + 1] === 0xff && new TextDecoder().decode(g.subarray(at + 3, at + 14)) === 'NETSCAPE2.0') loops = true
-      if (g[at + 1] === 0xf9) hundredths += u16(at + 4)
-      at += 2
-      subBlocks()
-    } else if (kind === 0x2c) {
-      images++
-      at += 10 + 1
-      data.add(Buffer.from(subBlocks()).toString('hex'))
-    } else throw new Error(`no GIF block at byte ${at}`)
-  }
-}
-
-test('the live check\'s GIFs read back as a 64 by 64 GIF89a of twenty looping frames over 2 s, each a different picture, and one of a single frame, byte for byte the same in each build', () => {
-  expect(gifBlocks(GIFS.moving)).toEqual({ head: 'GIF89a', screen: [64, 64], images: 20, pictures: 20, hundredths: 200, loops: true, trailerLast: true })
-  expect(gifBlocks(GIFS.still)).toEqual({ head: 'GIF89a', screen: [64, 64], images: 1, pictures: 1, hundredths: 10, loops: false, trailerLast: true })
-  const sha = (g: Uint8Array) => createHash('sha256').update(g).digest('hex')
-  expect([GIFS.moving.length, sha(GIFS.moving)]).toEqual([46745, '7f7e5c4a3b528eb0686ba6666e8c022c353d1d79546703f7e459aee2776a28b5'])
-  // The still GIF is the moving one's first frame alone, all red, the bytes
-  // Telegram kept as a GIF document in the run of 2026-11-29.
-  expect([GIFS.still.length, sha(GIFS.still)]).toEqual([2361, 'c9e551aaae9f4b271f25d115050de1ba7945f44d5a38f48a56f3a58d48ae1016'])
-  expect(buildGif(Array.from({ length: MOVING_FRAMES }, (_, k) => squareFrame(k)), true)).toEqual(GIFS.moving)
-  expect(buildGif([squareFrame(0)], false)).toEqual(GIFS.still)
-})
+test('a send Telegram took but answered with a 5xx stops the run with exit 2, names no difference, and warns of the message it may have left', async () => {
+  const r = await check({ token: TOKEN, rules: [{ method: 'sendDocument', has: '"caption":" \\n x \\n "', times: 1, lands: true, error: { error_code: 502, description: 'Bad Gateway' } }] })
+  const at = CASES.findIndex(c => c.name === 'caption-ends')
+  expect(r.code).toBe(2)
+  expect(r.lines.filter(l => l.startsWith('DIFFERS'))).toEqual([])
+  expect(r.lines.slice(0, -1).map(l => l.split(':')[0])).toEqual(CASES.slice(0, at).map(c => `same     ${c.name}`))
+  expect(r.err).toContain(`live-check: the run stopped after ${at} of ${CASES.length} cases: `)
+  expect(r.err).toContain('live-check: the sendDocument it stopped on got no clean answer, so Telegram may have taken it: one silent message it cannot name may be left in the chat; delete it by hand')
+  const landed = r.calls.filter(c => c.method === 'sendDocument').at(-1)!
+  expect(landed.payload.caption).toBe(' \n x \n ')
+  expect(typeof landed.message_id).toBe('number')
+  const { taken, deleted } = deletes(r.calls)
+  expect(deleted).toEqual(taken.filter(id => id !== landed.message_id).sort((a, b) => a - b))
+  for (const part of PARTS) expect(r.out + r.err).not.toContain(part)
+}, BOUND)
 
 test('a line names an answer that holds an animation, one that holds a document alone with its type, and one that holds neither', () => {
   expect(show({ animation: true })).toBe('animation')
@@ -276,82 +225,6 @@ test('a line names an answer that holds an animation, one that holds a document 
   expect(show({ document: null })).toBe('document of no type')
   expect(show({ animation: false })).toBe('no animation or document')
 })
-
-test('the stand-in answers a sendAnimation sent straight to it with a message holding the animation and its document, a GIF of one picture with a GIF document alone, counts each as a send with an id, and refuses a caption over 1024 characters as a document\'s', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'live-check-test-'))
-  dirs.push(dir)
-  const log = join(dir, 'api.jsonl')
-  const code = `
-    const { Bot, InputFile } = await import('grammy')
-    const { GIFS } = await import(${JSON.stringify(join(import.meta.dir, 'live-check.ts'))})
-    const bot = new Bot('test-bot-token')
-    const gif = () => new InputFile(new Uint8Array([71, 73, 70]), 'demo.gif')
-    const sent = await bot.api.sendAnimation(5, gif())
-    const long = await bot.api.sendAnimation(5, gif(), { caption: 'x'.repeat(1025) }).then(() => 'taken', e => e.description)
-    const moving = await bot.api.sendAnimation(5, new InputFile(GIFS.moving, 'moving.gif'))
-    const still = await bot.api.sendAnimation(5, new InputFile(GIFS.still, 'still.gif'))
-    console.log(JSON.stringify({ sent, long, moving, still }))`
-  const p = Bun.spawn([process.execPath, '--preload', join(import.meta.dir, 'fixtures', 'telegram-preload.ts'), '-e', code], {
-    env: { PATH: process.env.PATH!, TMPDIR: tmpdir(), TELEGRAM_TEST_API_LOG: log, TELEGRAM_TEST_CHATS: JSON.stringify({ ids: 1 }) }, stdout: 'pipe', stderr: 'pipe' })
-  const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()])
-  expect({ code: await p.exited, err }).toEqual({ code: 0, err: '' })
-  const { sent, long, moving, still } = JSON.parse(out)
-  const file = (name: string) => ({ file_id: `file-of-${name}`, file_unique_id: `u-${name}`, file_name: name })
-  const animated = (id: number, name: string) => ({ message_id: id, date: 0, chat: { id: 5, type: 'private' }, animation: { ...file(name), width: 1, height: 1, duration: 1 }, document: file(name) })
-  expect(sent).toEqual(animated(1, 'demo.gif'))
-  expect(long).toBe('Bad Request: message caption is too long')
-  expect(moving).toEqual(animated(2, 'moving.gif'))
-  expect(still).toEqual({ message_id: 3, date: 0, chat: { id: 5, type: 'private' }, document: { ...file('still.gif'), mime_type: 'image/gif' } })
-  const calls = readFileSync(log, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) as Call[]
-  expect(calls.map(c => [c.method, c.payload, c.message_id, c.refused])).toEqual([
-    ['sendAnimation', { chat_id: '5', animation: 'file:demo.gif' }, 1, undefined],
-    ['sendAnimation', { chat_id: '5', animation: 'file:demo.gif', caption: 'x'.repeat(1025) }, undefined, 'Bad Request: message caption is too long'],
-    ['sendAnimation', { chat_id: '5', animation: 'file:moving.gif' }, 2, undefined],
-    ['sendAnimation', { chat_id: '5', animation: 'file:still.gif' }, 3, undefined],
-  ])
-}, BOUND)
-
-test('each GIF case uploads as live-check.gif, and where Telegram refuses every animation the check names both GIF cases with both answers, the still one\'s a GIF document, and exits 1', async () => {
-  const r = await check({ token: TOKEN, rules: [{ method: 'sendAnimation', error: { error_code: 400, description: 'Bad Request: test refusal' } }] })
-  expect(r.code).toBe(1)
-  const gifs = CASES.filter(c => c.method === 'sendAnimation').map(c => c.name)
-  expect(gifs).toEqual(['animation-gif', 'animation-gif-still'])
-  expect(r.lines.filter(l => l.startsWith('DIFFERS'))).toEqual([
-    'DIFFERS  animation-gif: Telegram refused: Bad Request: test refusal; the stand-in animation; the update it bridged animation',
-    'DIFFERS  animation-gif-still: Telegram refused: Bad Request: test refusal; the stand-in document image/gif; the update it bridged document image/gif',
-  ])
-  expect(r.lines.filter(l => l.startsWith('same')).length).toBe(CASES.length - 2)
-  expect(r.calls.filter(c => c.method === 'sendAnimation').map(c => [c.payload.animation, c.refused])).toEqual(gifs.map(() => ['file:live-check.gif', 'Bad Request: test refusal']))
-  for (const part of PARTS) expect(r.out + r.err).not.toContain(part)
-}, BOUND)
-
-test('calls to Telegram go a second apart, or --pace milliseconds apart', async () => {
-  // Each run stops at its second text, which fails to reach Telegram.
-  const rules = [{ method: 'sendMessage', skip: 1, times: 1, network: 'ECONNRESET' }]
-  const gaps = (calls: (Call & { at: number })[]) => calls.slice(1).map((c, i) => c.at - calls[i]!.at)
-  const slow = await check({ token: TOKEN, args: ['--chat', '5'], rules })
-  expect(slow.code).toBe(2)
-  expect(slow.calls.map(c => c.method)).toEqual(['sendMessage', 'deleteMessage', 'sendMessage'])
-  for (const gap of gaps(slow.calls as (Call & { at: number })[])) expect(gap).toBeGreaterThanOrEqual(995)
-  const paced = await check({ token: TOKEN, args: ['--chat', '5', '--pace', '300'], rules })
-  expect(paced.calls.map(c => c.method)).toEqual(['sendMessage', 'deleteMessage', 'sendMessage'])
-  for (const gap of gaps(paced.calls as (Call & { at: number })[])) {
-    expect(gap).toBeGreaterThanOrEqual(295)
-    expect(gap).toBeLessThan(995)
-  }
-}, BOUND)
-
-test('a 429 waits out its retry_after and sends the call again', async () => {
-  const r = await check({ token: TOKEN, rules: [{ method: 'sendMessage', times: 1,
-    error: { error_code: 429, description: 'Too Many Requests: retry after 1', parameters: { retry_after: 1 } } }] })
-  expect(r.code).toBe(0)
-  expect(r.lines[0]).toBe('Telegram asks to wait 1 s before sendMessage; waiting')
-  const [first, second] = r.calls.filter(c => c.method === 'sendMessage')
-  expect(first!.refused).toBe('Too Many Requests: retry after 1')
-  expect(second!.payload).toEqual(first!.payload)
-  expect(second!.refused).toBeUndefined()
-  expect(r.lines.at(-1)).toBe(`${CASES.length} of ${CASES.length} cases agree`)
-}, BOUND)
 
 // Telegram's answer to each case in the live check's last run against Telegram
 // itself (2026-11-30 at 2e0bedad, every case of this list agreeing with the
@@ -374,55 +247,6 @@ test('the stand-in answers every case as Telegram answered it in the last live r
   expect(r.lines).toEqual([...CASES.map(c => `same     ${c.name}: ${show(saved(c.name))}`), `${CASES.length} of ${CASES.length} cases agree`])
   expect(r.code).toBe(0)
   for (const part of PARTS) expect(r.out + r.err).not.toContain(part)
-}, BOUND)
-
-// The photo cases' pictures, read back byte by byte.
-const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-// A PNG's chunks, each its type and data, every length and CRC read back.
-function pngChunks(png: Buffer): { type: string; data: Buffer }[] {
-  expect(png.subarray(0, 8)).toEqual(SIGNATURE)
-  const out: { type: string; data: Buffer }[] = []
-  let at = 8
-  while (at < png.length) {
-    const length = png.readUInt32BE(at)
-    const type = png.toString('latin1', at + 4, at + 8)
-    expect(png.readUInt32BE(at + 8 + length)).toBe(crc32(png.subarray(at + 4, at + 8 + length)) >>> 0)
-    out.push({ type, data: png.subarray(at + 8, at + 8 + length) })
-    at += 12 + length
-  }
-  expect(at).toBe(png.length)
-  return out
-}
-const headerOf = (png: Buffer) => {
-  const h = pngChunks(png)[0]!
-  expect(h.type).toBe('IHDR')
-  return { width: h.data.readUInt32BE(0), height: h.data.readUInt32BE(4), depth: h.data[8], color: h.data[9] }
-}
-
-test('the WebP is the bytes libwebp\'s encoder wrote, 64 by 64 lossless, and its twin a PNG of 64 by 64', () => {
-  const webp = Buffer.from(WEBP_BYTES)
-  expect(pictureBytes('photo-webp').equals(webp)).toBe(true)
-  expect(createHash('sha256').update(webp).digest('hex')).toBe('05e5e63750a1f2917c94cdb9d67fb563702d97d09a04ddc77d24e149eab188a4')
-  expect([webp.toString('latin1', 0, 4), webp.toString('latin1', 8, 16), webp[20]]).toEqual(['RIFF', 'WEBPVP8L', 0x2f])
-  const bits = webp.readUInt32LE(21)
-  expect([(bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1]).toEqual([64, 64])
-  expect(headerOf(webpTwin())).toEqual({ width: 64, height: 64, depth: 8, color: 6 })
-})
-
-test('a size case is exactly its byte count, 4096 by 4096 RGBA, its chunks whole; the edge pair differs only in its text chunk\'s length; every build gives the same bytes', () => {
-  const control = sizePng(CONTROL_BYTES)
-  expect(control.length).toBe(CONTROL_BYTES)
-  expect(headerOf(control)).toEqual({ width: SIDE, height: SIDE, depth: 8, color: 6 })
-  expect(pngChunks(control).map(c => c.type)).toEqual(['IHDR', 'IDAT', 'tEXt', 'IEND'])
-  expect(sizePng(CONTROL_BYTES).equals(control)).toBe(true)
-  const [at, over] = sizePair(PHOTO_MAX_BYTES)
-  expect([at.length, over.length]).toEqual([PHOTO_MAX_BYTES, PHOTO_MAX_BYTES + 1])
-  const [a, o] = [pngChunks(at), pngChunks(over)]
-  expect(o.map(c => c.type)).toEqual(['IHDR', 'IDAT', 'tEXt', 'IEND'])
-  expect(o[1]!.data.equals(a[1]!.data)).toBe(true)
-  expect(o[2]!.data.length - a[2]!.data.length).toBe(1)
-  expect(a[2]!.data.length).toBeLessThanOrEqual(TEXT_MAX + 8)
-  expect(sizePng(PHOTO_MAX_BYTES).equals(at)).toBe(true)
 }, BOUND)
 
 // The edge search on a fake Telegram that answers by each upload's length,

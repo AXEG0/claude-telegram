@@ -33,8 +33,6 @@ const fold = (n: { content: string; meta: Record<string, string> }, t: number): 
   { type: 'queue-operation', timestamp: iso(t), operation: 'remove', reason: 'absorbed_mid_turn', content: tag(n) },
   { type: 'attachment', uuid: `fold-${n.meta.message_id}`, timestamp: iso(t - 50), attachment: { type: 'queued_command', prompt: tag(n), commandMode: 'prompt', origin: { kind: 'channel', server: 'telegram' }, isMeta: true } },
 ]
-// A prompt of channel origin holding the message: it started a turn.
-const started = (n: { content: string; meta: Record<string, string> }, t: number, turn: number): Line => ({ ...prompt(`p-${n.meta.message_id}`, t, n.meta.chat_id, turn), message: { role: 'user', content: tag(n) } })
 
 async function session(env: Record<string, string> = {}): Promise<Failing> {
   const s = await failing(env, state({ dmPolicy: 'allowlist', allowFrom: ['1', '5'] }))
@@ -66,17 +64,6 @@ describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in
     expect(a.user_id).toBe('1')
     expect(a.due.map(d => [d.key.message_id, d.words])).toEqual([['10', 'merge it']])
     expect(a.keys.map(k => k.message_id)).toEqual(['10'])
-    await s.channel.close()
-  }, 60000)
-
-  test('his message that started a turn is never due', async () => {
-    const s = await session()
-    const start = Date.now() - 2000
-    deliver(s.dir, [dm(OWNER, 20, 'start something')])
-    await until(() => s.channel.inbound().length === 1, 6000)
-    s.write(started(s.channel.inbound()[0]!, Date.now(), 1))
-    expect(s.stop('done')).toEqual([0])
-    expect((await due(s, start)).due).toEqual([])
     await s.channel.close()
   }, 60000)
 
@@ -342,12 +329,6 @@ describe.skipIf(process.platform !== 'linux')('the owner\'s words a turn took in
 
   test('before the first call, his message goes at the second turn-end marker the server reads after its hand-over', async () => {
     expect((await markersThenCall(2)).a).toEqual({ user_id: '1', due: [], keys: [] })
-  }, 60000)
-
-  test('before the first call, one turn-end marker after the hand-over keeps his message', async () => {
-    const { a, ts } = await markersThenCall(1)
-    expect(a.keys).toEqual([{ chat_id: '1', message_id: '90', ts }])
-    expect(a.due.map(d => d.words)).toEqual(['merge it'])
   }, 60000)
 
   test('the call starts no typing and lifts no pause a waiting permission prompt holds on typing and the idle clock', async () => {

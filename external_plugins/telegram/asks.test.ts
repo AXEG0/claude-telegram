@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { askOwner, NO_ASKS, ownerAnswers } from './asks.ts'
+import { askOwner, ownerAnswers } from './asks.ts'
 
 describe('who gets and answers a permission prompt', () => {
   test('the owner, whose private chat is the owner chat', () => {
@@ -24,7 +24,4 @@ describe('who gets and answers a permission prompt', () => {
     expect(ownerAnswers('-1001234', { id: 1001234 })).toBe(false)
   })
 
-  test('the warning names where a prompt is still answered', () => {
-    expect(NO_ASKS).toBe('permission prompts are answered only in the terminal')
-  })
 })

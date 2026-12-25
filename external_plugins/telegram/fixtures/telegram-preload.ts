@@ -7,7 +7,6 @@ import { pollFetch } from '../deadline.ts'
 import { BOT_CAPTION_MAX, captionLength, telegramClean, telegramTrim } from '../bots.ts'
 import { PHOTO_MAX_BYTES } from '../photo.ts'
 import { SENDS } from './sends.ts'
-import { installed } from './timers.ts'
 import { requestFields } from './uploads.ts'
 
 // The byte count of each file an upload carries, by its field, kept beside
@@ -139,13 +138,7 @@ let nextId = chats.ids
 // the transcription endpoint (see
 // TELEGRAM_TEST_FILES) obey rules too, under the methods `download` and
 // `transcribe`: their `error` answers with error_code as the HTTP status and
-// `body`, if set, as the raw body. Two fields serve the driven clock's own
-// tests (fixtures/timers.ts) and nothing the plugin reads: answering a call
-// it matches, `aroundMs` sets a timer of that many milliseconds by Bun's
-// faked setTimeout as it stood before the clock's record wrapped it, a timer
-// the record never sees, and `strayMs` sets one through the record and clears
-// it by Bun's faked clearTimeout as it stood before, a timer the record keeps
-// and Bun no longer holds.
+// `body`, if set, as the raw body.
 type Rule = {
   method: string | string[]
   has?: string | string[]
@@ -165,8 +158,6 @@ type Rule = {
   richless?: boolean
   richCut?: number
   richEntities?: boolean
-  aroundMs?: number
-  strayMs?: number
   // Answers a send that names no topic as Telegram answers one it put in a
   // topic (topic: message_thread_id and is_topic_message), or in a reply
   // thread of a supergroup without topics (thread: message_thread_id alone).
@@ -696,8 +687,6 @@ const answerCall = (async (url: string | URL | Request, options: RequestInit | u
     ...(method === 'getUpdates' ? { started: started(), taken: taken() } : {}),
   }) + '\n')
   if (to) bridgeSend(method, payload)
-  if (rule?.aroundMs !== undefined) installed()?.around.setTimeout(() => {}, rule.aroundMs)
-  if (rule?.strayMs !== undefined) installed()?.around.clearTimeout(setTimeout(() => {}, rule.strayMs))
   if (rule?.hang) await hang(method, payload, options?.signal)
   if (rule?.holdMs) await Bun.sleep(rule.holdMs)
   if (refusal) return json({ ok: false, ...refusal })

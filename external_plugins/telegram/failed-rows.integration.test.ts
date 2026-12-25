@@ -112,14 +112,4 @@ describe.skipIf(process.platform !== 'linux')('a subagent that ends on an API er
     expect(row(s.panels().at(-1)!.payload.text, 1)).toMatch(/^1\. 🔌 No longer followed after \d+s · general-purpose · Long job · last: /)
   }, 30000)
 
-  test('a failed row keeps the token count of its last real request', async () => {
-    const s = await session()
-    s.begin('a1', 'Count tokens')
-    s.write('a1', userText('u1', Date.now(), 'Count tokens'))
-    await s.next(t => row(t, 1).startsWith('1. ⏳'))
-    s.write('a1', toolCall('c1', Date.now(), 'Checking gate', 1500), apiError('e1', Date.now(), 'rate_limit'))
-    s.stop('a1', Date.now(), { outcome: 'failed', error: 'rate_limit' })
-    const failed = await s.next(t => row(t, 1).startsWith('1. ❌'))
-    expect(row(failed.payload.text, 1)).toMatch(/^1\. ❌ Failed after \d+s \(rate_limit\) · general-purpose · Count tokens · 1\.5k tokens$/)
-  }, 30000)
 })

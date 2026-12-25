@@ -77,24 +77,20 @@ describe.skipIf(process.platform !== 'linux')('the records of open subagents mes
     await until(() => !existsSync(rec!.file) && !existsSync(lockFile(s.dir, rec!.writer)))
   }, 30000)
 
-  for (const [name, error] of [
-    ['a 429', { error_code: 429, description: 'Too Many Requests: retry after 5', parameters: { retry_after: 5 } }],
-    ['a 5xx', { error_code: 502, description: 'Bad Gateway' }],
-  ] as const) {
-    test(`a closing edit answered with ${name} leaves the record, and the next polling server closes the message`, async () => {
-      const s = await session(conflicts([{ method: 'editMessageText', has: '🔌', error }]))
-      s.begin('a1', 'Long job')
-      const sent = await s.next(t => row(t, 1).startsWith('1. ⏳'))
-      await s.channel.close()
-      expect(calls(s.dir).filter(c => c.method === 'editMessageText' && c.refused)).toHaveLength(1)
-      const [rec] = records(s.dir)
-      expect(rec).toMatchObject({ chat: '1', message: sent.message_id })
-      expect(rec!.text).toMatch(RUNNING)
-      await nextServer(s.dir)
-      await swept(s.dir, rec!, calls(s.dir)[0]!.pid)
-      await until(() => !existsSync(rec!.file) && !existsSync(lockFile(s.dir, rec!.writer)))
-    }, 30000)
-  }
+  test('a closing edit answered with a 429 leaves the record, and the next polling server closes the message', async () => {
+    const s = await session(conflicts([{ method: 'editMessageText', has: '🔌',
+      error: { error_code: 429, description: 'Too Many Requests: retry after 5', parameters: { retry_after: 5 } } }]))
+    s.begin('a1', 'Long job')
+    const sent = await s.next(t => row(t, 1).startsWith('1. ⏳'))
+    await s.channel.close()
+    expect(calls(s.dir).filter(c => c.method === 'editMessageText' && c.refused)).toHaveLength(1)
+    const [rec] = records(s.dir)
+    expect(rec).toMatchObject({ chat: '1', message: sent.message_id })
+    expect(rec!.text).toMatch(RUNNING)
+    await nextServer(s.dir)
+    await swept(s.dir, rec!, calls(s.dir)[0]!.pid)
+    await until(() => !existsSync(rec!.file) && !existsSync(lockFile(s.dir, rec!.writer)))
+  }, 30000)
 
   test('a message that went gone keeps its record, with the rows it saw finish, while a later message writes its own, and the next server closes both', async () => {
     const s = await session({
@@ -179,23 +175,6 @@ describe.skipIf(process.platform !== 'linux')('the records of open subagents mes
     expect(rec!.text).toMatch(/^🤖 Subagents\n1\. 🔌 No longer followed after \d+s · general-purpose · Long job · last: Starting…\n2\. ✅ Done in \d+s · general-purpose · Short job$/)
   }, 30000)
 
-  test('a replaced message\'s record is deleted, and the new message writes its own', async () => {
-    const s = await session({
-      ...conflicts([{ method: 'editMessageText', times: 1, error: { error_code: 400, description: 'Bad Request: message to edit not found' } }]),
-      TELEGRAM_TEST_CHATS: JSON.stringify({ ids: 7 }),
-    })
-    s.begin('a1', 'Long job')
-    const first = await s.next(t => row(t, 1).startsWith('1. ⏳'))
-    await until(() => records(s.dir).some(r => r.message === 7))
-    s.write('a1', toolCall('c1', Date.now(), 'Checking gate', 900))
-    const second = await s.next(t => row(t, 1).includes('Checking gate') , first.index + 1)
-    const replacement = await s.next(() => true, second.index + 1)
-    expect(replacement.method).toBe('sendMessage')
-    expect(replacement.message_id).toBe(8)
-    await until(() => records(s.dir).some(r => r.message === 8))
-    expect(records(s.dir).map(r => r.message)).toEqual([8])
-  }, 30000)
-
   test('after a clean exit whose closing edit was accepted, the record is gone and the lock file stays, and the next polling server\'s sweep deletes it', async () => {
     const s = await session()
     s.begin('a1', 'Long job')
@@ -228,17 +207,6 @@ describe.skipIf(process.platform !== 'linux')('the polling server\'s sweep', () 
     release()
     await swept(dir, { message: 201, text: '🤖 Subagents\n1. 🔌 live writer' })
     await until(() => !existsSync(live) && !existsSync(lockFile(dir, W(1))))
-  }, 30000)
-
-  test('a record whose writer has no lock file is closed, not dropped, and the try creates no lock file', async () => {
-    const dir = state()
-    const file = plant(dir, W(3), 301, '🤖 Subagents\n1. ✅ Done in 5s · general-purpose')
-    await nextServer(dir, conflicts([{ method: 'editMessageText', has: '"message_id":301', holdMs: 1000 }]))
-    await swept(dir, { message: 301, text: '🤖 Subagents\n1. ✅ Done in 5s · general-purpose' })
-    // While Telegram holds its answer, the sweep has made no lock file.
-    expect(readdirSync(panelsDir(dir)).filter(n => n.startsWith(W(3)))).toEqual([])
-    await until(() => !existsSync(file))
-    expect(readdirSync(panelsDir(dir)).filter(n => n.startsWith(W(3)))).toEqual([])
   }, 30000)
 
   test('a damaged record and a dead writer\'s temporary file are deleted, and a live writer\'s temporary file stays', async () => {

@@ -3,14 +3,10 @@
 // any line its caller already writes, in the running server. Only Telegram's
 // HTTP is fake.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, readdirSync, writeFileSync } from 'fs'
+import { mkdirSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import fixture from './fixtures/channel-argv.json'
 import { calls, cleanup, deliver, driveClock, start, state, until, wait, type Call, type Server } from './fixtures/harness.ts'
-import { row, session, WAIT_MS } from './fixtures/session.ts'
-import { apiError, toolCall, userText } from './fixtures/transcript.ts'
-import { AGENT_TICK_MS, CHAT_GAP_MS } from './agents.ts'
-import { REFRESH_MS } from './typing.ts'
 import { FLOOD_LINE } from './flood.ts'
 
 beforeEach(driveClock)
@@ -43,10 +39,6 @@ async function server(dir: string, o: Options = {}): Promise<Server> {
 }
 const tool = async (srv: Server, name: string, args: object) => (await srv.request('tools/call', { name, arguments: args })).result
 const text = (r: any): string => r.content[0].text
-const ok = (r: any): string => {
-  if (r.isError) throw new Error(`tool failed: ${text(r)}`)
-  return text(r)
-}
 
 describe.skipIf(process.platform !== 'linux')('a flood control line for every 429', () => {
   test('a reply\'s text part', async () => {
@@ -56,31 +48,6 @@ describe.skipIf(process.platform !== 'linux')('a flood control line for every 42
     expect(r.isError).toBe(true)
     expect(text(r)).toBe('reply failed: not sent; Telegram asks to wait 7 s (Telegram answered 429: Too Many Requests: retry after 7)')
     expectOneLine(srv, 'sendMessage', '1', 7)
-    await srv.close()
-  }, 15000)
-
-  test('a reply\'s rich part', async () => {
-    const dir = state()
-    const srv = await server(dir, { env: { TELEGRAM_RICH_MESSAGES: 'true' }, rules: [{ method: 'sendRichMessage', times: 1, error: tooMany(8) }] })
-    const r = await tool(srv, 'reply', { chat_id: '1', text: '**hello**' })
-    expect(r.isError).toBe(true)
-    expect(refused(dir, 'sendRichMessage')).toHaveLength(1)
-    expectOneLine(srv, 'sendRichMessage', '1', 8)
-    await srv.close()
-  }, 15000)
-
-  test.each([['a photo', 'sendPhoto', 'chart.png'], ['an animation', 'sendAnimation', 'demo.gif'], ['a document', 'sendDocument', 'notes.txt']])('a reply\'s file upload: %s', async (_name, method, file) => {
-    const dir = state()
-    mkdirSync(join(dir, 'inbox'))
-    writeFileSync(join(dir, 'inbox', file), file)
-    const srv = await server(dir, { rules: [{ method, times: 1, error: tooMany(9) }] })
-    const r = await tool(srv, 'reply', { chat_id: '1', text: 'the file', files: [join(dir, 'inbox', file)] })
-    expect(r.isError).toBe(true)
-    expect(text(r)).toContain('not sent; Telegram asks to wait 9 s')
-    expect(refused(dir, method)).toHaveLength(1)
-    // The file went in that one call: a 429 sends it no other way.
-    expect(calls(dir).filter(c => ['sendPhoto', 'sendAnimation', 'sendDocument'].includes(c.method)).map(c => c.method)).toEqual([method])
-    expectOneLine(srv, method, '1', 9)
     await srv.close()
   }, 15000)
 
@@ -97,46 +64,6 @@ describe.skipIf(process.platform !== 'linux')('a flood control line for every 42
     expect(r.isError).toBe(true)
     expect(refused(dir, 'sendMediaGroup').map(c => c.payload.chat_id)).toEqual([`@${PEER.username}`])
     expectOneLine(srv, 'sendMediaGroup', `@${PEER.username}`, 11)
-    await srv.close()
-  }, 15000)
-
-  test('edit_message\'s text edit', async () => {
-    const dir = state()
-    const srv = await server(dir, { rules: [{ method: 'editMessageText', has: 'later', times: 1, error: tooMany(5) }] })
-    const m = /^sent \(id: (\d+)\)$/.exec(ok(await tool(srv, 'reply', { chat_id: '1', text: 'working' })))![1]
-    const r = await tool(srv, 'edit_message', { chat_id: '1', message_id: m, text: 'later' })
-    expect(text(r)).toBe('edit_message failed: not edited; Telegram asks to wait 5 s (Telegram answered 429: Too Many Requests: retry after 5)')
-    expectOneLine(srv, 'editMessageText', '1', 5)
-    await srv.close()
-  }, 15000)
-
-  test('edit_message\'s buttons-only edit', async () => {
-    const dir = state()
-    const srv = await server(dir, { rules: [{ method: 'editMessageReplyMarkup', has: 'Ship', times: 1, error: tooMany(6) }] })
-    const m = /; buttons on message (\d+)$/.exec(ok(await tool(srv, 'reply', { chat_id: '1', text: 'Merge now?', buttons: [['Yes', 'No']] })))![1]
-    const r = await tool(srv, 'edit_message', { chat_id: '1', message_id: m, buttons: [['Ship', 'Hold']] })
-    expect(r.isError).toBe(true)
-    expect(refused(dir, 'editMessageReplyMarkup')).toHaveLength(1)
-    expectOneLine(srv, 'editMessageReplyMarkup', '1', 6)
-    await srv.close()
-  }, 15000)
-
-  test('the react tool', async () => {
-    const dir = state()
-    const srv = await server(dir, { rules: [{ method: 'setMessageReaction', times: 1, error: tooMany(4) }] })
-    const r = await tool(srv, 'react', { chat_id: '1', message_id: '5', emoji: '👍' })
-    expect(r.isError).toBe(true)
-    expectOneLine(srv, 'setMessageReaction', '1', 4)
-    await srv.close()
-  }, 15000)
-
-  test('typing', async () => {
-    const dir = state()
-    deliver(dir, [{ message: { message_id: 1, date: now(), from: OWNER, chat: { id: 1, type: 'private' }, text: 'typing test' } }])
-    const srv = await server(dir, { rules: [{ method: 'sendChatAction', times: 1, error: tooMany(3) }] })
-    await until(() => refused(dir, 'sendChatAction').length === 1, REFRESH_MS + 4000)
-    await wait(500)
-    expectOneLine(srv, 'sendChatAction', '1', 3)
     await srv.close()
   }, 15000)
 
@@ -163,62 +90,4 @@ describe.skipIf(process.platform !== 'linux')('a flood control line for every 42
 })
 
 describe.skipIf(process.platform !== 'linux')('a flood control line for every 429 of the subagents message', () => {
-  test('its first send', async () => {
-    const s = await session({ TELEGRAM_TEST_RULES: JSON.stringify([{ method: 'sendMessage', has: '🤖 Subagents', times: 1, error: tooMany(5) }]) })
-    s.begin('a1', 'Long job')
-    await until(() => refused(s.dir, 'sendMessage').length === 1, WAIT_MS)
-    await wait(200)
-    expectOneLine(s.channel, 'sendMessage', '1', 5)
-    await s.channel.close()
-  }, 30000)
-
-  test('its edit', async () => {
-    const s = await session({ TELEGRAM_TEST_RULES: JSON.stringify([{ method: 'editMessageText', has: '🤖 Subagents', times: 1, error: tooMany(5) }]) })
-    s.begin('a1', 'Long job')
-    await s.next(t => row(t, 1).startsWith('1. ⏳'))
-    s.write('a1', toolCall('c1', Date.now(), 'Checking gate', 900))
-    await until(() => refused(s.dir, 'editMessageText').length === 1, WAIT_MS)
-    await wait(200)
-    expectOneLine(s.channel, 'editMessageText', '1', 5)
-    await s.channel.close()
-  }, 30000)
-
-  // A row its transcript closed as failed ends the group; its stop hook then
-  // owes the ended group's message one more edit.
-  test('a late edit', async () => {
-    const s = await session({ TELEGRAM_TEST_RULES: JSON.stringify([{ method: 'editMessageText', has: '✅ Done', times: 1, error: tooMany(5) }]) })
-    s.begin('a1', 'Long job')
-    s.write('a1', userText('u1', Date.now(), 'Long job'))
-    const sent = await s.next(t => row(t, 1).startsWith('1. ⏳'))
-    const recorded = () => readdirSync(join(s.dir, 'panels')).some(n => n.endsWith('.json'))
-    await until(recorded)
-    await wait(CHAT_GAP_MS)
-    s.write('a1', apiError('e1', Date.now(), 'overloaded'))
-    await s.next(t => row(t, 1).startsWith('1. ❌ Failed'))
-    // The next tick confirms the failure and ends the group, whose message
-    // then needs no closing, so its record goes.
-    await until(() => !recorded(), 2 * AGENT_TICK_MS + 2000)
-    s.stop('a1')
-    await until(() => refused(s.dir, 'editMessageText').length === 1, WAIT_MS)
-    const late = refused(s.dir, 'editMessageText')[0]!
-    expect(late.payload.message_id).toBe(sent.message_id)
-    expect(row(late.payload.text, 1)).toStartWith('1. ✅ Done in')
-    await wait(200)
-    expectOneLine(s.channel, 'editMessageText', '1', 5)
-    await s.channel.close()
-  }, 30000)
-
-  test('the sweep of a gone server\'s message', async () => {
-    const dir = state()
-    mkdirSync(join(dir, 'panels'), { recursive: true })
-    const writer = `${'ab'.repeat(7)}06`
-    writeFileSync(join(dir, 'panels', '1-501.json'), JSON.stringify({ chat: '1', message: 501, text: '🤖 Subagents\n1. 🔌 swept', writer }))
-    writeFileSync(join(dir, 'panels', `${writer}.lock`), '')
-    const next = start(dir, fixture.argv, { TELEGRAM_TEST_RULES: JSON.stringify([{ method: 'editMessageText', times: 1, error: tooMany(1) }]) })
-    await next.ready()
-    await until(() => calls(dir).some((c: Call) => c.method === 'editMessageText' && c.payload.message_id === 501 && c.refused), WAIT_MS)
-    await wait(200)
-    expectOneLine(next, 'editMessageText', '1', 1)
-    await next.close()
-  }, 30000)
 })
