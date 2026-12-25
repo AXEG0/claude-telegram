@@ -40,7 +40,7 @@ import { batchGap, createBatcher } from './batch.ts'
 import { createTexts } from './inbound-text.ts'
 import { createTextMemory, editEvent } from './edit.ts'
 import { opening, reactionEvent } from './reaction.ts'
-import { channelMode, LISTEN_MS, UPDATE_KINDS } from './polling.ts'
+import { channelMode, leavesTo, LISTEN_MS, UPDATE_KINDS } from './polling.ts'
 import { ended, loadReads, pruneReads, SENT_AGAIN, startedAt, unreadLines } from './unread.ts'
 import { alertConfig, createIdleAlarm, idleText, NO_OWNER, RECOVERED_TEXT, stuckText } from './alerts.ts'
 import { channelState, filesArgument, filesLine, readTextFiles, stateRefusal, textArgument, TEXT_FILES_MAX, type FileText } from './textfiles.ts'
@@ -116,31 +116,38 @@ const topics = createTopics({
 const topicName = (chat: string, topic: string | undefined): string | undefined => topic === undefined ? undefined : topics.of(chat)[topic]?.name
 // The send options that put a message in a topic, or none for General.
 const inTopic = (topic: string | undefined) => topic === undefined ? {} : { message_thread_id: Number(topic) }
+// The live server bot.pid names, or none. PID files race with OS PID
+// recycling, so the holder counts only as an actual server.ts process: a
+// recycled PID can point at our own bun-run wrapper (its end closes our stdin
+// → immediate self-shutdown) or an unrelated user process.
+function liveHolder(): number | undefined {
+  try {
+    const pid = parseInt(readFileSync(PID_FILE, 'utf8'), 10)
+    if (!(pid > 1) || pid === process.pid) return undefined
+    process.kill(pid, 0)
+    const cmd = execFileSync('ps', ['-p', String(pid), '-o', 'args='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    return cmd.includes('server.ts') ? pid : undefined
+  } catch {
+    return undefined
+  }
+}
 const mode = channelMode()
-const POLLING = mode.poll
+const holder = mode.poll ? liveHolder() : undefined
+const left = holder !== undefined && leavesTo(holder, mode)
+const POLLING = mode.poll && !left
 if (mode.warning) process.stderr.write(mode.warning)
-if (!POLLING) process.stderr.write('telegram channel: send-only (Claude session did not load the Telegram channel)\n')
+if (left) process.stderr.write(`telegram channel: send-only (started by hand inside a Claude Code session; the live server pid=${holder} keeps the bot)\n`)
+else if (!POLLING) process.stderr.write('telegram channel: send-only (Claude session did not load the Telegram channel)\n')
 
 // Telegram allows exactly one getUpdates consumer per token. If a previous
 // session crashed (SIGKILL, terminal closed) its server.ts grandchild can
 // survive as an orphan and hold the slot forever, so every new session sees
 // 409 Conflict. Kill any stale holder before we start polling.
 if (POLLING) {
-  try {
-    const stale = parseInt(readFileSync(PID_FILE, 'utf8'), 10)
-    if (stale > 1 && stale !== process.pid) {
-      process.kill(stale, 0)
-      // PID files race with OS PID recycling — verify the holder is actually a
-      // server.ts process before SIGTERM. Otherwise a recycled PID can point at
-      // our own bun-run wrapper (kills our stdin → immediate self-shutdown) or
-      // an unrelated user process.
-      const cmd = execFileSync('ps', ['-p', String(stale), '-o', 'args='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
-      if (cmd.includes('server.ts')) {
-        process.stderr.write(`telegram channel: replacing stale poller pid=${stale}\n`)
-        process.kill(stale, 'SIGTERM')
-      }
-    }
-  } catch {}
+  if (holder !== undefined) {
+    process.stderr.write(`telegram channel: replacing stale poller pid=${holder}\n`)
+    try { process.kill(holder, 'SIGTERM') } catch {}
+  }
   writeFileSync(PID_FILE, String(process.pid))
 }
 

@@ -1290,7 +1290,18 @@ name and `plugin:telegram@claude-telegram` as a separate argument polls the bot.
 An ordinary session, `claude -p`, or `claude mcp list` serves outbound tools
 without consuming updates or touching `bot.pid`, so it leaves a live channel's
 poller in place. A new channel session still replaces the previous holder,
-including an orphan left by a crashed session.
+including an orphan left by a crashed session, and so does the server
+`/reload-plugins` starts, also where `CLAUDE_CODE_SHELL_PREFIX` starts it
+through a shell.
+
+A server started by hand inside a channel session, from a Bash command or a
+hook, serves outbound tools only while `bot.pid` names a live server with a
+Claude Code process above it, and its [log](#server-log) names that server's
+pid. With no live server, or only an orphan, it polls. The server knows such a
+start by `CLAUDE_PID`, which Claude Code 2.1.214 or later sets to its own pid
+for the commands and hooks it runs and not for MCP servers. A command that
+clears that variable, or an older Claude Code, still takes the bot over: give
+such a server its own `TELEGRAM_STATE_DIR`.
 
 The server reads the ancestor tree through `/proc`. If it cannot read the tree,
 it writes a warning to its [log](#server-log) and polls as before. On hosts without readable

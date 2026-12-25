@@ -58,8 +58,15 @@ export function driveClock(): void {
 // A wait left running by a test that has ended, such as one past Bun's limit
 // per test, fails saying so.
 const LEFT_OVER = 'the test that started this wait has ended; this wait is left over from it'
+// The servers started through a shell (TELEGRAM_TEST_LAUNCH, claude-parent.ts):
+// each is that shell's one child.
+const throughShell = new WeakSet<ChildProcess>()
+function childOf(pid: number | undefined): number | undefined {
+  try { return Number(readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').trim().split(' ')[0]) || undefined } catch { return undefined }
+}
 function serverPidOf(child: ChildProcess): number | undefined {
-  try { return Number(readFileSync(`/proc/${child.pid}/task/${child.pid}/children`, 'utf8').trim().split(' ')[0]) || undefined } catch { return undefined }
+  const pid = childOf(child.pid)
+  return throughShell.has(child) ? childOf(pid) : pid
 }
 function clockOf(dir: string, pid: number): { n: number; now: number; failed?: string } | undefined {
   try { return JSON.parse(readFileSync(join(dir, 'clock', `${pid}.now`), 'utf8')) } catch { return undefined }
@@ -576,6 +583,7 @@ export function start(dir: string, argv: string[], env: Record<string, string> =
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   children.push(child)
+  if (childEnv.TELEGRAM_TEST_LAUNCH) throughShell.add(child)
   if (timeline !== undefined) { driven.add(child); dirOf.set(child, dir) }
   let bridge: { dir?: string; username?: string } = {}
   try { bridge = childEnv.TELEGRAM_TEST_BRIDGE ? JSON.parse(childEnv.TELEGRAM_TEST_BRIDGE) : {} } catch {}
@@ -706,8 +714,9 @@ export function start(dir: string, argv: string[], env: Record<string, string> =
       if (argv.includes(CHANNEL_ENTRY)) await wait(LISTEN_MS)
     },
     async close() { child.stdin.end(); await until(() => child.exitCode !== null, EXIT_MS) },
-    // The production server's own pid: the one child of the process named claude.
-    serverPid: () => Number(readFileSync(`/proc/${child.pid}/task/${child.pid}/children`, 'utf8').trim().split(' ')[0]),
+    // The production server's own pid: the one child of the process named
+    // claude, or of the shell it was started through.
+    serverPid: () => serverPidOf(child) ?? 0,
     exited: () => child.exitCode !== null || child.signalCode !== null,
   }
 }
