@@ -1848,7 +1848,7 @@ once, and other files download on request through their `attachment_file_id`.
 
 ## Tests
 
-Run the suite with `bun run test` in this folder; it runs four test files at a
+Run the suite with `bun run test` in this folder; it runs eight test files at a
 time. The tests that wait on the server's timers run it on a clock the test
 moves forward (`fixtures/clock.ts`), so a 10-second limit or the 1-to-15-second
 conflict backoff takes a fraction of a second. Within one server, each timer
