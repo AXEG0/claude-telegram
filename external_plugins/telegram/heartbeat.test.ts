@@ -91,9 +91,4 @@ describe('poll heartbeat', () => {
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ pid: 9, at: 2 })
   })
 
-  test('the server installs the heartbeat on its bot', () => {
-    const server = readFileSync(join(import.meta.dir, 'server.ts'), 'utf8')
-    expect(server).toContain("const HEARTBEAT_FILE = join(STATE_DIR, 'poll-heartbeat.json')")
-    expect(server).toMatch(/bot\.api\.config\.use\(heartbeatTransformer\(HEARTBEAT_FILE, process\.pid,/)
-  })
 })

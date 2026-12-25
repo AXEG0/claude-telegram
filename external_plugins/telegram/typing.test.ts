@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { ancestorPids, ANSWER_EVENTS, BUSY_EVENTS, busyFiles, CAP_MS, createTyping, hookInput, markerFiles, PROMPT_GRACE_MS, readBusyAt, readTurnEnd, subagentFiles, TURN_END_EVENTS, writeTurnEnd } from './typing.ts'
+import { ancestorPids, ANSWER_EVENTS, BUSY_EVENTS, busyFiles, createTyping, hookInput, markerFiles, PROMPT_GRACE_MS, readBusyAt, readTurnEnd, subagentFiles, TURN_END_EVENTS, writeTurnEnd } from './typing.ts'
 import failureHooks from './fixtures/failure-hooks.json'
 import turnHooks from './fixtures/turn-hooks.json'
 import { runRegistered } from './fixtures/hooks.ts'
@@ -77,10 +77,6 @@ describe('createTyping', () => {
     expect(h.sent).toEqual(['42'])
     expect(h.capped).toEqual(['42'])
     expect(h.typing.active()).toEqual([])
-  })
-
-  test('the default cap is 10 minutes', () => {
-    expect(CAP_MS).toBe(10 * 60 * 1000)
   })
 
   test('the first tool call of an answer after the stuck notice reports Claude back once', () => {

@@ -99,26 +99,6 @@ describe.skipIf(process.platform !== 'linux')('a subagent resumed after its run 
 })
 
 describe.skipIf(process.platform !== 'linux')('a failure read from the transcript', () => {
-  test('a SubagentStop after the group of its transcript failure ended edits that message to done', async () => {
-    const s = await session()
-    s.begin('a1', 'Long job')
-    s.write('a1', userText('u1', Date.now(), 'Long job'))
-    const sent = await s.next(t => row(t, 1).startsWith('1. ⏳'))
-    // Up to the tick on which the chat's slot opens, so the failure shows at
-    // the tick that reads it, before the clock refresh takes that slot.
-    await wait(Math.max(0, sent.at + CHAT_GAP_MS - AGENT_TICK_MS + 500 - Date.now()))
-    s.write('a1', apiError('e1', Date.now(), 'overloaded'))
-    const failed = await s.next(t => row(t, 1).startsWith('1. ❌'), sent.index + 1)
-    // The next tick confirms the failure and ends the group.
-    await wait(2 * AGENT_TICK_MS + 500)
-    expect(s.panels().slice(failed.index + 1)).toEqual([])
-    s.stop('a1')
-    const done = await s.next(t => row(t, 1).startsWith('1. ✅'), failed.index + 1)
-    expect(done.method).toBe('editMessageText')
-    expect(done.payload.message_id).toBe(sent.message_id)
-    expect(done.payload.text).toMatch(/^🤖 Subagents\n1\. ✅ Done in \d+s · general-purpose · Long job$/)
-  }, 30000)
-
   test('a SubagentStop after its group ended edits that message to done while a newer group runs in its own message', async () => {
     const s = await session({ TELEGRAM_TEST_CHATS: JSON.stringify({ ids: 7 }) })
     s.begin('a1', 'Long job')

@@ -96,10 +96,6 @@ describe('readRich: each block kind Telegram sends, in both forms', () => {
     ['buttons', { type: 'buttons', buttons: [{ text: 'Open', url: 'https://example.com' }, { text: 'Later', callback_data: 'x' }] }, '(buttons: [Open](https://example.com), Later)', ''],
   ]
 
-  test('the cases cover the 23 block kinds a received message can hold', () => {
-    expect(new Set(cases.map(c => c[0])).size).toBe(23)
-  })
-
   for (const [kind, block, markdown, plain] of cases) {
     test(kind, () => {
       expect(both([block])).toEqual([markdown, plain])

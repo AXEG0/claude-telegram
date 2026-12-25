@@ -316,18 +316,14 @@ describe('plainFallback', () => {
   test('content Telegram rejects or a server without rich messages, nothing else', () => {
     expect(plainFallback({ error_code: 400, description: 'Bad Request: RICH_MESSAGE_MARKDOWN_INVALID' })).toBe(true)
     expect(plainFallback({ error_code: 400, description: 'Bad Request: RICH_MESSAGE_BLOCKS_TOO_MANY' })).toBe(true)
+    // Telegram's answer to a block of an unknown type, read live.
+    expect(plainFallback({ error_code: 400, description: 'Bad Request: can\'t parse InputRichBlock: type "no_such_block_type" is unsupported' })).toBe(true)
     expect(plainFallback({ error_code: 404, description: 'Not Found: method not found' })).toBe(true)
     expect(plainFallback({ error_code: 400, description: 'Bad Request: message is not modified: specified new message content and reply markup are exactly the same' })).toBe(false)
     expect(plainFallback({ error_code: 429, description: 'Too Many Requests: retry after 5' })).toBe(false)
     expect(plainFallback(new Error('Network request failed'))).toBe(false)
   })
 
-  // Telegram's answers to a send of 600 and of 501 paragraphs and to a block
-  // of an unknown type, read live.
-  test('Telegram\'s refusals of a paragraph message, too many blocks or an unknown block, are refusals', () => {
-    expect(plainFallback({ error_code: 400, description: 'Bad Request: RICH_MESSAGE_BLOCKS_TOO_MANY' })).toBe(true)
-    expect(plainFallback({ error_code: 400, description: 'Bad Request: can\'t parse InputRichBlock: type "no_such_block_type" is unsupported' })).toBe(true)
-  })
 })
 
 // What Telegram answered, read live, for a paragraph of literal text and for

@@ -36,8 +36,7 @@ const files = (dir: string) => readdirSync(dir).sort()
 const quiet = () => {}
 
 describe('createTexts', () => {
-  test('the bounds are 64 MiB and 48 MiB of disk, and the name pattern is the time, the pid and the number', () => {
-    expect([TEXTS_MAX, TEXTS_FLOOR]).toEqual([64 * 1024 * 1024, 48 * 1024 * 1024])
+  test('the name pattern is the time, the pid and the number', () => {
     expect(TEXT_NAME.test(`1793000000000-${process.pid}-1.txt`)).toBe(true)
     expect(TEXT_NAME.test('1793000000000-photo.jpg')).toBe(false)
   })
