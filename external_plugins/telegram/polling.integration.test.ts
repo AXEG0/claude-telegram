@@ -1047,6 +1047,43 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     expect(existsSync(join(dir, 'bot.pid'))).toBe(false)
   })
 
+  test('a server started by a command of a channel session leaves the live server, its pid file and its updates alone, and says so', async () => {
+    const dir = state()
+    const channel = start(dir, fixture.argv)
+    await channel.ready()
+    await until(() => calls(dir).some(call => call.method === 'getUpdates'))
+    const holder = readFileSync(join(dir, 'bot.pid'), 'utf8')
+    const before = statSync(join(dir, 'bot.pid')).mtimeMs
+    const byHand = start(dir, fixture.argv, { TELEGRAM_TEST_LAUNCH: 'command' })
+    await byHand.ready()
+    const pid = byHand.serverPid()
+    const sent = await byHand.request('tools/call', { name: 'reply', arguments: { chat_id: '1', text: 'offline test' } })
+    expect(sent.result.isError).not.toBe(true)
+    expect(calls(dir).filter(call => call.pid === pid).map(call => call.method)).toEqual(['getChatMember', 'sendMessage'])
+    expect(byHand.stderr()).toContain(`send-only (started by hand inside a Claude Code session; the live server pid=${holder} keeps the bot)`)
+    await byHand.close()
+    expect(readFileSync(join(dir, 'bot.pid'), 'utf8')).toBe(holder)
+    expect(statSync(join(dir, 'bot.pid')).mtimeMs).toBe(before)
+    deliver(dir, [{ message: { message_id: 20, date: Math.floor(Date.now() / 1000), from: { id: 1, is_bot: false, first_name: 'A' }, chat: { id: 1, type: 'private' }, text: 'still here' } }])
+    await until(() => channel.inbound().some(event => event.content === 'still here'))
+    await channel.close()
+  })
+
+  test('with no live server, one started by a command polls, and a session\'s own server started through a shell replaces it', async () => {
+    const dir = state()
+    const byHand = start(dir, fixture.argv, { TELEGRAM_TEST_LAUNCH: 'command' })
+    await byHand.ready()
+    const pid = byHand.serverPid()
+    await until(() => calls(dir).some(call => call.pid === pid && call.method === 'getUpdates'))
+    expect(readFileSync(join(dir, 'bot.pid'), 'utf8')).toBe(String(pid))
+    const own = start(dir, fixture.argv, { TELEGRAM_TEST_LAUNCH: 'shell' })
+    await own.ready()
+    await until(() => byHand.exited())
+    expect(own.stderr()).toContain(`replacing stale poller pid=${pid}`)
+    expect(readFileSync(join(dir, 'bot.pid'), 'utf8')).toBe(String(own.serverPid()))
+    await own.close()
+  })
+
   test('a channel replaces an orphan holder, but leaves an unrelated recycled pid alive', async () => {
     const dir = state()
     const orphan = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'server.ts'])
