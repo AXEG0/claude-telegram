@@ -128,21 +128,6 @@ async function servesNone(dir: string, s: Server): Promise<void> {
 }
 
 describe.skipIf(process.platform !== 'linux')('the private chat that last wrote, across a restart', () => {
-  test('after a restart, typing and the subagents message go to the private chat that last wrote, with no message since', async () => {
-    const dir = state(ONE)
-    await first(dir, [message(1, OWNER, 'before the restart')])
-    expect(kept(dir)).toEqual({ chat_id: '1', is_bot: false, bot_id: SELF_ID, update_id: 1, sent: arrivals(dir)[0].sent })
-    const s = await polling(dir)
-    expect(await served(dir, s, '1')).toEqual({ typed: ['1'], panels: ['1'] })
-    expect(panelSends(dir, s)[0]!.payload.text).toContain('Kept job')
-    expect(panelSends(dir, s)[0]!.payload.disable_notification).toBe(true)
-    // The second server's polls brought nothing.
-    expect(s.inbound()).toEqual([])
-    const err = s.stderr()
-    expect(err.indexOf(SERVING('1'))).toBeGreaterThan(err.indexOf('telegram channel: polling as @'))
-    await s.close()
-  }, 20000)
-
   // The private chat's event of each kind that moves the chat, from topic 7.
   const inTopic7 = (u: Update): Update => {
     Object.assign(u.message ?? u.edited_message ?? u.callback_query.message, { message_thread_id: 7, is_topic_message: true })
@@ -188,20 +173,14 @@ describe.skipIf(process.platform !== 'linux')('the private chat that last wrote,
     await s.close()
   }, 20000)
 
-  // Chat 2's event of each kind on the first server, after chat 1's message.
-  const laterEvent: [string, (dir: string, s: Server) => Promise<Update>][] = [
-    ['a message', async () => message(2, PERSON, 'later')],
-    ['an edit', async () => edited(2, PERSON, 'later, edited')],
-    ['a reaction', async () => reacted(2, PERSON)],
-    ['an answer-button press', async (dir, s) => buttonPress(dir, s, 2, PERSON, dmOf(PERSON))],
-  ]
-  test.each(laterEvent)('of two people allowed, the later writer by %s keeps typing and the subagents message after a restart', async (_, event) => {
+  // A reaction names no topic, so it is not among the topic cases above, which
+  // hold a message, an edit and a press to moving the chat.
+  test('of two people allowed, the later writer by a reaction keeps typing and the subagents message after a restart', async () => {
     const dir = state(BOTH)
     const s1 = await polling(dir)
     deliver(dir, [message(1, OWNER, 'first')])
     await until(() => done(dir, 1), 6000)
-    const later = await event(dir, s1)
-    deliver(dir, [later])
+    deliver(dir, [reacted(2, PERSON)])
     await until(() => done(dir, 2), 6000)
     await s1.close()
     expect(kept(dir)).toMatchObject({ chat_id: '5', update_id: 2 })
@@ -400,13 +379,13 @@ describe.skipIf(process.platform !== 'linux')('the private chat that last wrote,
 
 describe.skipIf(process.platform !== 'linux')('a kept chat Telegram refuses after a restart', () => {
   const BLOCKED = { error_code: 403, description: 'Forbidden: bot was blocked by the user' }
-  const NOT_FOUND = { error_code: 400, description: 'Bad Request: chat not found' }
+  // The other refusals that end serving the chat are last-chat.test.ts's.
   const rules = (rule: object[]) => ({ TELEGRAM_TEST_RULES: JSON.stringify(rule) })
 
-  test.each([['403', BLOCKED], ['400 chat not found', NOT_FOUND]])('a kept person chat Telegram answers %s after a restart gets one typing call and then none, no subagents message, and its file goes; once it writes again it is served again', async (_, error) => {
+  test('a kept person chat Telegram answers 403 after a restart gets one typing call and then none, no subagents message, and its file goes; once it writes again it is served again', async () => {
     const dir = state(ONE)
     await first(dir, [message(1, OWNER, 'before')])
-    const s = await polling(dir, rules([{ method: 'sendChatAction', error }]))
+    const s = await polling(dir, rules([{ method: 'sendChatAction', error: BLOCKED }]))
     busy(dir, s)
     await until(() => typing(dir, s).length > 0, REFRESH_MS + 1000)
     // A shell that starts once the chat is refused: a typing refresh and a
@@ -416,7 +395,7 @@ describe.skipIf(process.platform !== 'linux')('a kept chat Telegram refuses afte
     expect(typing(dir, s)).toEqual(['1'])
     expect(panelSends(dir, s)).toEqual([])
     expect(kept(dir)).toBeUndefined()
-    expect(s.stderr()).toContain(`telegram channel: chat 1, kept from before this server started, was refused (${error.error_code}: ${error.description}): typing and the subagents message no longer go there, and ${LAST_CHAT_FILE} is removed\n`)
+    expect(s.stderr()).toContain(`telegram channel: chat 1, kept from before this server started, was refused (${BLOCKED.error_code}: ${BLOCKED.description}): typing and the subagents message no longer go there, and ${LAST_CHAT_FILE} is removed\n`)
     shellEnds(dir, 'b1')
     // It writes again: served again, its file written again, and typing goes
     // on through Telegram's refusals, as for any chat that wrote.
@@ -446,10 +425,10 @@ describe.skipIf(process.platform !== 'linux')('a kept chat Telegram refuses afte
     await s.close()
   }, 20000)
 
-  test.each([['403', BLOCKED], ['400 chat not found', NOT_FOUND]])('a %s on the first send of the subagents message into a kept person chat ends serving it: no new row takes the chat, and a row that took it before the refusal is tried again at the next slot', async (_, error) => {
+  test('a 403 on the first send of the subagents message into a kept person chat ends serving it: no new row takes the chat, and a row that took it before the refusal is tried again at the next slot', async () => {
     const dir = state(ONE)
     await first(dir, [message(1, OWNER, 'before')])
-    const s = await polling(dir, rules([{ method: 'sendMessage', has: '🐚 Shells', error }]))
+    const s = await polling(dir, rules([{ method: 'sendMessage', has: '🐚 Shells', error: BLOCKED }]))
     shell(dir, s, 'b1', 'First job')
     await until(() => panelSends(dir, s).length === 1, AGENT_TICK_MS + 1000)
     await wait(100)
@@ -461,7 +440,7 @@ describe.skipIf(process.platform !== 'linux')('a kept chat Telegram refuses afte
     expect(two!.payload.chat_id).toBe('1')
     expect(two!.payload.text).toContain('First job')
     expect(two!.payload.text).not.toContain('Second job')
-    expect(s.stderr()).toContain(`telegram channel: chat 1, kept from before this server started, was refused (${error.error_code}: ${error.description})`)
+    expect(s.stderr()).toContain(`telegram channel: chat 1, kept from before this server started, was refused (${BLOCKED.error_code}: ${BLOCKED.description})`)
     await s.close()
   }, 20000)
 

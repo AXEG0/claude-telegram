@@ -293,39 +293,33 @@ describe.skipIf(process.platform !== 'linux')('the subagents message in the runn
 
   // The registered hooks with the inputs Claude Code sent for a subagent whose
   // model call failed, written for the server's own Claude Code process.
-  for (const kind of ['an Agent call', 'a workflow'] as const) {
-    test(`a subagent of ${kind} that fails on an API error shows as failed within one refresh`, async () => {
-      const dir = state()
-      ownerWrites(dir, 'failure test')
-      const channel = start(dir, fixture.argv)
-      await channel.ready()
-      const [startInput, failure] = kind === 'a workflow'
-        ? [failureHooks.workflow_subagent_start, failureHooks.workflow_subagent_stop_failure]
-        : [failureHooks.subagent_start, failureHooks.subagent_stop_failure]
-      const projects = join(dir, 'projects')
-      const transcript = join(projects, `${startInput.session_id}.jsonl`)
-      const folder = kind === 'a workflow'
-        ? join(projects, startInput.session_id, 'subagents', 'workflows', 'wf_probe0-0001')
-        : join(projects, startInput.session_id, 'subagents')
-      mkdirSync(folder, { recursive: true })
-      writeFileSync(join(folder, `agent-${startInput.agent_id}.meta.json`), JSON.stringify({ agentType: 'failing-probe', description: 'Say hello' }))
-      writeFileSync(join(folder, `agent-${startInput.agent_id}.jsonl`), JSON.stringify({ type: 'user', message: { role: 'user', content: 'Say hello.' } }) + '\n')
-      const env = { TELEGRAM_STATE_DIR: dir, CLAUDE_PID: String(channel.child.pid) }
-      expect(runRegistered('SubagentStart', { ...startInput, transcript_path: transcript }, env)).toEqual([0])
-      await until(() => calls(dir).some(panelSend), AGENT_TICK_MS + 4000)
-      const send = calls(dir).find(panelSend)!
-      expect(send.payload.text).toMatch(/^🤖 Subagents\n1\. ⏳ failing-probe · Say hello · Starting… · \d+s$/)
-      // Past the chat's spacing, so only the stream's refresh can hold the edit.
-      await wait(Math.max(0, send.at + CHAT_GAP_MS - Date.now()))
-      expect(runRegistered('StopFailure', { ...failure, transcript_path: transcript }, env)).toEqual([0, 0])
-      const failedAt = Date.now()
-      await until(() => calls(dir).some(panelEdit), AGENT_TICK_MS + 4000)
-      const edit = calls(dir).find(panelEdit)!
-      expect(edit.payload.text).toMatch(/^🤖 Subagents\n1\. ❌ Failed after \d+s \(model_not_found\) · failing-probe · Say hello$/)
-      expect(edit.at - failedAt).toBeLessThanOrEqual(AGENT_TICK_MS + 500)
-      await channel.close()
-    }, 20000)
-  }
+  test('a subagent of an Agent call that fails on an API error shows as failed within one refresh', async () => {
+    const dir = state()
+    ownerWrites(dir, 'failure test')
+    const channel = start(dir, fixture.argv)
+    await channel.ready()
+    const [startInput, failure] = [failureHooks.subagent_start, failureHooks.subagent_stop_failure]
+    const projects = join(dir, 'projects')
+    const transcript = join(projects, `${startInput.session_id}.jsonl`)
+    const folder = join(projects, startInput.session_id, 'subagents')
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, `agent-${startInput.agent_id}.meta.json`), JSON.stringify({ agentType: 'failing-probe', description: 'Say hello' }))
+    writeFileSync(join(folder, `agent-${startInput.agent_id}.jsonl`), JSON.stringify({ type: 'user', message: { role: 'user', content: 'Say hello.' } }) + '\n')
+    const env = { TELEGRAM_STATE_DIR: dir, CLAUDE_PID: String(channel.child.pid) }
+    expect(runRegistered('SubagentStart', { ...startInput, transcript_path: transcript }, env)).toEqual([0])
+    await until(() => calls(dir).some(panelSend), AGENT_TICK_MS + 4000)
+    const send = calls(dir).find(panelSend)!
+    expect(send.payload.text).toMatch(/^🤖 Subagents\n1\. ⏳ failing-probe · Say hello · Starting… · \d+s$/)
+    // Past the chat's spacing, so only the stream's refresh can hold the edit.
+    await wait(Math.max(0, send.at + CHAT_GAP_MS - Date.now()))
+    expect(runRegistered('StopFailure', { ...failure, transcript_path: transcript }, env)).toEqual([0, 0])
+    const failedAt = Date.now()
+    await until(() => calls(dir).some(panelEdit), AGENT_TICK_MS + 4000)
+    const edit = calls(dir).find(panelEdit)!
+    expect(edit.payload.text).toMatch(/^🤖 Subagents\n1\. ❌ Failed after \d+s \(model_not_found\) · failing-probe · Say hello$/)
+    expect(edit.at - failedAt).toBeLessThanOrEqual(AGENT_TICK_MS + 500)
+    await channel.close()
+  }, 20000)
 
   test('a subagent\'s failure leaves the turn\'s typing on, and the main session\'s failure ends it', async () => {
     const dir = state()

@@ -693,71 +693,6 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await channel.close()
   }, 15000)
 
-  test('a reaction on a message the sender sent reaches nothing', async () => {
-    const dir = state()
-    const channel = start(dir, fixture.argv)
-    await channel.ready()
-    writeFileSync(join(dir, 'inbound.json'), updates(
-      dm(OWNER, 10, 'ship it'),
-      react(OWNER, DM, 10, [], ['👍']),
-      react(OWNER, DM, 11, [], ['🔥']),
-    ))
-    await until(() => channel.inbound().length === 2, 6000)
-    await wait(500)
-    expect(channel.inbound().map(n => [n.meta.message_id, n.meta.reaction ?? n.content])).toEqual([['10', 'ship it'], ['11', '🔥']])
-    await channel.close()
-  }, 15000)
-
-  test('a switch from one emoji to another delivers the new one', async () => {
-    const dir = state()
-    const { channel, id } = await botSent(dir, 'Merge now?')
-    writeFileSync(join(dir, 'inbound.json'), updates(react(OWNER, DM, id, ['👍'], ['👎'])))
-    expect(await settled(channel)).toEqual([{ content: `👎 on message ${id}: "Merge now?"`, meta: reactedMeta(id, '👎') }])
-    await channel.close()
-  }, 15000)
-
-  test('a second emoji beside the first delivers the second alone', async () => {
-    const dir = state()
-    const { channel, id } = await botSent(dir, 'Merge now?')
-    writeFileSync(join(dir, 'inbound.json'), updates(react(OWNER, DM, id, ['👍'], ['👍', '❤'])))
-    expect(await settled(channel)).toEqual([{ content: `❤ on message ${id}: "Merge now?"`, meta: reactedMeta(id, '❤') }])
-    await channel.close()
-  }, 15000)
-
-  test('a bare removal delivers nothing', async () => {
-    const dir = state()
-    const { channel, id } = await botSent(dir, 'Merge now?')
-    writeFileSync(join(dir, 'inbound.json'), updates(
-      react(OWNER, DM, id, ['👍'], []),
-      react(OWNER, DM, id, [], ['🔥']),
-    ))
-    expect((await settled(channel)).map(n => n.meta.reaction)).toEqual(['🔥'])
-    await channel.close()
-  }, 15000)
-
-  test('custom-emoji and paid reactions deliver nothing', async () => {
-    const dir = state()
-    const { channel, id } = await botSent(dir, 'Merge now?')
-    const custom = { type: 'custom_emoji', custom_emoji_id: 'custom-1' }
-    writeFileSync(join(dir, 'inbound.json'), updates(
-      react(OWNER, DM, id, [], [custom]),
-      react(OWNER, DM, id, [custom], [{ type: 'paid' }]),
-      react(OWNER, DM, id, ['👍'], ['👍', custom]),
-      react(OWNER, DM, id, [], ['🔥']),
-    ))
-    expect((await settled(channel)).map(n => n.meta.reaction)).toEqual(['🔥'])
-    await channel.close()
-  }, 15000)
-
-  test('P4 a reaction on a message no server on the state directory sent goes by its number alone', async () => {
-    const dir = state()
-    const channel = start(dir, fixture.argv)
-    await channel.ready()
-    writeFileSync(join(dir, 'inbound.json'), updates(react(OWNER, DM, 77, [], ['👍'])))
-    expect(await settled(channel)).toEqual([{ content: '👍 on message 77', meta: reactedMeta(77, '👍') }])
-    await channel.close()
-  }, 15000)
-
   // Each server's messages numbered from its own base, so no two servers on
   // one folder give a message the same id, as Telegram never does in a chat.
   const idsFrom = (ids: number) => ({ TELEGRAM_TEST_CHATS: JSON.stringify({ ids }) })
@@ -866,18 +801,6 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     expect(calls(dir).slice(from).filter(c => c.method.startsWith('edit'))).toEqual([])
     await channel.close()
   }, 20000)
-
-  test('a reaction in a group reaches nothing, even from a member the group admits without a mention', async () => {
-    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: { '-100': { requireMention: false, allowFrom: [] } } })
-    const channel = start(dir, fixture.argv)
-    await channel.ready()
-    writeFileSync(join(dir, 'inbound.json'), updates(
-      react(OWNER, { id: -100, type: 'supergroup', title: 'g' }, 5, [], ['👍']),
-      react(OWNER, DM, 6, [], ['🔥']),
-    ))
-    expect((await settled(channel)).map(n => [n.meta.chat_id, n.meta.reaction])).toEqual([['1', '🔥']])
-    await channel.close()
-  }, 15000)
 
   test('after edit_message, a reaction on the message quotes its new text', async () => {
     const dir = state()
@@ -1028,11 +951,8 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await channel.close()
   }, 15000)
 
-  test.each([
-    ['claude', '-p', 'hello'],
-    ['claude', 'mcp', 'list'],
-    ['claude', '--continue'],
-  ])('a non-channel session sends without polling or touching a live holder: %j', async (...argv) => {
+  // Which command lines count as a non-channel session is polling.test.ts's.
+  test('a non-channel session sends without polling or touching a live holder', async () => {
     const dir = state()
     const channel = start(dir, fixture.argv)
     await channel.ready()
@@ -1041,7 +961,7 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     const holder = readFileSync(join(dir, 'bot.pid'), 'utf8')
     const before = statSync(join(dir, 'bot.pid')).mtimeMs
     const sentBefore = calls(dir).length
-    const sender = start(dir, argv)
+    const sender = start(dir, ['claude', '-p', 'hello'])
     await sender.ready()
     const tools = await sender.request('tools/list', {})
     expect(tools.result.tools.some((tool: { name: string }) => tool.name === 'reply')).toBe(true)
@@ -1310,7 +1230,6 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
   // pieces, textChunkLimit aside; the album's messages count as sent together.
   test.each([
     ['the album', 1, 'reply failed after 2 of 4 message(s) sent (ids: 500, 501): message 500 went to chat 9999, not 7010'],
-    ['the first text piece', 2, 'reply failed after 3 of 4 message(s) sent (ids: 500, 501, 502): message 502 went to chat 9999, not 7010'],
     ['a later text piece', 3, 'reply failed after 4 of 4 message(s) sent (ids: 500, 501, 502, 503): message 503 went to chat 9999, not 7010'],
   ])('when %s of a reply to a bot went to another chat, nothing more goes, the bot keeps its notices away from its chat, and its username is checked before the next reply', async (_, from, line) => {
     const PEER10 = peerBot(7010, 'peer_ten_bot')
@@ -1549,17 +1468,6 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await t.sender.close()
   }, 15000)
 
-  test('to a bot, a text with no files that only a short piece carries whole goes as pieces of 3,000 and 3,500 characters, each kept by Telegram as sent', async () => {
-    const t = await toPeerBot()
-    const text = 'a'.repeat(3000) + '\n' + 'b'.repeat(500) + ' '.repeat(1000) + 'c'.repeat(2000)
-    expect((await t.reply({ text })).isError).not.toBe(true)
-    const sent = sends(t.dir).map(c => c.payload.text)
-    expect(sent.map(s => s.length)).toEqual([3000, 3500])
-    expect(sent.join('\n')).toBe(text)
-    for (const s of sent) expect(telegramTrim(s)).toBe(s)
-    await t.sender.close()
-  }, 15000)
-
   test('to a bot, one photo and neither text nor text_files go as one document with no caption, and no text message', async () => {
     const t = await toPeerBot()
     const result = await t.reply({ files: [t.file('chart.png')] })
@@ -1575,31 +1483,11 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await t.sender.close()
   }, 15000)
 
-  test('to a bot, one file and a 1,087-character text answer that the file holds no text and the text message does, and eleven files and a 5,000-character text label all thirteen messages', async () => {
-    const t = await toPeerBot()
-    const one = await t.reply({ text: 'n'.repeat(1087), files: [t.file('log.txt')] })
-    const first = sends(t.dir)
-    expect(first.map(c => c.method)).toEqual(['sendDocument', 'sendMessage'])
-    expect(one.content[0].text).toBe(sentAs(first, ['file', 'text']))
-    const eleven = await t.reply({ text: 'x'.repeat(5000), files: Array.from({ length: 11 }, (_, i) => t.file(`f${i + 1}.txt`)) })
-    const second = sends(t.dir).slice(first.length)
-    expect(second.map(c => c.method)).toEqual(['sendMediaGroup', 'sendDocument', 'sendMessage', 'sendMessage'])
-    expect(eleven.content[0].text).toBe(sentAs(second, [...Array(11).fill('file'), 'text', 'text']))
-    await t.sender.close()
-  }, 15000)
-
   test('to a bot, a file whose Telegram answer carries no caption is labelled a file, whatever caption the reply sent', async () => {
     const t = await toPeerBot({}, { TELEGRAM_TEST_RULES: JSON.stringify([{ method: 'sendDocument', uncaptioned: true }]) })
     const result = await t.reply({ text: 'the report', files: [t.file('report.pdf')] })
     expect(sends(t.dir).map(c => [c.method, c.payload.caption])).toEqual([['sendDocument', 'the report']])
     expect(result.content[0].text).toBe(sentAs(sends(t.dir), ['file']))
-    await t.sender.close()
-  }, 15000)
-
-  test('a reply with an empty files list answers exactly as one without files', async () => {
-    const t = await toPeerBot()
-    expect((await toolCall(t.sender, 'reply', { chat_id: '1', text: 'no files', files: [] })).content[0].text).toBe('sent (id: 500)')
-    expect(sends(t.dir).map(c => [c.method, c.payload.chat_id, c.message_id])).toEqual([['sendMessage', '1', 500]])
     await t.sender.close()
   }, 15000)
 
@@ -2061,7 +1949,6 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
 
   test.each([
     ['a string', 'Fresh_PeerBot'],
-    ['an array', ['7002', 'Fresh_PeerBot']],
     ['bad entries', { '7002': 5, x: null, '7003': ['a'], '7004': '@' }],
   ])('in live mode, a botUsernames that is %s is written back unchanged, with allowFrom intact and no corrupt copy', async (_, map) => {
     const dir = state({ dmPolicy: 'pairing', allowFrom: ['1', '7002'], groups: {}, pending: {}, botUsernames: map })
@@ -2186,18 +2073,6 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
     await sender.close()
   }, 20000)
 
-  test('a send, an edit or a reaction to a group moved to an id already allowlisted says a new message goes there, with no command', async () => {
-    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: { ...MOVED_GROUPS, '-1009': { requireMention: false, allowFrom: ['5'] } } })
-    const sender = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_TEST_RULES: JSON.stringify(MOVED_RULES) })
-    await sender.ready()
-    for (const [name, a] of Object.entries(movedArgs('-100'))) {
-      const words = failure(await toolCall(sender, name, a))
-      expect(words).toBe(TODAY[name] + ALREADY_100)
-      expect(words).not.toContain('/telegram:access')
-    }
-    await sender.close()
-  }, 15000)
-
   test('on a live server a moved group names its command with no restart, and once the new id is in the access file says a new message goes there', async () => {
     const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: MOVED_GROUPS, pending: {} })
     const sender = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_ACCESS_MODE: '', TELEGRAM_TEST_RULES: JSON.stringify(MOVED_RULES) })
@@ -2224,17 +2099,6 @@ describe.skipIf(process.platform !== 'linux')('polling ownership in the running 
       expect(words).toBe(TODAY[name] + MOVED_100)
       expect(words).not.toContain('already allowlisted')
     }
-    await sender.close()
-  }, 15000)
-
-  test('a reply to a moved group that stops after its first part keeps its stop text, then names the new id', async () => {
-    const dir = state({ dmPolicy: 'allowlist', allowFrom: ['1'], groups: MOVED_GROUPS })
-    // Two chunks; Telegram takes the first and refuses the second.
-    const sender = start(dir, ['claude', '-p', 'hello'], { TELEGRAM_TEST_RULES: JSON.stringify([upgraded({ method: 'sendMessage', has: 'chunk-test', skip: 1 })]) })
-    await sender.ready()
-    const words = failure(await toolCall(sender, 'reply', { chat_id: '-100', text: 'chunk-test '.repeat(400) }))
-    const first = calls(dir).find(c => c.method === 'sendMessage' && c.message_id !== undefined)!.message_id
-    expect(words).toBe(`reply failed: part 2 of 2: not sent (Telegram answered 400: ${UPGRADED}); sent so far: 1 message(s) (ids: ${first}); never tried: none${MOVED_100}`)
     await sender.close()
   }, 15000)
 

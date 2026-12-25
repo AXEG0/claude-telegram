@@ -47,19 +47,13 @@ let advances = 0
 // no clock.
 let epoch = 0
 const driven = new Set<ChildProcess>()
-// Each move the harness made for the running test, logged as it signals it:
-// a step of STEP_MS or less, a jump, the 1 ms move after a wait ends, or a
-// settle, which moves no clock. `due` is the earliest moment a server had
-// published as due, and `limit` the earliest limit of a running wait, when
-// the move was chosen.
-export type Move = { kind: 'step' | 'jump' | 'after' | 'settle'; at: number; length?: number; due: number; limit: number }
-let moveLog: Move[] = []
-export const moves = (): readonly Move[] => moveLog
+// Each move the harness makes: a step of STEP_MS or less, a jump, the 1 ms
+// move after a wait ends, or a settle, which moves no clock.
+type Move = 'step' | 'jump' | 'after' | 'settle'
 export function driveClock(): void {
   epoch++
   timeline = Date.now()
   setSystemTime(new Date(timeline))
-  moveLog = []
 }
 // A wait left running by a test that has ended, such as one past Bun's limit
 // per test, fails saying so.
@@ -336,7 +330,7 @@ const earliestLimit = (e: number) => Math.min(Infinity, ...[...waits].filter(w =
 // reports the move. A failed check of a server's clock fails the test with
 // what the server named. With no server to signal, the clock stays and real
 // time passes instead.
-async function moveAll(e: number, kind: Move['kind'], ms: number, due: number, limit: number): Promise<void> {
+async function moveAll(e: number, kind: Move, ms: number): Promise<void> {
   const n = ++advances
   const to = timeline! + ms
   const moving: [string, number, ChildProcess][] = []
@@ -347,7 +341,6 @@ async function moveAll(e: number, kind: Move['kind'], ms: number, due: number, l
     writeFileSync(join(dir, 'clock', String(pid)), JSON.stringify({ n, to, kind: kind === 'after' ? 'step' : kind }))
     try { process.kill(pid, 'SIGUSR2'); moving.push([dir, pid, child]) } catch {}
   }
-  moveLog.push({ kind, at: timeline!, ...(kind === 'settle' ? {} : { length: ms }), due, limit })
   if (moving.length === 0) { await Bun.sleep(10); return }
   const end = performance.now() + 30_000
   const stalled = () => moving.filter(([dir, pid]) => clockOf(dir, pid)?.n !== n && existsSync(`/proc/${pid}`))
@@ -391,7 +384,7 @@ async function endWaits(e: number): Promise<boolean> {
   for (const [i, w] of after.entries()) {
     try {
       await pass(e)
-      if (epoch === e) await moveAll(e, 'after', 1, earliestDue(live()), earliestLimit(e))
+      if (epoch === e) await moveAll(e, 'after', 1)
     } catch (err) {
       for (const left of after.slice(i)) finish(left, err)
       throw err
@@ -422,12 +415,12 @@ async function driveOnce(e: number): Promise<void> {
   if (due <= now + STEP_MS || limit <= now + STEP_MS) {
     // A condition may have written to a server: the next pass takes it.
     if (servers.some(c => owing(c) !== undefined)) return
-    await moveAll(e, 'step', Math.min(STEP_MS, limit - now), due, limit)
+    await moveAll(e, 'step', Math.min(STEP_MS, limit - now))
     return
   }
   for (;;) {
     const listing = listRounds(servers)
-    await moveAll(e, 'settle', 0, due, limit)
+    await moveAll(e, 'settle', 0)
     if (epoch !== e) return
     for (;;) {
       const waited = await pass(e)
@@ -448,7 +441,7 @@ async function driveOnce(e: number): Promise<void> {
     // the test has read all each server wrote, and no round was written
     // since the settle.
     if (after.some(c => !started(c) || !listing.has(c) || owing(c) !== undefined || unread(c) !== undefined) || roundSince(listing)) continue
-    await moveAll(e, 'jump', Math.min(due2, limit2) - now2, due2, limit2)
+    await moveAll(e, 'jump', Math.min(due2, limit2) - now2)
     return
   }
 }
@@ -696,8 +689,6 @@ export function start(dir: string, argv: string[], env: Record<string, string> =
   }
   return {
     child, request, stderr: () => stderr,
-    // The bytes the test has read from each of the server's outputs.
-    outputRead: () => ({ out: counts.out, err: counts.err }),
     // A notification from Claude Code, such as a permission prompt.
     notify(method: string, params: object) {
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n')

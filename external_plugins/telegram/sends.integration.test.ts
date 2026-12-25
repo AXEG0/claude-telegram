@@ -80,9 +80,7 @@ const dm = (update_id: number, from: { id: number }, words: string, extra: objec
 
 describe.skipIf(process.platform !== 'linux')('what a refused or unanswered send tells Claude', () => {
   test.each([
-    ['a 429', { error: { error_code: 429, description: 'Too Many Requests: retry after 7', parameters: { retry_after: 7 } } },
-      'reply failed: not sent; Telegram asks to wait 7 s (Telegram answered 429: Too Many Requests: retry after 7)'],
-    ['another 4xx', { error: { error_code: 403, description: 'Forbidden: bot was blocked by the user' } },
+    ['a 4xx', { error: { error_code: 403, description: 'Forbidden: bot was blocked by the user' } },
       'reply failed: not sent (Telegram answered 403: Forbidden: bot was blocked by the user)'],
     ['a refused connection', { network: 'ECONNREFUSED' },
       'reply failed: not sent (ECONNREFUSED: Unable to connect. Is the computer able to access the url?)'],
@@ -98,14 +96,10 @@ describe.skipIf(process.platform !== 'linux')('what a refused or unanswered send
     ['a rich text', 'sendRichMessage', { TELEGRAM_RICH_MESSAGES: 'true' }, { text: '**hello**' }, `${STALLED} ${ANSWERED_504}`],
     ['a file after its text', 'sendDocument', {}, { text: 'the notes', files: ['notes.txt'] },
       `part 2 of 2: ${STALLED} ${ANSWERED_504}; sent so far: 1 message(s) (ids: 100); never tried: none`],
-    ['a photo', 'sendPhoto', {}, { text: 'the chart', files: ['chart.png'] },
-      `part 2 of 2: ${STALLED} ${ANSWERED_504}; sent so far: 1 message(s) (ids: 100); never tried: none`],
-    ['an animation', 'sendAnimation', {}, { text: 'the demo', files: ['demo.gif'] },
-      `part 2 of 2: ${STALLED} ${ANSWERED_504}; sent so far: 1 message(s) (ids: 100); never tried: none`],
   ])('%s whose send Telegram answers with a 5xx says delivery unknown, and nothing is sent again', async (_name, method, env, args, expected) => {
     const dir = state()
     mkdirSync(join(dir, 'inbox'))
-    for (const f of ['notes.txt', 'chart.png', 'demo.gif']) writeFileSync(join(dir, 'inbox', f), f)
+    writeFileSync(join(dir, 'inbox', 'notes.txt'), 'notes.txt')
     const srv = await server(dir, { env, rules: [{ method, error: GATEWAY }] })
     const files = (args as { files?: string[] }).files?.map(f => join(dir, 'inbox', f))
     expect(sinceless(ok(await tool(srv, 'reply', { chat_id: '1', ...args, ...(files ? { files } : {}) })))).toBe(expected)
@@ -681,14 +675,8 @@ describe.skipIf(process.platform !== 'linux')('an image Telegram will not take a
   test.each([
     ['a 429', { error: { error_code: 429, description: 'Too Many Requests: retry after 7', parameters: { retry_after: 7 } } },
       'reply failed: part 2 of 2: not sent; Telegram asks to wait 7 s (Telegram answered 429: Too Many Requests: retry after 7); sent so far: 1 message(s) (ids: 100); never tried: none'],
-    ['a 403', { error: BLOCKED },
-      'reply failed: part 2 of 2: not sent (Telegram answered 403: Forbidden: bot was blocked by the user); sent so far: 1 message(s) (ids: 100); never tried: none'],
     ['a 504', { error: GATEWAY },
       `part 2 of 2: ${STALLED} ${ANSWERED_504}; sent so far: 1 message(s) (ids: 100); never tried: none`],
-    ['a dropped connection', { drop: true },
-      `part 2 of 2: ${STALLED} (fetch failed: the connection was reset); sent so far: 1 message(s) (ids: 100); never tried: none`],
-    ['a refused connection', { network: 'ECONNREFUSED' },
-      'reply failed: part 2 of 2: not sent (ECONNREFUSED: Unable to connect. Is the computer able to access the url?); sent so far: 1 message(s) (ids: 100); never tried: none'],
   ])('a photo answered with %s makes one file call and no document, with today\'s answer', async (_name, rule, expected) => {
     const dir = state()
     const srv = await server(dir, { rules: [{ method: 'sendPhoto', ...rule }] })

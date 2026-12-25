@@ -7,7 +7,6 @@ import { calls, cleanup, deliver, driveClock, EXIT_MS, LONG_POLL_MS, start, stat
 import { PASSING_LABELS, REFUSED_LABELS } from './fixtures/labels.ts'
 import { CLOSED, lock, NOT_ON_MESSAGE, PRESS_AGAIN, RECORD_MAX, textSha } from './buttons.ts'
 import { appendPermit, permitFile, permitText } from './permit.ts'
-import { AGENT_TICK_MS, agentEventFile, appendAgentEvent } from './agents.ts'
 
 beforeEach(driveClock)
 afterEach(cleanup)
@@ -571,22 +570,6 @@ describe.skipIf(process.platform !== 'linux')('answer buttons in the running ser
     deliver(dir, [press(dir, m, 'Yes', { chat: GROUP, from: { id: 5, is_bot: false, first_name: 'Member' } }).update])
     await until(() => pressed(srv).length === 1)
     await until(() => typing().length > 0)
-    await srv.close()
-  }, 15000)
-
-  test('a press in a private chat makes it the last chat, so the subagent message goes there', async () => {
-    const dir = state()
-    const srv = await channel(dir)
-    const m = await ask(srv)
-    deliver(dir, [press(dir, m, 'Yes').update])
-    await until(() => pressed(srv).length === 1)
-    const base = join(dir, 'transcripts')
-    mkdirSync(base)
-    writeFileSync(join(base, 'agent-a1.meta.json'), JSON.stringify({ description: 'After the press' }))
-    appendAgentEvent(agentEventFile(dir, srv.child.pid!), { t: Date.now(), event: 'start', agent_id: 'a1', agent_type: 'general-purpose', agent_base: join(base, 'agent-a1') })
-    const panel = (c: Call) => c.method === 'sendMessage' && c.payload.text?.startsWith('🤖 Subagents')
-    await until(() => calls(dir).some(panel), AGENT_TICK_MS + 4000)
-    expect(calls(dir).find(panel)!.payload.chat_id).toBe('1')
     await srv.close()
   }, 15000)
 

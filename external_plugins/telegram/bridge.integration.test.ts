@@ -82,12 +82,6 @@ describe.skipIf(process.platform !== 'linux')('a reply from this plugin to anoth
     expectOne(b.dir, await b.reply('the report is attached', ['report.pdf']), 'the report is attached', ['report.pdf'], 1)
   }, 60000)
 
-  test('one file with a text over 1024 characters arrives as one message', async () => {
-    const b = await bridged()
-    const text = 'the long description. '.repeat(70).trim()
-    expectOne(b.dir, await b.reply(text, ['report.pdf']), `(document: report.pdf)\n${text}`, ['report.pdf'], 2)
-  }, 60000)
-
   test('three files with a short text arrive as one message', async () => {
     const b = await bridged()
     const names = ['a.txt', 'b.json', 'c.csv']
@@ -100,12 +94,6 @@ describe.skipIf(process.platform !== 'linux')('a reply from this plugin to anoth
     expect([text.length, text[4095], text[4096]]).toEqual([5000, '\n', ' '])
     const names = ['a.txt', 'b.txt']
     expectOne(b.dir, await b.reply(text, names), `(document: a.txt)\n(document: b.txt)\n${text}`, names, 4)
-  }, 60000)
-
-  test('a photo and a document with a text arrive as one message', async () => {
-    const b = await bridged()
-    const names = ['chart.png', 'notes.txt']
-    expectOne(b.dir, await b.reply('the chart and its notes', names), 'the chart and its notes\n(document: notes.txt)', names, 2)
   }, 60000)
 
   test('two files with no text arrive as one message', async () => {

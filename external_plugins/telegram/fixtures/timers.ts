@@ -41,8 +41,6 @@ export type Timers = {
   kept(): number
   // What a failed check names, or undefined when both hold.
   check(): string | undefined
-  // Bun's faked calls as they stood before the wrapping, for a fixture alone.
-  around: { setTimeout: typeof setTimeout; setInterval: typeof setInterval; clearTimeout: typeof clearTimeout; clearInterval: typeof clearInterval }
   // Whether a move runs: outside one, each change of the earliest moment is
   // published as it happens.
   moving(on: boolean): void
@@ -50,8 +48,6 @@ export type Timers = {
 }
 
 let current: Timers | undefined
-// The wrapping installed in this process, if any.
-export const installed = (): Timers | undefined => current
 
 export function install(publish: (due: number | undefined) => void = () => {}): Timers {
   const g = globalThis as any
@@ -169,12 +165,6 @@ export function install(publish: (due: number | undefined) => void = () => {}): 
         if (e.due < now - 1) return `a kept ${e.kind} due at ${e.due} has not fired with the clock at ${now}`
       }
       return undefined
-    },
-    around: {
-      setTimeout: fake.setTimeout as typeof setTimeout,
-      setInterval: fake.setInterval as typeof setInterval,
-      clearTimeout: fake.clearTimeout as typeof clearTimeout,
-      clearInterval: fake.clearInterval as typeof clearInterval,
     },
     moving(on) { inMove = on; changed() },
     uninstall() {
