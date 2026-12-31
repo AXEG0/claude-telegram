@@ -161,6 +161,14 @@ describe('which of his words a turn took in mid-turn', () => {
     expect(t.layouts).toEqual([])
   })
 
+  test('a fold is due when a compaction later in the turn leaves a summary prepared long before the turn', async () => {
+    const summary = { type: 'user', isCompactSummary: true, timestamp: new Date(TURN.start - 20 * 60_000).toISOString(), message: { role: 'user', content: 'the summary' } }
+    const transcript = transcriptOf([...turn2(), summary as unknown as Line])
+    const t = store(() => [{ t: TURN.end + 5, transcript }])
+    t.ow.handed(own(FOLD, 'mid turn hello'), at('2026-10-27T14:59:40.470Z'))
+    expect((await t.ow.due({ ...TURN, aborted: false })).due.map(d => d.words)).toEqual(['mid turn hello'])
+  })
+
   test('a message of his in a topic is due with its message_thread_id and never its topic_name, a General one with neither, and the key the transcript is matched by is unchanged', async () => {
     const transcript = transcriptOf(turn2())
     const t = store(() => [{ t: TURN.end + 5, transcript }])

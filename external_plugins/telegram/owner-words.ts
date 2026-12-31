@@ -207,7 +207,9 @@ export function readFolds(transcript: string, candidates: Entry[], start: number
       else if (e.type === 'user' && e.origin?.kind === 'channel' && e.isCompactSummary !== true) match(e.message?.content, read.started)
       else if (e.type === 'queue-operation' && e.operation === 'remove' && e.reason === 'absorbed_mid_turn') match(e.content, read.queued)
       // An attachment carries its enqueue time, so only prompts and replies end the read.
-      if ((e.type === 'user' || e.type === 'assistant') && at < start - SCAN_SLACK_MS) break
+      // A compaction's summary carries the time it was prepared, which can fall long
+      // before the turn it lands in, so it ends nothing.
+      if ((e.type === 'user' || e.type === 'assistant') && e.isCompactSummary !== true && at < start - SCAN_SLACK_MS) break
     }
   } finally {
     lines.close()
